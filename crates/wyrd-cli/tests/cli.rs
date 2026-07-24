@@ -77,3 +77,47 @@ fn parse_of_example_is_clean_json() {
     assert_eq!(items[2]["kind"], "struct");
     assert_eq!(items[2]["name"]["text"], "Site");
 }
+
+#[test]
+fn fmt_of_example_is_idempotent_and_exit_zero() {
+    let first = wyrd()
+        .arg("fmt")
+        .arg(example())
+        .output()
+        .expect("spawn wyrd");
+    assert!(first.status.success());
+    // Feed the formatted output back in via stdin-as-a-tempfile is overkill; instead
+    // reformat by writing to a temp file next to the example.
+    let out_dir = std::env::temp_dir();
+    let tmp = out_dir.join("wyrd_fmt_roundtrip.wy");
+    std::fs::write(&tmp, &first.stdout).unwrap();
+    let second = wyrd().arg("fmt").arg(&tmp).output().expect("spawn wyrd");
+    assert!(second.status.success());
+    assert_eq!(
+        first.stdout, second.stdout,
+        "fmt must be idempotent on the example"
+    );
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn defs_of_example_lists_five_definitions() {
+    let out = wyrd()
+        .args(["defs", "--json"])
+        .arg(example())
+        .output()
+        .expect("spawn wyrd");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema"], "wyrd.defs.v0");
+    let defs = v["definitions"].as_array().unwrap();
+    assert_eq!(
+        defs.len(),
+        5,
+        "struct + enum + trait + 2 fn (uses excluded)"
+    );
+    // Every listed hash is a full 64-char blake3 digest.
+    for d in defs {
+        assert_eq!(d["hash"].as_str().unwrap().len(), 64);
+    }
+}

@@ -100,6 +100,13 @@ impl Item {
         }
     }
 
+    /// Whether this item is a *definition* (hashable, content-addressed) as opposed
+    /// to a directive. `use` is a directive; everything else defines something.
+    #[must_use]
+    pub fn is_definition(&self) -> bool {
+        !matches!(self, Item::Use { .. })
+    }
+
     /// The declared name, where the item has a single one (`use` has none).
     #[must_use]
     pub fn name(&self) -> Option<&str> {

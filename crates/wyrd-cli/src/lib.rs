@@ -9,7 +9,9 @@
 //!
 //! - `wyrd tokens <file>` — lex a `.wy` file to a token stream + diagnostics.
 //! - `wyrd parse  <file>` — parse a `.wy` file to a module AST + diagnostics.
-//! - `wyrd hash   <file>` — the content address of a source file (§6.2).
+//! - `wyrd fmt    <file>` — render the one canonical form (§6.1).
+//! - `wyrd defs   <file>` — list per-definition content hashes (§6.2).
+//! - `wyrd hash   <file>` — the content address of a source file.
 //! - `wyrd version`       — toolchain identity and current phase.
 //!
 //! The command *logic* lives here as functions returning strings, so it is unit- and
@@ -21,9 +23,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use wyrd_store::ContentHash;
+use wyrd_store::{ContentHash, Store};
 use wyrd_syntax::ast::{FnBody, Item, Type};
-use wyrd_syntax::{lex, parse, TokenKind};
+use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKind};
 
 /// The current build's version, from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -53,6 +55,16 @@ pub enum Command {
     },
     /// Parse a `.wy` source file into a module AST.
     Parse {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Render a `.wy` file in canonical form (§6.1).
+    Fmt {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// List each definition's content hash (§6.2).
+    Defs {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -90,6 +102,18 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let (report, had_errors) = parse_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
+        }
+        Command::Fmt { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = fmt_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
+        }
+        Command::Defs { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = defs_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
         }
     }
@@ -244,6 +268,102 @@ fn count(n: usize, noun: &str) -> String {
     }
 }
 
+/// Render `source` in canonical form (§6.1).
+///
+/// On a clean parse the result is the canonical source (and `--json` reports whether
+/// it differed from the input). If the file does not parse, canonicalizing it would
+/// be lossy, so the diagnostics are reported instead and nothing is reformatted.
+#[must_use]
+pub fn fmt_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    if parsed.has_errors() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.fmt.v0",
+                "file": path,
+                "formatted": serde_json::Value::Null,
+                "changed": false,
+                "diagnostics": parsed.diagnostics,
+            });
+            return (value.to_string(), true);
+        }
+        let mut out = String::from("not formatted — file has parse errors:\n");
+        for diag in &parsed.diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return (out, true);
+    }
+
+    let formatted = format_module(&parsed.module);
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.fmt.v0",
+            "file": path,
+            "formatted": formatted,
+            "changed": formatted != source,
+            "diagnostics": [],
+        });
+        return (value.to_string(), false);
+    }
+    (formatted, false)
+}
+
+/// List each definition's content hash (§6.2), ingesting them into an append-only
+/// store to demonstrate content-addressed deduplication.
+#[must_use]
+pub fn defs_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    let had_errors = parsed.has_errors();
+
+    let mut store = Store::new();
+    let mut rows: Vec<(String, String, ContentHash)> = Vec::new();
+    for item in parsed.module.items.iter().filter(|i| i.is_definition()) {
+        let bytes = format_item(&erase_locals(item), 0);
+        let hash = store.put(bytes.as_bytes());
+        let name = item.name().unwrap_or("_").to_string();
+        rows.push((item.kind().to_string(), name, hash));
+    }
+
+    if json {
+        let definitions: Vec<_> = rows
+            .iter()
+            .map(|(kind, name, hash)| {
+                serde_json::json!({
+                    "kind": kind,
+                    "name": name,
+                    "hash": hash.to_hex(),
+                    "short": hash.short(),
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "schema": "wyrd.defs.v0",
+            "file": path,
+            "definitions": definitions,
+            "store": { "objects": store.len() },
+            "diagnostics": parsed.diagnostics,
+        });
+        return (value.to_string(), had_errors);
+    }
+
+    let mut out = String::new();
+    for (kind, name, hash) in &rows {
+        let _ = writeln!(out, "{}  {kind} {name}", hash.short());
+    }
+    let _ = writeln!(
+        out,
+        "\n{}, store: {}",
+        count(rows.len(), "definition"),
+        count(store.len(), "object")
+    );
+    for diag in &parsed.diagnostics {
+        out.push_str(&diag.render(source));
+        out.push('\n');
+    }
+    (out, had_errors)
+}
+
 /// A one-line outline of a top-level item, for the human `parse` view.
 fn outline_item(item: &Item) -> String {
     match item {
@@ -364,5 +484,46 @@ mod tests {
         let (report, _) = parse_report("x.wy", "module m\nstruct Site { a: T }", false);
         assert!(report.contains("module m"));
         assert!(report.contains("struct Site (1 field)"));
+    }
+
+    #[test]
+    fn fmt_is_idempotent() {
+        let src = "module m\nfn   f ( )  {  g( 1 )  }";
+        let (once, _) = fmt_report("x.wy", src, false);
+        let (twice, _) = fmt_report("x.wy", &once, false);
+        assert_eq!(once, twice, "fmt(fmt(x)) == fmt(x)");
+    }
+
+    #[test]
+    fn fmt_refuses_to_format_broken_input() {
+        let (report, had_errors) = fmt_report("x.wy", "module m\nstruct S { a: T ", true);
+        assert!(had_errors);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert!(v["formatted"].is_null(), "must not emit lossy output");
+    }
+
+    #[test]
+    fn defs_lists_definitions_but_not_uses() {
+        let src = "module m\nuse std.io\nstruct S { a: T }\nfn f() { x }";
+        let (report, had_errors) = defs_report("x.wy", src, true);
+        assert!(!had_errors);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["schema"], "wyrd.defs.v0");
+        let defs = v["definitions"].as_array().unwrap();
+        assert_eq!(defs.len(), 2, "the `use` is not a definition");
+        assert_eq!(defs[0]["kind"], "struct");
+        assert_eq!(v["store"]["objects"], 2);
+    }
+
+    #[test]
+    fn defs_dedup_identical_definitions_in_the_store() {
+        // Two definitions with the same erased canonical form share one store object,
+        // even though both are listed. (M2 keeps the definition's own name, so this
+        // needs matching names and bodies — a local rename would also dedup.)
+        let src = "module m\nfn a() { g(1) }\nfn a() { g( 1 ) }";
+        let (report, _) = defs_report("x.wy", src, true);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["definitions"].as_array().unwrap().len(), 2);
+        assert_eq!(v["store"]["objects"], 1, "identical content addresses once");
     }
 }

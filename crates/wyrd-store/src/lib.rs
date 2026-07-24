@@ -19,6 +19,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod store;
+
+pub use store::Store;
+
 /// The number of hex characters shown in the abbreviated form (`7f3a91…`).
 ///
 /// Matches the presentation used throughout the design's transcripts. Long enough

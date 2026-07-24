@@ -1,0 +1,423 @@
+//! Canonical form: the single permitted rendering of any construct (§6.1).
+//!
+//! `wyrd fmt` is not a style tool — it is the grammar's canonical projection, and it
+//! is **identity on already-canonical code**. Two properties make that true:
+//!
+//! - **Determinism.** The rendering is a pure function of the AST. No configuration,
+//!   no width negotiation beyond a single fixed column budget for inlining
+//!   declarations.
+//! - **Round-trip fidelity.** Formatting emits syntactically complete code that parses
+//!   back to the same tree (modulo spans), so `fmt(fmt(x)) == fmt(x)` follows for free.
+//!
+//! Expressions are printed with **precedence-aware minimal parenthesization** so the
+//! reparse reconstructs the same tree; strings are **re-escaped** (the lexer decodes
+//! escapes, so the value must be re-encoded); declarations render inline when they fit
+//! the column budget and as one-member-per-line blocks otherwise.
+//!
+//! **Scope note (M2).** Expressions render on a single line — statement/`match`/call
+//! wrapping for very long expressions is a later refinement; it does not affect
+//! determinism or round-tripping, only line length.
+
+use std::fmt::Write as _;
+
+use crate::ast::{
+    Arm, BinOp, Block, Expr, Field, FnBody, FnSig, Item, Lit, Module, Param, Pattern, Stmt, Type,
+    UnOp, Variant,
+};
+
+/// One indentation level.
+const INDENT: &str = "    ";
+
+/// The column budget above which a declaration's member list wraps to a block.
+const MAX_WIDTH: usize = 100;
+
+// Output precedences for expression printing. Higher binds tighter; a child is
+// parenthesized when its precedence is below the threshold its parent renders it at.
+// The binary levels mirror the parser's `infix_op` left binding powers exactly.
+const PREC_ATOM: u8 = 100;
+const PREC_POSTFIX: u8 = 90;
+const PREC_PREFIX: u8 = 11;
+
+/// Render a module in canonical form. The result ends with a newline.
+#[must_use]
+pub fn format_module(module: &Module) -> String {
+    let mut out = format!("module {}\n", module.name.dotted());
+    for (i, item) in module.items.iter().enumerate() {
+        if i == 0 {
+            out.push('\n'); // blank line after the header
+        } else {
+            let grouped = module.items[i - 1].kind() == "use" && item.kind() == "use";
+            out.push('\n');
+            if !grouped {
+                out.push('\n'); // blank line between non-grouped items
+            }
+        }
+        out.push_str(&format_item(item, 0));
+    }
+    out.push('\n');
+    out
+}
+
+/// Render a single item at `indent` levels of nesting, without a trailing newline.
+#[must_use]
+pub fn format_item(item: &Item, indent: usize) -> String {
+    match item {
+        Item::Use { path, group, .. } => {
+            if group.is_empty() {
+                format!("use {}", path.dotted())
+            } else {
+                format!("use {}.{{{}}}", path.dotted(), idents(group))
+            }
+        }
+        Item::Struct { name, fields, .. } => {
+            let members: Vec<_> = fields.iter().map(format_field).collect();
+            braced_list(
+                &format!("struct {}", name.text),
+                &members,
+                indent,
+                ", ",
+                true,
+            )
+        }
+        Item::Enum { name, variants, .. } => {
+            let members: Vec<_> = variants.iter().map(format_variant).collect();
+            braced_list(&format!("enum {}", name.text), &members, indent, ", ", true)
+        }
+        Item::Trait { name, methods, .. } => {
+            let members: Vec<_> = methods.iter().map(fn_sig_inline).collect();
+            braced_list(
+                &format!("trait {}", name.text),
+                &members,
+                indent,
+                " ",
+                false,
+            )
+        }
+        Item::Fn { sig, body, .. } => format_fn(sig, body, indent),
+    }
+}
+
+/// Render `header { … }`: inline if it fits the column budget, else a block with one
+/// member per line. `inline_sep` joins members inline; `block_comma` adds a trailing
+/// comma to each block line (declarations that are comma-separated in source).
+fn braced_list(
+    header: &str,
+    members: &[String],
+    indent: usize,
+    inline_sep: &str,
+    block_comma: bool,
+) -> String {
+    if members.is_empty() {
+        return format!("{header} {{}}");
+    }
+    let inline = format!("{header} {{ {} }}", members.join(inline_sep));
+    if pad(indent).len() + inline.len() <= MAX_WIDTH && !inline.contains('\n') {
+        return inline;
+    }
+    let inner = pad(indent + 1);
+    let mut out = format!("{header} {{\n");
+    for m in members {
+        out.push_str(&inner);
+        out.push_str(m);
+        if block_comma {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    let _ = write!(out, "{}}}", pad(indent));
+    out
+}
+
+fn format_field(field: &Field) -> String {
+    let mut s = format!("{}: {}", field.name.text, format_type(&field.ty));
+    if !field.labels.is_empty() {
+        let _ = write!(s, " @ {{{}}}", idents(&field.labels));
+    }
+    s
+}
+
+fn format_variant(variant: &Variant) -> String {
+    if variant.payload.is_empty() {
+        variant.name.text.clone()
+    } else {
+        let tys: Vec<_> = variant.payload.iter().map(format_type).collect();
+        format!("{}({})", variant.name.text, tys.join(", "))
+    }
+}
+
+fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
+    let mut out = fn_sig_head(sig);
+    let clause_ind = pad(indent + 1);
+    let has_clauses = !sig.uses.is_empty() || !sig.requires.is_empty() || !sig.ensures.is_empty();
+
+    if !sig.uses.is_empty() {
+        let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
+        let _ = write!(out, "\n{clause_ind}uses {{ {} }}", effects.join(", "));
+    }
+    for req in &sig.requires {
+        let _ = write!(out, "\n{clause_ind}requires {}", format_expr(req, 0));
+    }
+    for ens in &sig.ensures {
+        let _ = write!(out, "\n{clause_ind}ensures {}", format_expr(ens, 0));
+    }
+
+    match body {
+        FnBody::Block { block } => {
+            if has_clauses {
+                let _ = write!(out, "\n{}{}", pad(indent), format_block(block, indent));
+            } else {
+                let _ = write!(out, " {}", format_block(block, indent));
+            }
+        }
+        FnBody::Hole { .. } => {
+            if has_clauses {
+                let _ = write!(out, "\n{clause_ind}= ???");
+            } else {
+                out.push_str(" = ???");
+            }
+        }
+        FnBody::Signature => {}
+    }
+    out
+}
+
+/// `fn name(params) -> Ret` — the signature head, no clauses, no body.
+fn fn_sig_head(sig: &FnSig) -> String {
+    let params: Vec<_> = sig.params.iter().map(format_param).collect();
+    let mut s = format!("fn {}({})", sig.name.text, params.join(", "));
+    if let Some(ret) = &sig.ret {
+        let _ = write!(s, " -> {}", format_type(ret));
+    }
+    s
+}
+
+/// A full signature rendered on one line (head + clauses) — for trait methods.
+fn fn_sig_inline(sig: &FnSig) -> String {
+    let mut s = fn_sig_head(sig);
+    if !sig.uses.is_empty() {
+        let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
+        let _ = write!(s, " uses {{ {} }}", effects.join(", "));
+    }
+    for req in &sig.requires {
+        let _ = write!(s, " requires {}", format_expr(req, 0));
+    }
+    for ens in &sig.ensures {
+        let _ = write!(s, " ensures {}", format_expr(ens, 0));
+    }
+    s
+}
+
+fn format_param(param: &Param) -> String {
+    match &param.ty {
+        Some(ty) => format!("{}: {}", param.name.text, format_type(ty)),
+        None => param.name.text.clone(),
+    }
+}
+
+fn format_block(block: &Block, indent: usize) -> String {
+    if block.stmts.is_empty() && block.tail.is_none() {
+        return "{}".to_string();
+    }
+    let inner = pad(indent + 1);
+    let mut out = String::from("{\n");
+    for stmt in &block.stmts {
+        let _ = writeln!(out, "{inner}{}", format_stmt(stmt));
+    }
+    if let Some(tail) = &block.tail {
+        let _ = writeln!(out, "{inner}{}", format_expr(tail, 0));
+    }
+    let _ = write!(out, "{}}}", pad(indent));
+    out
+}
+
+fn format_stmt(stmt: &Stmt) -> String {
+    match stmt {
+        Stmt::Let {
+            mutable,
+            name,
+            value,
+            ..
+        } => {
+            let kw = if *mutable { "var" } else { "let" };
+            format!("{kw} {} = {}", name.text, format_expr(value, 0))
+        }
+        Stmt::Expr { expr, .. } => format_expr(expr, 0),
+    }
+}
+
+// --- Types ----------------------------------------------------------------------
+
+fn format_type(ty: &Type) -> String {
+    match ty {
+        Type::Named { path, args, .. } => {
+            if args.is_empty() {
+                path.dotted()
+            } else {
+                let a: Vec<_> = args.iter().map(format_type).collect();
+                format!("{}[{}]", path.dotted(), a.join(", "))
+            }
+        }
+        Type::Ref { mutable, inner, .. } => {
+            let m = if *mutable { "mut " } else { "" };
+            format!("&{m}{}", format_type(inner))
+        }
+    }
+}
+
+// --- Expressions (precedence-aware) ---------------------------------------------
+
+/// Render an expression, parenthesizing it if its precedence is below `min_prec`.
+fn format_expr(expr: &Expr, min_prec: u8) -> String {
+    let (s, prec) = format_expr_prec(expr);
+    if prec < min_prec {
+        format!("({s})")
+    } else {
+        s
+    }
+}
+
+/// Render an expression and report the precedence of its top node.
+fn format_expr_prec(expr: &Expr) -> (String, u8) {
+    match expr {
+        Expr::Lit { value, .. } => (format_lit(value), PREC_ATOM),
+        Expr::Name { ident, .. } => (ident.text.clone(), PREC_ATOM),
+        Expr::Field { base, field, .. } => (
+            format!("{}.{}", format_expr(base, PREC_POSTFIX), field.text),
+            PREC_POSTFIX,
+        ),
+        Expr::Call { callee, args, .. } => {
+            let a: Vec<_> = args
+                .iter()
+                .map(|arg| match &arg.name {
+                    Some(n) => format!("{}: {}", n.text, format_expr(&arg.value, 0)),
+                    None => format_expr(&arg.value, 0),
+                })
+                .collect();
+            (
+                format!("{}({})", format_expr(callee, PREC_POSTFIX), a.join(", ")),
+                PREC_POSTFIX,
+            )
+        }
+        Expr::Try { expr, .. } => (
+            format!("{}?", format_expr(expr, PREC_POSTFIX)),
+            PREC_POSTFIX,
+        ),
+        Expr::Unary { op, expr, .. } => {
+            let sym = match op {
+                UnOp::Ref => "&",
+                UnOp::RefMut => "&mut ",
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+            };
+            (
+                format!("{sym}{}", format_expr(expr, PREC_PREFIX)),
+                PREC_PREFIX,
+            )
+        }
+        Expr::Binary { op, lhs, rhs, .. } => {
+            let p = op_prec(*op);
+            (
+                format!(
+                    "{} {} {}",
+                    format_expr(lhs, p),
+                    op.symbol(),
+                    format_expr(rhs, p + 1)
+                ),
+                p,
+            )
+        }
+        Expr::List { elems, .. } => {
+            let e: Vec<_> = elems.iter().map(|el| format_expr(el, 0)).collect();
+            (format!("[{}]", e.join(", ")), PREC_ATOM)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => (format_match(scrutinee, arms), PREC_ATOM),
+        Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
+    }
+}
+
+/// `match s { p -> b, p -> b }` — arms are comma-separated so the reparse cannot run
+/// one arm's body into the next arm's pattern.
+fn format_match(scrutinee: &Expr, arms: &[Arm]) -> String {
+    let arms_s: Vec<_> = arms
+        .iter()
+        .map(|arm| {
+            format!(
+                "{} -> {}",
+                format_pattern(&arm.pattern),
+                format_expr(&arm.body, 0)
+            )
+        })
+        .collect();
+    format!(
+        "match {} {{ {} }}",
+        format_expr(scrutinee, 0),
+        arms_s.join(", ")
+    )
+}
+
+fn format_pattern(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Wildcard { .. } => "_".to_string(),
+        Pattern::Ident { ident, .. } => ident.text.clone(),
+        Pattern::Ctor { path, args, .. } => {
+            if args.is_empty() {
+                path.dotted()
+            } else {
+                let a: Vec<_> = args.iter().map(format_pattern).collect();
+                format!("{}({})", path.dotted(), a.join(", "))
+            }
+        }
+        Pattern::Lit { value, .. } => format_lit(value),
+    }
+}
+
+fn format_lit(lit: &Lit) -> String {
+    match lit {
+        Lit::Int { text } | Lit::Float { text } => text.clone(),
+        Lit::Str { value } => format!("\"{}\"", escape_string(value)),
+        Lit::Bool { value } => value.to_string(),
+    }
+}
+
+/// The left binding power of a binary operator — must match `parser::infix_op`.
+fn op_prec(op: BinOp) -> u8 {
+    match op {
+        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 2,
+        BinOp::Concat => 4,
+        BinOp::Add | BinOp::Sub => 6,
+        BinOp::Mul | BinOp::Div | BinOp::Rem => 8,
+    }
+}
+
+// --- Helpers --------------------------------------------------------------------
+
+fn idents(items: &[crate::ast::Ident]) -> String {
+    items
+        .iter()
+        .map(|i| i.text.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn pad(levels: usize) -> String {
+    INDENT.repeat(levels)
+}
+
+/// Re-encode a decoded string value into a canonical Wyrd string literal body.
+fn escape_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out
+}
