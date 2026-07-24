@@ -110,6 +110,7 @@ pub enum TokenKind {
     Trait,
     Let,
     Var,
+    Mut,
     Pub,
     Match,
     Uses,
@@ -191,6 +192,7 @@ impl TokenKind {
             "trait" => TokenKind::Trait,
             "let" => TokenKind::Let,
             "var" => TokenKind::Var,
+            "mut" => TokenKind::Mut,
             "pub" => TokenKind::Pub,
             "match" => TokenKind::Match,
             "uses" => TokenKind::Uses,
@@ -232,6 +234,7 @@ impl TokenKind {
             TokenKind::Trait => "trait",
             TokenKind::Let => "let",
             TokenKind::Var => "var",
+            TokenKind::Mut => "mut",
             TokenKind::Pub => "pub",
             TokenKind::Match => "match",
             TokenKind::Uses => "uses",
@@ -292,5 +295,50 @@ impl TokenKind {
     #[must_use]
     pub fn is_keyword(&self) -> bool {
         TokenKind::keyword(self.label()).is_some()
+    }
+
+    /// The canonical source text for a *fixed* token (keyword or punctuation), or
+    /// `None` for tokens whose text varies (identifiers, literals, errors, EOF).
+    ///
+    /// Used to render "expected `}`" messages and to build "insert the missing
+    /// token" repairs (the repair law, §6.3).
+    #[must_use]
+    pub fn glyph(&self) -> Option<&'static str> {
+        let g = match self {
+            TokenKind::Arrow => "->",
+            TokenKind::ColonColon => "::",
+            TokenKind::PlusPlus => "++",
+            TokenKind::Hole => "???",
+            TokenKind::At => "@",
+            TokenKind::EqEq => "==",
+            TokenKind::NotEq => "!=",
+            TokenKind::LtEq => "<=",
+            TokenKind::GtEq => ">=",
+            TokenKind::Eq => "=",
+            TokenKind::Lt => "<",
+            TokenKind::Gt => ">",
+            TokenKind::Bang => "!",
+            TokenKind::Question => "?",
+            TokenKind::Amp => "&",
+            TokenKind::Pipe => "|",
+            TokenKind::Dot => ".",
+            TokenKind::Comma => ",",
+            TokenKind::Semi => ";",
+            TokenKind::Colon => ":",
+            TokenKind::Plus => "+",
+            TokenKind::Minus => "-",
+            TokenKind::Star => "*",
+            TokenKind::Slash => "/",
+            TokenKind::Percent => "%",
+            TokenKind::LParen => "(",
+            TokenKind::RParen => ")",
+            TokenKind::LBrace => "{",
+            TokenKind::RBrace => "}",
+            TokenKind::LBracket => "[",
+            TokenKind::RBracket => "]",
+            _ if self.is_keyword() => self.label(),
+            _ => return None,
+        };
+        Some(g)
     }
 }

@@ -8,19 +8,22 @@
 //! skeleton can honestly back:
 //!
 //! - `wyrd tokens <file>` — lex a `.wy` file to a token stream + diagnostics.
-//! - `wyrd hash  <file>` — the content address of a source file (§6.2).
-//! - `wyrd version`      — toolchain identity and current phase.
+//! - `wyrd parse  <file>` — parse a `.wy` file to a module AST + diagnostics.
+//! - `wyrd hash   <file>` — the content address of a source file (§6.2).
+//! - `wyrd version`       — toolchain identity and current phase.
 //!
 //! The command *logic* lives here as functions returning strings, so it is unit- and
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
 //! does the file IO and printing.
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use wyrd_store::ContentHash;
-use wyrd_syntax::{lex, TokenKind};
+use wyrd_syntax::ast::{FnBody, Item, Type};
+use wyrd_syntax::{lex, parse, TokenKind};
 
 /// The current build's version, from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -45,6 +48,11 @@ pub struct Cli {
 pub enum Command {
     /// Tokenize a `.wy` source file.
     Tokens {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Parse a `.wy` source file into a module AST.
+    Parse {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -76,6 +84,12 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let (report, had_errors) = tokens_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
+        }
+        Command::Parse { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = parse_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
         }
     }
@@ -174,14 +188,117 @@ pub fn tokens_report(path: &str, source: &str, json: bool) -> (String, bool) {
     let token_count = lexed.tokens.len().saturating_sub(1); // exclude EOF
     let _ = writeln!(
         out,
-        "\n{token_count} tokens, {} diagnostics",
-        lexed.diagnostics.len()
+        "\n{}, {}",
+        count(token_count, "token"),
+        count(lexed.diagnostics.len(), "diagnostic")
     );
     for diag in &lexed.diagnostics {
         out.push_str(&diag.render(source));
         out.push('\n');
     }
     (out, had_errors)
+}
+
+/// Parse `source` into a module AST and render it (human outline or `--json` tree).
+///
+/// Returns the report and whether any diagnostic was produced.
+#[must_use]
+pub fn parse_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    let had_errors = parsed.has_errors();
+
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.parse.v0",
+            "file": path,
+            "module": parsed.module,
+            "diagnostics": parsed.diagnostics,
+        });
+        return (value.to_string(), had_errors);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(out, "module {}", parsed.module.name.dotted());
+    for item in &parsed.module.items {
+        let _ = writeln!(out, "  {}", outline_item(item));
+    }
+    let _ = writeln!(
+        out,
+        "\n{}, {}",
+        count(parsed.module.items.len(), "item"),
+        count(parsed.diagnostics.len(), "diagnostic")
+    );
+    for diag in &parsed.diagnostics {
+        out.push_str(&diag.render(source));
+        out.push('\n');
+    }
+    (out, had_errors)
+}
+
+/// `2 fields`, `1 method` — count with a naively pluralized noun.
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("{n} {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// A one-line outline of a top-level item, for the human `parse` view.
+fn outline_item(item: &Item) -> String {
+    match item {
+        Item::Use { path, group, .. } => {
+            if group.is_empty() {
+                format!("use {}", path.dotted())
+            } else {
+                let names: Vec<_> = group.iter().map(|g| g.text.as_str()).collect();
+                format!("use {} {{{}}}", path.dotted(), names.join(", "))
+            }
+        }
+        Item::Struct { name, fields, .. } => {
+            format!("struct {} ({})", name.text, count(fields.len(), "field"))
+        }
+        Item::Enum { name, variants, .. } => {
+            format!("enum {} ({})", name.text, count(variants.len(), "variant"))
+        }
+        Item::Trait { name, methods, .. } => {
+            format!("trait {} ({})", name.text, count(methods.len(), "method"))
+        }
+        Item::Fn { sig, body, .. } => {
+            let mut line = format!("fn {}({})", sig.name.text, count(sig.params.len(), "param"));
+            if let Some(ret) = &sig.ret {
+                let _ = write!(line, " -> {}", type_head(ret));
+            }
+            if !sig.uses.is_empty() {
+                let effects: Vec<_> = sig
+                    .uses
+                    .iter()
+                    .map(wyrd_syntax::ast::Path::dotted)
+                    .collect();
+                let _ = write!(line, " uses {{{}}}", effects.join(", "));
+            }
+            if !sig.requires.is_empty() {
+                let _ = write!(line, " requires {}", sig.requires.len());
+            }
+            match body {
+                FnBody::Hole { .. } => line.push_str(" = ???"),
+                FnBody::Signature => line.push_str(" (signature)"),
+                FnBody::Block { .. } => {}
+            }
+            line
+        }
+    }
+}
+
+/// A short rendering of a type's head, for outlines.
+fn type_head(ty: &Type) -> String {
+    match ty {
+        Type::Named { path, .. } => path.dotted(),
+        Type::Ref { mutable, inner, .. } => {
+            let amp = if *mutable { "&mut " } else { "&" };
+            format!("{amp}{}", type_head(inner))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +337,32 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&report).unwrap();
         assert_eq!(v["tokens"][0]["label"], "fn");
         assert_eq!(v["tokens"][1]["text"], "main");
+    }
+
+    #[test]
+    fn parse_json_has_module_and_schema() {
+        let (report, had_errors) = parse_report("x.wy", "module a.b\nfn f() { x }", true);
+        assert!(!had_errors);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["schema"], "wyrd.parse.v0");
+        assert_eq!(v["module"]["name"]["segments"][1]["text"], "b");
+        assert_eq!(v["module"]["items"][0]["kind"], "fn");
+    }
+
+    #[test]
+    fn parse_report_flags_missing_brace_with_a_code() {
+        let (report, had_errors) = parse_report("x.wy", "module m\nstruct S { a: T ", false);
+        assert!(had_errors);
+        assert!(
+            report.contains("W0100"),
+            "should render the expected-token code"
+        );
+    }
+
+    #[test]
+    fn parse_outline_names_the_items() {
+        let (report, _) = parse_report("x.wy", "module m\nstruct Site { a: T }", false);
+        assert!(report.contains("module m"));
+        assert!(report.contains("struct Site (1 field)"));
     }
 }

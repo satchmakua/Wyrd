@@ -5,8 +5,8 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** Phase 0 — Kernel. **M0 complete and verified.** Next: M1 — Parser →
-canonical AST.
+**Current phase:** Phase 0 — Kernel. **M0–M1 complete and verified.** Next: M2 —
+canonical form & content-addressed definitions.
 
 ## State of the tree
 
@@ -15,12 +15,79 @@ canonical AST.
 | Content-addressed hashing | `crates/wyrd-store` | ✓ M0 — `ContentHash` (BLAKE3), hex/short/Display |
 | Lexer + tokens | `crates/wyrd-syntax` (`lexer.rs`, `token.rs`) | ✓ M0 — error-recovering, spans, keyword table |
 | Structured diagnostics | `crates/wyrd-syntax/diagnostic.rs` | ✓ M0 — codes + spans + repairs (repair law) |
-| `wyrd` CLI | `crates/wyrd-cli` | ✓ M0 — `version`/`hash`/`tokens`, `--json` faces |
-| Parser / canonical AST | `crates/wyrd-syntax` | ◻ M1 |
+| Parser + AST | `crates/wyrd-syntax` (`parser.rs`, `ast.rs`) | ✓ M1 — recursive-descent + Pratt, recovery, depth guard |
+| `wyrd` CLI | `crates/wyrd-cli` | ✓ M1 — `version`/`hash`/`tokens`/`parse`, `--json` faces |
 | Content-addressed defs / `fmt` | `crates/wyrd-store` + syntax | ◻ M2 |
 | Types & effect inference | (new crate, M3) | ◻ M3 |
 | One-shot handlers & interpreter | (new crate, M4) | ◻ M4 |
 | Holes & WyrdBench v0 | cli + harness | ◻ M5 |
+
+---
+
+## M1 — Parser → canonical AST  ·  built 2026-07-24  ·  ✓ verified
+
+Added the second stage of the compiler pipeline (§16.2): tokens → module AST, behind
+`wyrd parse <file> [--json]`.
+
+**What shipped:**
+
+- **`ast.rs`** — the AST for the module subset: `Module`/`Item` (use/struct/enum/
+  trait/fn), `FnSig` with `uses`/`requires`/`ensures`, `Type` (named + generics +
+  `&`/`&mut`), a Pratt `Expr` (literals, names, field/call/try postfix, unary/binary
+  ops, lists, `match`), `Pattern`, `Stmt`, `Block`, and an `Expr::Error` recovery
+  node. serde **internally tagged** (`"kind"`/`"body"`) for a clean, navigable
+  `wyrd.parse.v0` JSON face.
+- **`parser.rs`** — recursive descent for items/declarations + a Pratt loop for
+  expressions (postfix binds tighter than any infix; precedence table in `infix_op`).
+  **Error-recovering** end to end: `expect()` emits repair-carrying `W0100`; unknown
+  items/expressions emit `W0101`; the item loop resynchronizes to the next
+  item-start keyword; every loop is guaranteed to make progress.
+- **`wyrd parse`** — human outline (module + one line per item) and `--json` tree,
+  exit-code-on-diagnostics. Added `mut` keyword + `TokenKind::glyph()` (for
+  "insert `X`" repairs) to `token.rs`.
+
+**Newline-insensitivity, by design.** The lexer discards newlines, and the grammar
+has no statement terminator — this works because Wyrd has no application-by-
+juxtaposition, so `expr expr` always ends the first expression. An adversarial
+reviewer flagged this as "statements silently merge"; an independent verifier
+**refuted** it (it is the intended, correct parse). Recorded here so it isn't
+re-litigated.
+
+**Hardened via adversarial review.** Ran a 4-lens multi-agent review (precedence,
+termination/recovery, grammar faithfulness, AST/serde), each finding
+independently verified by a skeptic. Two lenses were clean. Two real defects found
+and **fixed**:
+
+1. **(high) Unbounded recursion → stack overflow.** The recursive-descent + Pratt
+   parser had no depth guard; ~1000 nested `(`/`[`/`!`/`&` (or generic-type args)
+   would abort the process with a stack overflow — a fatal, uncatchable crash that
+   violates the "parser terminates on all inputs" invariant. **Fix:** a `MAX_DEPTH`
+   (256) guard on `expr_bp`/`type_`/`pattern`; past it, `trip_depth()` emits one
+   `W0102` and fast-forwards to EOF so the parser unwinds quietly. Regression test
+   feeds 20,000-deep nesting of each cycle and asserts graceful termination.
+2. **(low) Wrong statement span.** A non-tail expression statement's `Stmt::Expr.span`
+   used `prev_span()` (last token only) instead of `join(start, prev_span())`.
+   **Fix:** capture `stmt_start` before parsing. Regression test asserts the span
+   covers the whole statement.
+
+**How it was verified (concrete evidence):**
+
+- `cargo test --all` → **39 passed, 0 failed** (was 21 at M0; +18 for M1: 12 parser
+  integration + 2 hardening regression + parser support, +4 cli).
+- `cargo clippy --all-targets -- -D warnings` → clean; `cargo fmt --all --check` → clean.
+- `wyrd parse --json examples/forecast.wy` → `forecast.core`, 7 items, 0 diagnostics,
+  exit 0. Truncated file → `error[W0100]: expected }` + `repair: insert }`, exit 1.
+
+**Gotchas for the next session:**
+
+- **Name erasure is not done yet.** The AST preserves local names; M2 (canonical form
+  + content-addressed definitions) is where renaming a local must stop changing a
+  definition's hash (§6.2). Don't assume hash-stability across renames until then.
+- `TokenKind::label()` and the internal serde tags are a **stable `--json` surface** —
+  add, don't rename.
+- The depth guard trades completeness past 256 nesting levels for stack safety; if a
+  legitimate program ever hits it, raise `MAX_DEPTH` (it's one const) rather than
+  removing the guard.
 
 ---
 

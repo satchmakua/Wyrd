@@ -22,10 +22,20 @@ use crate::token::Span;
 /// `W2107` in the flagship transcript). Removing or repurposing a code is a
 /// breaking change.
 pub mod codes {
+    // --- Lexer (W00xx) ---
     /// A byte that cannot begin any token.
     pub const UNEXPECTED_CHAR: &str = "W0001";
     /// A string literal with no closing quote before end of line or input.
     pub const UNTERMINATED_STRING: &str = "W0002";
+
+    // --- Parser (W01xx) ---
+    /// A required token was missing (the repair inserts it).
+    pub const EXPECTED: &str = "W0100";
+    /// A token that cannot begin the construct the parser expected here.
+    pub const UNEXPECTED: &str = "W0101";
+    /// Nesting deeper than the parser's fixed recursion limit — bailed to keep the
+    /// parser terminating (and stack-safe) on all inputs.
+    pub const TOO_DEEP: &str = "W0102";
 }
 
 /// How serious a diagnostic is.

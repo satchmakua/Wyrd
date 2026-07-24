@@ -30,14 +30,17 @@ with-repair coverage above floor.*
   token stream; feeding an unexpected char yields a `W0001` diagnostic carrying a
   repair and exit code 1. _(Verified 2026-07-24 — see PROGRESS.md.)_
 
-- [ ] **M1 — Parser → canonical AST.** Parse the module subset in `examples/forecast.wy`
-  (module/use/struct/enum/trait/fn with `uses`/`requires` clauses, expressions,
-  `match`) into a name-erased, hashable AST. Add `wyrd parse <file> [--json]`.
-  Diagnostics keep the repair law: a missing delimiter reports a fix.
-  **Test:** `wyrd parse --json examples/forecast.wy` yields a `module forecast.core`
-  with the expected top-level items (2 `use`, `Site`, `Risk`, `Assess`, `fetch_obs`,
-  `main`); a truncated file produces a structured diagnostic with a suggested edit;
-  parser unit tests green.
+- [x] **M1 — Parser → canonical AST.** Recursive-descent items + Pratt expressions
+  parse the module subset of `examples/forecast.wy` (module/use/struct/enum/trait/fn
+  with `uses`/`requires`/`ensures` clauses, generic types, `&`/`&mut`, method chains,
+  named args, list literals, `match`, `?`, holes) into an AST. Error-recovering with
+  repair-carrying diagnostics (`W0100`/`W0101`) and a fixed recursion-depth guard
+  (`W0102`) so `parse()` terminates on all inputs. Added `wyrd parse <file> [--json]`.
+  **Test:** `wyrd parse --json examples/forecast.wy` yields `module forecast.core`
+  with the 7 expected items (2 `use`, `Site`, `Risk`, `Assess`, `fetch_obs`, `main`)
+  and 0 diagnostics; a truncated file yields `W0100 expected }` with an insert repair.
+  _(Verified 2026-07-24: 39 tests, clippy/fmt clean; hardened via adversarial review —
+  see PROGRESS.md. Note: local-binding name erasure is deferred to M2.)_
 
 - [ ] **M2 — Canonical form & content-addressed definitions.** `wyrd fmt` renders the
   one canonical form (§6.1) and is **identity** on already-canonical code. Hash each

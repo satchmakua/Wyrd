@@ -1,0 +1,241 @@
+//! Integration tests for the parser against real Wyrd surface syntax.
+
+use wyrd_syntax::ast::{BinOp, Expr, FnBody, Item, Stmt, Type};
+use wyrd_syntax::diagnostic::codes;
+use wyrd_syntax::parse;
+
+/// The canonical example, embedded at compile time (cwd-independent).
+const EXAMPLE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/forecast.wy"
+));
+
+/// Parse a source that must be clean, returning the tail expression of the first
+/// function's block body — the harness for expression-shape tests.
+fn body_tail(src: &str) -> Expr {
+    let parsed = parse(src);
+    assert!(
+        !parsed.has_errors(),
+        "unexpected diagnostics: {:#?}",
+        parsed.diagnostics
+    );
+    let item = parsed.module.items.into_iter().next().expect("one item");
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = item
+    else {
+        panic!("expected a fn with a block body");
+    };
+    *block.tail.expect("block should have a tail expression")
+}
+
+#[test]
+fn parses_the_canonical_example_cleanly() {
+    let parsed = parse(EXAMPLE);
+    assert!(
+        !parsed.has_errors(),
+        "the canonical example must parse with no diagnostics: {:#?}",
+        parsed.diagnostics
+    );
+    let m = parsed.module;
+    assert_eq!(m.name.dotted(), "forecast.core");
+
+    let kinds: Vec<_> = m.items.iter().map(Item::kind).collect();
+    assert_eq!(kinds, ["use", "use", "struct", "enum", "trait", "fn", "fn"]);
+    let names: Vec<_> = m.items.iter().filter_map(Item::name).collect();
+    assert_eq!(names, ["Site", "Risk", "Assess", "fetch_obs", "main"]);
+}
+
+#[test]
+fn struct_field_carries_a_label_annotation() {
+    let m = parse("module m\nstruct Site { id: SiteId, name: String @ {internal} }").module;
+    let Item::Struct { fields, .. } = &m.items[0] else {
+        panic!("expected a struct");
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[1].name.text, "name");
+    let labels: Vec<_> = fields[1].labels.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(labels, ["internal"]);
+}
+
+#[test]
+fn fn_signature_captures_effects_generics_and_refs() {
+    let src = "module m\n\
+        fn fetch(site: Site, api: &Net) -> Result[Observation, NetError]\n\
+        uses { io.net } requires site.id.valid() { Observation.parse(api) }";
+    let m = parse(src).module;
+    let Item::Fn { sig, .. } = &m.items[0] else {
+        panic!("expected a fn");
+    };
+    // Effect row.
+    assert_eq!(sig.uses.len(), 1);
+    assert_eq!(sig.uses[0].dotted(), "io.net");
+    // Precondition.
+    assert_eq!(sig.requires.len(), 1);
+    // Generic return type with two arguments.
+    let Some(Type::Named { path, args, .. }) = &sig.ret else {
+        panic!("expected a named return type");
+    };
+    assert_eq!(path.dotted(), "Result");
+    assert_eq!(args.len(), 2);
+    // `api: &Net` is a reference type.
+    assert!(matches!(sig.params[1].ty, Some(Type::Ref { .. })));
+}
+
+#[test]
+fn multi_effect_row_parses() {
+    let m = parse("module m\nfn f() uses { io.net, clock } { x }").module;
+    let Item::Fn { sig, .. } = &m.items[0] else {
+        panic!();
+    };
+    let effects: Vec<_> = sig
+        .uses
+        .iter()
+        .map(wyrd_syntax::ast::Path::dotted)
+        .collect();
+    assert_eq!(effects, ["io.net", "clock"]);
+}
+
+#[test]
+fn hole_body_is_recognized() {
+    let src = "module m\n\
+        fn dedupe(batch: List[Customer]) -> Report uses { io.fs.read } \
+        requires batch.len() > 0 = ???";
+    let m = parse(src).module;
+    let Item::Fn { body, .. } = &m.items[0] else {
+        panic!();
+    };
+    assert!(matches!(body, FnBody::Hole { .. }));
+}
+
+#[test]
+fn trait_method_is_a_bare_signature() {
+    let m = parse("module m\ntrait Assess { fn assess(self, obs: Observation) -> Risk }").module;
+    let Item::Trait { methods, .. } = &m.items[0] else {
+        panic!();
+    };
+    assert_eq!(methods.len(), 1);
+    assert_eq!(methods[0].name.text, "assess");
+    assert_eq!(methods[0].params.len(), 2);
+}
+
+#[test]
+fn multiplication_binds_tighter_than_addition() {
+    let e = body_tail("module m\nfn f() { a + b * c }");
+    let Expr::Binary {
+        op: BinOp::Add,
+        rhs,
+        ..
+    } = e
+    else {
+        panic!("expected `+` at the root");
+    };
+    assert!(
+        matches!(*rhs, Expr::Binary { op: BinOp::Mul, .. }),
+        "right side should be the `*` subtree"
+    );
+}
+
+#[test]
+fn postfix_call_field_and_try_chain() {
+    // `api.get(url)?` → Try(Call(Field(api, get), [url]))
+    let e = body_tail("module m\nfn f() { api.get(url)? }");
+    let Expr::Try { expr, .. } = e else {
+        panic!("expected a `?` at the root, got {e:?}");
+    };
+    let Expr::Call { callee, args, .. } = *expr else {
+        panic!("expected a call under `?`");
+    };
+    assert_eq!(args.len(), 1);
+    assert!(matches!(*callee, Expr::Field { .. }));
+}
+
+#[test]
+fn named_and_positional_call_arguments() {
+    let e = body_tail("module m\nfn f() { conf.narrow(hosts: [x], 3) }");
+    let Expr::Call { args, .. } = e else {
+        panic!("expected a call");
+    };
+    assert_eq!(args.len(), 2);
+    assert_eq!(
+        args[0].name.as_ref().map(|n| n.text.as_str()),
+        Some("hosts")
+    );
+    assert!(args[1].name.is_none(), "second arg is positional");
+}
+
+#[test]
+fn match_expression_arms() {
+    let e = body_tail("module m\nfn f() { match g(x) { Ok(v) -> a(v) Err(e) -> b(e) } }");
+    let Expr::Match { arms, .. } = e else {
+        panic!("expected a match, got {e:?}");
+    };
+    assert_eq!(arms.len(), 2);
+}
+
+#[test]
+fn missing_brace_reports_a_repair() {
+    // A struct with no closing brace — the "truncated file" case.
+    let parsed = parse("module m\nstruct Site { id: SiteId ");
+    assert!(parsed.has_errors());
+    let diag = parsed
+        .diagnostics
+        .iter()
+        .find(|d| d.code == codes::EXPECTED)
+        .expect("a W0100 expected-token diagnostic");
+    let repair = diag.repair.as_ref().expect("repair law: must carry a fix");
+    assert_eq!(repair.replacement, "}");
+}
+
+#[test]
+fn recovers_from_a_bad_item_and_keeps_parsing() {
+    // Garbage at item level, then a valid fn: the fn must still be parsed.
+    let parsed = parse("module m\n@ @ @\nfn ok() { x }");
+    assert!(parsed.has_errors());
+    assert!(
+        parsed.module.items.iter().any(|i| i.name() == Some("ok")),
+        "parser should recover past the garbage and parse `ok`"
+    );
+}
+
+#[test]
+fn deeply_nested_input_terminates_without_a_stack_overflow() {
+    // Pathological nesting must bail gracefully, never abort with a stack overflow
+    // (a fatal, uncatchable crash). Covers the expression, list, prefix, and type
+    // recursion cycles. 20_000 levels is far past the parser's depth limit.
+    for opener in ["(", "[", "!", "&"] {
+        let src = format!("module m\nfn f() {{ {} }}", opener.repeat(20_000));
+        let parsed = parse(&src);
+        assert!(
+            parsed.diagnostics.iter().any(|d| d.code == codes::TOO_DEEP),
+            "expected a W0102 too-deep diagnostic for `{opener}` * N"
+        );
+    }
+    // A nested generic type hits the same guard via `type_`.
+    let ty = format!("module m\nfn f(x: {}) {{ x }}", "R[".repeat(20_000));
+    assert!(parse(&ty)
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::TOO_DEEP));
+}
+
+#[test]
+fn non_tail_statement_span_covers_the_whole_expression() {
+    // `alpha.beta` is a non-tail expression statement; `omega` is the tail. The
+    // statement's span must cover the whole expression, not just its last token.
+    let src = "module m\nfn f() { alpha.beta omega }";
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("expected a fn with a block body");
+    };
+    let Stmt::Expr { span, .. } = &block.stmts[0] else {
+        panic!("first statement should be an expression statement");
+    };
+    assert_eq!(span.slice(src), "alpha.beta");
+}
