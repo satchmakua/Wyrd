@@ -1,0 +1,31 @@
+[package]
+name = "wyrd-cli"
+description = "The `wyrd` toolchain — agent-first CLI over the Wyrd compiler front-end."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# One binary, cargo-shaped: `wyrd` (foundational design §16.5). The command logic
+# lives in the library so integration tests can call it directly; `main.rs` is a
+# thin wrapper.
+[[bin]]
+name = "wyrd"
+path = "src/main.rs"
+
+[lib]
+name = "wyrd_cli"
+path = "src/lib.rs"
+
+[dependencies]
+wyrd-syntax.workspace = true
+wyrd-store.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

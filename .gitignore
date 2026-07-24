@@ -1,0 +1,39 @@
+# --- Base ignores (stack-agnostic) ---
+
+# Secrets / local env — never commit real ones (see .env.example)
+.env
+.env.*
+!.env.example
+*.local
+
+# AI assistant build instructions — kept local, never committed
+CLAUDE.md
+CLAUDE.local.md
+
+# Editor / OS cruft
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# Generic build / cache output
+dist/
+build/
+out/
+coverage/
+.cache/
+tmp/
+*.tmp
+
+# --- Stack-specific: Rust / Cargo ---
+# Build artifacts. Cargo.lock IS committed (this is an app/CLI workspace with
+# binaries), so it is deliberately not ignored — reproducible builds (design §16.1).
+/target/
+**/*.rs.bk
+*.pdb
+
+# Scratch example files produced by ad-hoc `wyrd` runs
+/_demo_*.wy

@@ -1,0 +1,5 @@
+# Pin the toolchain so every build — human or agent, laptop or CI — is identical.
+# Reproducibility is a design commitment (foundational design §16.1).
+[toolchain]
+channel = "1.96"
+components = ["rustfmt", "clippy"]

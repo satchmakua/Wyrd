@@ -1,0 +1,126 @@
+# ROADMAP — Wyrd + Weft
+
+The milestone checklist — build the next unchecked milestone.
+
+**Rules of the road:**
+- Each milestone is an **independently runnable** slice — testable end-to-end via the
+  `wyrd` CLI, not an internal-only refactor.
+- Every milestone ends with explicit **Test** steps: what to do and what should
+  happen. These are the acceptance criteria.
+- Build **top-down**: a thin end-to-end slice first, then deepen. Counts and scopes
+  are budgets, not promises — split a milestone if it grows too big.
+- Check a box **only after its Test passes**, then add a `PROGRESS.md` entry.
+- The build order follows the foundational design's phases (§17). The MVP is
+  **Phases 0–1 plus the Phase 2 codegen slice** — it runs a version of the flagship
+  demonstration (§1.5) that nothing else runs, with a published learnability number.
+
+---
+
+## Phase 0 — Kernel (front-end, checker, interpreter, learnability harness)
+
+Gate to exit (§17): *convergence-under-repair measured and published; diagnostics-
+with-repair coverage above floor.*
+
+- [x] **M0 — Skeleton & it runs.** Cargo workspace; `wyrd-store` (content-addressed
+  BLAKE3 hashing), `wyrd-syntax` (error-recovering lexer + structured diagnostics with
+  repairs), `wyrd-cli` (the `wyrd` binary: `version`, `hash`, `tokens`, each with a
+  `--json` face). The canonical example `examples/forecast.wy` lexes cleanly.
+  **Test:** `cargo test --all` → green (21 tests); `cargo clippy --all-targets --
+  -D warnings` → clean; `cargo run -q --bin wyrd -- tokens examples/forecast.wy` →
+  token stream; feeding an unexpected char yields a `W0001` diagnostic carrying a
+  repair and exit code 1. _(Verified 2026-07-24 — see PROGRESS.md.)_
+
+- [ ] **M1 — Parser → canonical AST.** Parse the module subset in `examples/forecast.wy`
+  (module/use/struct/enum/trait/fn with `uses`/`requires` clauses, expressions,
+  `match`) into a name-erased, hashable AST. Add `wyrd parse <file> [--json]`.
+  Diagnostics keep the repair law: a missing delimiter reports a fix.
+  **Test:** `wyrd parse --json examples/forecast.wy` yields a `module forecast.core`
+  with the expected top-level items (2 `use`, `Site`, `Risk`, `Assess`, `fetch_obs`,
+  `main`); a truncated file produces a structured diagnostic with a suggested edit;
+  parser unit tests green.
+
+- [ ] **M2 — Canonical form & content-addressed definitions.** `wyrd fmt` renders the
+  one canonical form (§6.1) and is **identity** on already-canonical code. Hash each
+  definition by its name-erased canonical tree; store append-only, keyed by hash
+  (§6.2). Add `wyrd defs <file> [--json]` listing per-definition hashes.
+  **Test:** `fmt(fmt(src)) == fmt(src)` on the example; renaming a *local* binding
+  leaves a definition's hash unchanged; two byte-identical-after-canonicalization
+  definitions share a hash; `wyrd defs` lists a stable hash per top-level item.
+
+- [ ] **M3 — Types & effect inference (minimal).** Bidirectional type checking over the
+  subset; row-polymorphic effect **inference**, with annotations required only at
+  `pub` boundaries and hole signatures (§9.3). Add `wyrd effects <def> [--json]`.
+  **Test:** `fetch_obs`'s inferred row contains `io.net`; a pure helper infers the
+  empty row; a `pub fn` whose body exceeds its declared row yields a diagnostic with a
+  repair that widens the annotation; checker unit tests green.
+
+- [ ] **M4 — One-shot handlers & interpreter.** A tree-walking interpreter for the
+  pure + effectful subset with **one-shot** algebraic effect handlers (§9.3). Ambient
+  effects (`clock`, `random`) are answered by installed handlers. Add `wyrd run <file>`.
+  **Test:** a small program runs and prints; a `with_seed` handler makes a `random`-
+  using program deterministic; running it twice with the same seed produces identical
+  output; resuming a handler's continuation twice is a compile-time affinity error.
+
+- [ ] **M5 — Holes & WyrdBench v0.** `wyrd holes <file> [--json]` enumerates
+  declared-but-unimplemented (`= ???`) definitions with their full obligations (§6.6).
+  Stand up **WyrdBench v0**: a fixed task set plus a harness that measures
+  *convergence-under-repair* and *diagnostics-with-repair coverage* (§7.1, G9),
+  published as JSON.
+  **Test:** `wyrd holes --json` on a spec-first file lists each hole with its
+  signature and inferred effect obligations; `wyrd bench --json` (or a `cargo test`
+  harness) emits pass@1-with-repair and the repair-coverage fraction; the coverage
+  number is above the published floor.
+
+## Phase 1 — Authority (the wedge ships)
+
+Gate to exit (§17): *flagship beats 1–3 and 5 (reject-by-grant, verified accept,
+recorded run, causal answer); authority-safety theorem on paper.*
+
+- [ ] **M6 — Capabilities & the broker.** Capability values (affine); attenuation,
+  metering, revocation (§9.4); the capability broker enforcing at every effect
+  performance crossing to the world; scoped `grant … in` sugar with hard principal
+  boundaries. **Test:** a call needing authority beyond its caller's grant is
+  **rejected at compile time** with `W2107`-class diagnostic and a repair (the
+  flagship's beat 1); a narrowed capability cannot reach a disallowed host at runtime.
+
+- [ ] **M7 — Principals & authorship provenance.** First-class principal values with
+  cryptographically-bound delegation lineage (§9.5); per-definition authorship records
+  (which principal, instruction hash, verification status) in the store (§6.5).
+  **Test:** an accepted patch records `model:…@…`, instruction hash, and delegating
+  principal (flagship beat 2); "every definition authored by model X reachable from
+  main" is a store query.
+
+- [ ] **M8 — T0 Ledger journal & `libweft` (direct mode).** The always-on T0 tier
+  (causal edges, code/data hashes, grants, costs — §13.2/§13.3); `libweft` embeddable
+  in direct mode (§9.6, §15.3); a Python SDK slice at process granularity, honestly
+  labeled (§15.4). **Test:** `wyrd run --record` produces a hash-chained journal;
+  `wyrd why <output>` answers the causal chain (flagship beats 3 & 5); T0 overhead
+  within the low-single-digit-percent budget (G3) on an I/O-bound workload.
+
+## Later phases (see foundational design §17 for the full table)
+
+- **Phase 2 — Execution.** Cranelift native codegen, T1 Steps journal, durable
+  functions, actors + supervision, fiber mode, WebAssembly component target, `weftd`.
+  _(Also the decision point for §20.2.8 — whether to build the Weft kernel or ride an
+  existing durable runtime. Build Phase 1's services behind adapter-satisfiable
+  interfaces so this stays open.)_
+- **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total
+  journal; policy engine; `audit`/`verify`/`why`/`replay` complete.
+- **Phase 4 — Flow.** Labels (runtime taint, sink enforcement, advisory static,
+  declassification); journal signing, crypto-shredding, keyed payload hashing.
+- **Phase 5 — Solver.** SMT discharge for arithmetic-shallow obligations.
+- **Phase 6 — Tensors.** Symbolic shapes + linear solver, `dyn` boundaries, CPU
+  backend, DLPack, StableHLO/ONNX.
+- **Phase 7 — Gradients.** Reification-based autodiff, `custom_grad`, affine tapes.
+- **Phase 8 — Scale.** MLIR dialects, GPU via the ecosystem, cluster adapters.
+- **Track A** (parallel, from Phase 0): the learnability program — corpus
+  (translation bootstrap → expert iteration → self-correction) **and** constrained
+  generation (incremental prefix-completability engine).
+- **Track B** (parallel, from Phase 1): specification, conformance suite, consortium.
+
+---
+
+**North star:** the flagship demonstration's five beats (§1.5, Appendix A) —
+**rejection by grant → repair from diagnostic → recorded run → replay of that run →
+total causal answer** — performed end-to-end on compiled code, published alongside
+the number of repair rounds it took. No shipping system performs all five.

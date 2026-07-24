@@ -1,0 +1,11 @@
+Wyrd + Weft
+Copyright 2026 Satchel Hamilton
+
+This product includes software developed as the Wyrd language and the Weft runtime.
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+Per the foundational design (§19.2): the compiler, runtime, kernel, and SDKs are
+Apache-2.0 (the patent grant matters at this layer). The trademark is held tightly
+now and is intended to transfer to a neutral foundation at 1.0. No model vendor,
+chip vendor, or cloud may own the substrate.

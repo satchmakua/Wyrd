@@ -1,0 +1,57 @@
+# Wyrd + Weft — Cargo workspace.
+#
+# Wyrd is a systems language for machine-authored code; Weft is the runtime that
+# executes it as journaled, replayable, capability-brokered computation. The design
+# mandates Rust for the compiler, runtime, broker, store, and tooling
+# (docs/Wyrd_Weft_Foundational_Design_v0_2.md §16.2).
+#
+# Crates are added per phase. M0 (the walking skeleton) delivers the front of the
+# compiler pipeline — source → tokens → content-addressed hash — behind the
+# agent-first `wyrd` CLI.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/wyrd-syntax",   # lexer, tokens, structured diagnostics (parse front-end)
+    "crates/wyrd-store",    # content-addressed store primitive (blake3)
+    "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.96"
+license = "Apache-2.0"
+repository = "https://github.com/satchmakua/Wyrd"
+authors = ["Satchel Hamilton"]
+
+# Versions are pinned here and shared by every crate. The design treats reproducible
+# builds as load-bearing (§16.1), so Cargo.lock is committed.
+[workspace.dependencies]
+blake3 = "1.5"
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+
+# Internal crates, referenced by path.
+wyrd-syntax = { path = "crates/wyrd-syntax" }
+wyrd-store = { path = "crates/wyrd-store" }
+
+# Lints applied across the workspace. `wyrd fmt` is identity on canonical code
+# (§6.1), so the codebase itself holds to a strict, warning-free bar.
+[workspace.lints.rust]
+unsafe_code = "forbid"          # no `unsafe` in the compiler/tooling itself
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+
+# Faster, smaller release binaries for the CLI.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

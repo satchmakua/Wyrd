@@ -1,0 +1,36 @@
+// forecast.core — the canonical example from the foundational design (§9.9).
+//
+// It does not run yet: M0 ships the lexer, so `wyrd tokens examples/forecast.wy`
+// and `wyrd hash examples/forecast.wy` are what work today. The parser, checker,
+// and interpreter arrive over the rest of Phase 0. This file is the north-star
+// surface syntax the front-end is built to accept.
+
+module forecast.core
+
+use std.net.{Net, Url}
+use std.labels.{declassify}
+
+struct Site { id: SiteId, name: String @ {internal} }
+
+enum Risk { Low, Elevated, Severe }
+
+trait Assess {
+    fn assess(self, obs: Observation) -> Risk
+}
+
+fn fetch_obs(site: Site, api: &Net) -> Result[Observation, NetError]
+    uses { io.net }
+    requires site.id.valid()
+{
+    let resp = api.get(Url.parse("https://api.weather.gov/obs/" ++ site.id.text())?)?
+    Observation.parse(resp.body)
+}
+
+fn main(root: RootCaps) uses { io.net, clock } {
+    let api = root.net.narrow(hosts: ["api.weather.gov"])
+                      .metered(requests: 100.per(Hour))
+    match fetch_obs(Site.load("PDX")?, &api) {
+        Ok(obs)  -> report(obs)
+        Err(e)   -> log.warn(e)
+    }
+}

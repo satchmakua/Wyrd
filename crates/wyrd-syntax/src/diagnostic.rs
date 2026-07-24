@@ -1,0 +1,123 @@
+//! Diagnostics as data — with a machine-applicable repair.
+//!
+//! In a machine-authorship loop the compiler *is* the environment: its diagnostics
+//! are the tightest, cheapest feedback an agent receives (foundational design §6.3).
+//! So every diagnostic is a structured value first and prose second — a stable
+//! code, a span, the violated rule, and, wherever possible, a suggested edit.
+//!
+//! > **The repair law:** every rejection carries a machine-applicable repair.
+//! > A diagnostic that reports a violation without a suggested edit is a bug with a
+//! > ticket, not a stylistic shortfall.
+//!
+//! Diagnostic codes are a compatibility surface, versioned like an ABI (§19.1);
+//! the constants in [`codes`] are the registry for this crate.
+
+use serde::Serialize;
+
+use crate::token::Span;
+
+/// Stable diagnostic codes emitted by the lexer.
+///
+/// The `W` prefix and four-digit number match the design's convention (e.g.
+/// `W2107` in the flagship transcript). Removing or repurposing a code is a
+/// breaking change.
+pub mod codes {
+    /// A byte that cannot begin any token.
+    pub const UNEXPECTED_CHAR: &str = "W0001";
+    /// A string literal with no closing quote before end of line or input.
+    pub const UNTERMINATED_STRING: &str = "W0002";
+}
+
+/// How serious a diagnostic is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+impl Severity {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// A machine-applicable edit: replace the text under `span` with `replacement`.
+///
+/// An empty `replacement` means "delete"; an empty `span` means "insert at a
+/// point". `description` is the human-readable summary of the fix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Repair {
+    pub description: String,
+    pub span: Span,
+    pub replacement: String,
+}
+
+/// A single structured diagnostic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Diagnostic {
+    /// A stable code from a registry (see [`codes`]).
+    pub code: &'static str,
+    pub severity: Severity,
+    /// One-line, human-facing summary of the violated rule.
+    pub message: String,
+    pub span: Span,
+    /// The suggested edit. Per the repair law this should be present whenever a
+    /// mechanical fix exists.
+    pub repair: Option<Repair>,
+}
+
+impl Diagnostic {
+    #[must_use]
+    pub fn error(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            code,
+            severity: Severity::Error,
+            message: message.into(),
+            span,
+            repair: None,
+        }
+    }
+
+    /// Attach a machine-applicable repair (builder style).
+    #[must_use]
+    pub fn with_repair(
+        mut self,
+        description: impl Into<String>,
+        span: Span,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.repair = Some(Repair {
+            description: description.into(),
+            span,
+            replacement: replacement.into(),
+        });
+        self
+    }
+
+    /// Render the diagnostic for a human, resolving spans against `source`.
+    ///
+    /// This is the "prose renderer over structured diagnostics" of §16.2 — the
+    /// structured value is authoritative; this is a view of it.
+    #[must_use]
+    pub fn render(&self, source: &str) -> String {
+        use std::fmt::Write as _;
+        let at = self.span.locate(source);
+        let mut out = format!(
+            "{severity}[{code}]: {message}\n  --> {line}:{col}",
+            severity = self.severity.as_str(),
+            code = self.code,
+            message = self.message,
+            line = at.line,
+            col = at.col,
+        );
+        if let Some(repair) = &self.repair {
+            let _ = write!(out, "\n  repair: {}", repair.description);
+        }
+        out
+    }
+}

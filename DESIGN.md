@@ -1,0 +1,210 @@
+# Wyrd + Weft — Design
+
+> **Wyrd** is the language machines write and humans trust; **Weft** is the loom it
+> runs on.
+
+**This file is the build-facing orientation.** The authoritative, exhaustive spec is
+the foundational design document:
+[`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md)
+(currently **v0.2**). When this file and the foundational document disagree, the
+**foundational document wins** — fix this file. Section references below (§N) point
+into it. `ROADMAP.md` turns this into a build order; `PROGRESS.md` records what
+actually happened.
+
+> **How to use these docs.** Read this file to orient, then read the foundational
+> document's §1–§2 (thesis and governing law) and §17 (phases) before building.
+> `CLAUDE.md` has the standing build instructions and the crate map.
+
+---
+
+## 1. Vision & outcomes
+
+For seventy years, languages assumed a human writes the code. By 2026 a large and
+growing share of production code is drafted by models. The bottleneck is shifting
+from *writing* code to *trusting* code — trusting that a machine-written function
+does what its spec says, touches only what it was permitted to touch, and can be
+audited afterward. Sandboxes contain blast radius but cannot express *"this function
+may read these three files, spend five dollars, and its output carries taint from a
+private source."* Only language semantics can (§1.1).
+
+**Wyrd's claim:** trust for machine-authored code is a **language and runtime
+problem** (§1.2). A Wyrd program is:
+
+- **Legible by construction** — one canonical form per construct; definitions stored
+  by content hash; authorship (which model, which instruction) recorded in the
+  artifact (§6).
+- **Bounded by construction** — what code *can attempt* is in its type (effects);
+  what an execution *may do* is limited by explicit, attenuable, metered, revocable
+  grants (capabilities); what data *may flow where* is governed by labels and policy
+  (§9, §11).
+- **Answerable by construction** — every external interaction is journaled; the same
+  journal yields audit, replay, and durable resumption (§13).
+
+**What "done and good" looks like** is one end-to-end demonstration nothing does
+today (§1.5, Appendix A): an agent submits a patch; the compiler **rejects** it for
+exceeding its caller's capability; the agent revises **from the diagnostic alone**;
+the accepted patch carries discharged obligations and a full authorship record; it
+runs, every interaction journaled; on another machine `wyrd replay` reproduces the
+run exactly and `wyrd why` answers the full causal chain for any output.
+
+> **The line that defines the discipline (§1.3):** Wyrd guarantees machine-written
+> code is **bounded, auditable, and replayable**. It does **not** guarantee it is
+> **correct.** Correctness of intent stays a human judgment. Everything Wyrd promises
+> is something a compiler or a broker can *decide*.
+
+## 2. Scope & non-goals
+
+**In scope (the language + runtime):** a small proved kernel (values, ownership,
+one-shot algebraic effects, capabilities, principals); elaborated static checkers
+(contracts, shapes, labels, policy); a runtime (Weft) providing an artifact store,
+journal, capability broker, and replay engine; an agent-first toolchain; a measured
+learnability program.
+
+**The wedge, in order (§2.4):** **capabilities lead**, effects ship with them,
+everything else layers on top. Within trust, capabilities are the sharpest,
+most-learnable, most-purchasable mechanism.
+
+**Non-goals (explicitly out — §4):**
+
+1. Not a Python replacement — interoperate, don't demand loyalty.
+2. Not a kernel-performance contender at launch — import and orchestrate Mojo/Triton/
+   XLA outputs; native tensor codegen arrives late and honestly.
+3. Not English-as-programming — NL is an interface and a spec medium; the substrate is
+   precise, typed, canonical, testable.
+4. Not an agent framework — provide the primitives frameworks are made of.
+5. Not a bootable OS (initially); not a blockchain; not a compliance product; not a
+   correctness oracle; not baking in today's AI fashions.
+
+## 3. Constraints (the non-negotiables)
+
+Lifted from §2–§4 and §8. These override convenience; a change that touches one must
+be **surfaced, not done silently**. The load-bearing ones are mirrored into
+`CLAUDE.md`.
+
+- **The Checkable Surface Law (§2.2).** Every feature is scored *decidable /
+  learnable / purchasable* before admission. Low on decidable → runtime enforcement
+  or library, never a static promise.
+- **The four-stratum rule (§8.1).** Nothing above the kernel may extend the
+  metatheory. Every construct above Stratum 0 must **elaborate** into Stratum 0. A new
+  kernel primitive requires a metatheory amendment — it is a constitutional change.
+- **The repair law (§6.3).** Every rejection carries a machine-applicable repair.
+- **The honesty requirement (§11.1, §13.7).** Report obligation *classes* and *grades*
+  (`structural: total; arithmetic: 2 solver; deep: 1 property-tested`), never
+  "3/3 proved". Guarantees are stated at their true granularity — never blur the
+  SDK's process-level guarantees with the language's expression-level ones (§5.2,
+  §15.4).
+- **No ambient authority (§9.4).** No global filesystem, network, or clock in library
+  code. Authority arrives as capability arguments.
+- **Neutrality (§19.2).** No model/chip/cloud vendor may own the substrate.
+
+## 4. Architecture & approach
+
+Four strata, one hard rule — *strata above the kernel may not extend the metatheory*
+(§8):
+
+```
+Stratum 3  Libraries & dialects — autodiff, inference, search, agents, tensors  (§14)
+Stratum 2  Weft runtime services — journal, broker, artifact store, replay,      (§13,
+           scheduler, durable execution, actors                                   §15)
+Stratum 1  Elaborated checkers — contracts, shapes, labels, policy               (§11)
+           (surface syntax + checker + elaboration into Stratum 0; no new metatheory)
+Stratum 0  THE KERNEL (proved) — values/ADTs, ownership/affine resources,        (§9,
+           one-shot algebraic effects + handlers, capabilities, principals        §10)
+```
+
+**Effects and capabilities interlock (§9.4):** effects say *this code may attempt
+category X* (static, per expression); capabilities say *this execution may actually
+do X, this much, to these targets* (dynamic, brokered). Neither alone suffices.
+
+**The compiler pipeline (§16.2):**
+
+```
+source (.wy)
+  → lex → parse → canonical AST (hashable, name-erased)
+  → name resolution against the content-addressed store
+  → typed HIR → effect + capability checking (Stratum 0)
+              ; contract / shape / label elaboration (Stratum 1)
+  → ownership & affinity checking → Wyrd MIR
+  → interpret (bring-up) | Cranelift native/JIT | Wasm component
+```
+
+**Repository layout — a Cargo workspace split by component boundary** (see
+[ADR-0002](docs/adr/0002-rust-cargo-workspace.md)). M0 ships the front of the
+pipeline; later crates are added phase by phase, never empty-scaffolded ahead of
+time.
+
+```
+crates/
+  wyrd-store/    content-addressed store primitive (BLAKE3)         → §6.2, §15.1
+  wyrd-syntax/   lexer, tokens, structured diagnostics (repair law) → §6.3, §9.9, §16.2
+  wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere  → §16.5
+examples/
+  forecast.wy    the canonical north-star program (§9.9)
+docs/            the foundational design suite + ADRs
+```
+
+## 5. Tech stack & key decisions
+
+The stack is fixed by the foundational design (§16.2). Versions are **pinned** in the
+root `Cargo.toml`; `Cargo.lock` is committed; the toolchain is pinned in
+`rust-toolchain.toml`. Verify current library APIs against docs, not memory.
+
+| Layer | Choice | Why |
+|---|---|---|
+| Language | **Rust** (edition 2021, pinned 1.96) | Mandated (§16.2): ownership discipline, no-GC embeddable runtime, mature FFI. |
+| CLI | **clap 4** (derive) | The toolchain is an API for agents first (§16.5); derive keeps the surface declarative. |
+| Hashing | **blake3 1.x** | Content addressing (§6.2); keyed hashing for journal payload refs (§13.4). |
+| Serialization | **serde + serde_json 1.x** | Every subcommand's `--json` face has a versioned schema (§16.5). |
+| Errors | **thiserror 2** (libs), **anyhow 1** (CLI) | Structured library errors; ergonomic top-level handling. |
+| Codegen (later) | **Cranelift** before LLVM (§16.2) | Fast bring-up; native codegen moved *early* (§17) because interpretation is bring-up only. |
+| Sandboxing (later) | **wasmtime** components (§15.1, §16.4) | Portable capability-gated plugin target. |
+| Python bridge (later) | **PyO3-class** (§16.4) | SDK-first adoption (§5.3). |
+
+Notable decisions recorded as ADRs under [`docs/adr/`](docs/adr/).
+
+## 6. Data & domain model
+
+The load-bearing data structures, all rooted in content addressing:
+
+- **`ContentHash`** (`wyrd-store`) — BLAKE3 of canonical bytes. Identity *is* content
+  (§6.2): two definitions are equal iff their hashes are equal. The root of exact
+  dependency identity, free incremental caching, in-flight version pinning, and
+  per-definition authorship provenance.
+- **`Token` / `Span`** (`wyrd-syntax`) — byte-offset spans (diagnostics reference spans
+  by hash and offset, §6.3); line/column derived only for rendering.
+- **`Diagnostic` / `Repair`** (`wyrd-syntax`) — diagnostics are **structured values
+  first, prose second** (§6.3). Stable codes are a compatibility surface, versioned
+  like an ABI (§19.1). Every rejection that has a mechanical fix carries a `Repair`.
+- Coming next: the canonical **AST** (name-erased, hashable), the **definition store**
+  (append-only, hash-keyed), effect **rows**, and **capability** values.
+
+**Design principle:** prefer data-driven representations — the effect vocabulary
+(Appendix B), the diagnostic-code registry, and later the policy language are *data*,
+not hardcoded control flow.
+
+## 7. Open questions / risks
+
+The foundational document keeps an honest risk register (§20) and 15 numbered targets
+for adversarial review (§20.3). The ones that bear on early building:
+
+- **Learnability cost (§7.5, §20.2.2).** The corpus program's price for a language
+  with a *partial* correctness oracle is the largest unpriced item. Gated by G1.
+- **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
+  convenient without leaking ambient authority is answerable only by writing real
+  code — which the early milestones start doing.
+- **Second-class borrows (§9.2, G8).** May not survive contact with real programs; the
+  region-scoped extension is designed but held until evidence demands it.
+- **Whether to build the Weft kernel at all (§20.2.8).** An open *strategic* decision
+  at the start of Phase 2, not to be defaulted past. Phase 1 builds the kernel's four
+  services behind interfaces an adapter could later satisfy — the cheap hedge.
+
+**Gates and kill criteria (§18).** Ten numbered gates (G1–G10) with falsification
+conditions. G1 (learnability ≥ 80% of WyrdBench within 5 repair rounds) and G6
+(mechanized authority-safety theorem before 1.0) are the ones that decide whether the
+thesis holds.
+
+---
+
+_The milestone breakdown and per-milestone acceptance tests live in
+[ROADMAP.md](ROADMAP.md). The build log lives in [PROGRESS.md](PROGRESS.md). The
+authoritative spec is [the foundational design](docs/Wyrd_Weft_Foundational_Design_v0_2.md)._

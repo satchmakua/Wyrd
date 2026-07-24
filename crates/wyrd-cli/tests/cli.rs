@@ -1,0 +1,61 @@
+//! End-to-end tests: run the built `wyrd` binary the way an agent or a human would.
+//!
+//! Cargo sets `CARGO_BIN_EXE_wyrd` to the path of the compiled binary for
+//! integration tests, so no extra test-harness dependency is needed.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn wyrd() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_wyrd"))
+}
+
+/// Absolute path to the repo's canonical example, independent of cwd.
+fn example() -> PathBuf {
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/forecast.wy"
+    ))
+}
+
+#[test]
+fn version_runs() {
+    let out = wyrd().arg("version").output().expect("spawn wyrd");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("wyrd"));
+    assert!(stdout.contains("Phase 0"));
+}
+
+#[test]
+fn hash_of_example_is_json_parseable() {
+    let out = wyrd()
+        .args(["hash", "--json"])
+        .arg(example())
+        .output()
+        .expect("spawn wyrd");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["algorithm"], "blake3");
+    assert_eq!(v["hash"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn tokens_of_example_lex_cleanly() {
+    let out = wyrd()
+        .args(["tokens", "--json"])
+        .arg(example())
+        .output()
+        .expect("spawn wyrd");
+    // The canonical example is valid surface syntax → exit 0, no diagnostics.
+    assert!(out.status.success(), "example should lex without errors");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["diagnostics"].as_array().unwrap().len(), 0);
+    let tokens = v["tokens"].as_array().unwrap();
+    assert!(
+        tokens.len() > 50,
+        "example has many tokens, got {}",
+        tokens.len()
+    );
+    assert_eq!(tokens[0]["label"], "module");
+}
