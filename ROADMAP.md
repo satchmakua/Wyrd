@@ -42,13 +42,21 @@ with-repair coverage above floor.*
   _(Verified 2026-07-24: 39 tests, clippy/fmt clean; hardened via adversarial review —
   see PROGRESS.md. Note: local-binding name erasure is deferred to M2.)_
 
-- [ ] **M2 — Canonical form & content-addressed definitions.** `wyrd fmt` renders the
-  one canonical form (§6.1) and is **identity** on already-canonical code. Hash each
-  definition by its name-erased canonical tree; store append-only, keyed by hash
-  (§6.2). Add `wyrd defs <file> [--json]` listing per-definition hashes.
-  **Test:** `fmt(fmt(src)) == fmt(src)` on the example; renaming a *local* binding
-  leaves a definition's hash unchanged; two byte-identical-after-canonicalization
-  definitions share a hash; `wyrd defs` lists a stable hash per top-level item.
+- [x] **M2 — Canonical form & content-addressed definitions.** `wyrd fmt` renders the
+  one canonical form (§6.1) — precedence-aware minimal parens, re-escaped strings,
+  inline-or-block declarations — and is **identity** on already-canonical code. Each
+  definition is hashed by its **locally** name-erased canonical tree (params + `let`/
+  `var` → `#N` placeholders; patterns/free refs kept for soundness); an append-only
+  content-addressed `Store` dedups by hash (§6.2). Added `wyrd fmt` and
+  `wyrd defs <file> [--json]`.
+  **Test:** `fmt(fmt(src)) == fmt(src)` on the example (and a 24-construct corpus);
+  renaming a local/param leaves a definition's hash unchanged; whitespace-only
+  variants share a hash; `wyrd defs` lists a stable hash per definition (uses
+  excluded). _(Verified 2026-07-31: 60 tests, clippy/fmt clean; a placeholder-collision
+  soundness bug was found and fixed. The automated multi-agent review could not finish
+  this session — subagent session limit — so the round-trip lens was run directly as a
+  property test; a full review is a documented follow-up. Local-name-erasure only;
+  reference/def-name erasure awaits name resolution in M3.)_
 
 - [ ] **M3 — Types & effect inference (minimal).** Bidirectional type checking over the
   subset; row-polymorphic effect **inference**, with annotations required only at

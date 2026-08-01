@@ -5,22 +5,91 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** Phase 0 — Kernel. **M0–M1 complete and verified.** Next: M2 —
-canonical form & content-addressed definitions.
+**Current phase:** Phase 0 — Kernel. **M0–M2 complete and verified.** Next: M3 —
+types & effect inference (minimal).
 
 ## State of the tree
 
 | Component | Where | Status |
 |---|---|---|
 | Content-addressed hashing | `crates/wyrd-store` | ✓ M0 — `ContentHash` (BLAKE3), hex/short/Display |
+| Append-only content store | `crates/wyrd-store` (`store.rs`) | ✓ M2 — `Store`, hash-keyed, idempotent `put`, ordered |
 | Lexer + tokens | `crates/wyrd-syntax` (`lexer.rs`, `token.rs`) | ✓ M0 — error-recovering, spans, keyword table |
 | Structured diagnostics | `crates/wyrd-syntax/diagnostic.rs` | ✓ M0 — codes + spans + repairs (repair law) |
 | Parser + AST | `crates/wyrd-syntax` (`parser.rs`, `ast.rs`) | ✓ M1 — recursive-descent + Pratt, recovery, depth guard |
-| `wyrd` CLI | `crates/wyrd-cli` | ✓ M1 — `version`/`hash`/`tokens`/`parse`, `--json` faces |
-| Content-addressed defs / `fmt` | `crates/wyrd-store` + syntax | ◻ M2 |
+| Canonical form (`fmt`) | `crates/wyrd-syntax/format.rs` | ✓ M2 — deterministic, idempotent, precedence-aware |
+| Name-erasure + def hashing | `crates/wyrd-syntax/erase.rs` | ✓ M2 — local erasure, `definition_hash` |
+| `wyrd` CLI | `crates/wyrd-cli` | ✓ M2 — +`fmt`/`defs`, `--json` faces |
 | Types & effect inference | (new crate, M3) | ◻ M3 |
 | One-shot handlers & interpreter | (new crate, M4) | ◻ M4 |
 | Holes & WyrdBench v0 | cli + harness | ◻ M5 |
+
+---
+
+## M2 — Canonical form & content-addressed definitions  ·  built 2026-07-31  ·  ✓ verified
+
+Delivered the "code as durable artifact" layer (§6.1, §6.2): a canonical formatter and
+content-addressed, name-erased per-definition hashing, behind `wyrd fmt` and `wyrd defs`.
+
+**What shipped:**
+
+- **`format.rs`** — the canonical printer (`wyrd fmt`). Deterministic and **idempotent**
+  because it round-trips: the output re-parses to the same tree. Expressions use
+  **precedence-aware minimal parenthesization** (an output-precedence table mirroring
+  the parser's `infix_op` binding powers); strings are **re-escaped** (the lexer decodes
+  escapes, so the value must be re-encoded); declarations render inline when they fit a
+  100-col budget, else one member per line; `match` arms are comma-joined so a reparse
+  can't merge them.
+- **`erase.rs`** — `erase_locals` + `definition_hash` = BLAKE3 of the erased canonical
+  form. Erases **local value bindings only** (params, `let`/`var`) to De Bruijn-style
+  placeholders; keeps the def's own name, field/variant/method names, free references,
+  and — deliberately — `match` patterns.
+- **`store.rs`** (in `wyrd-store`) — an append-only, hash-keyed `Store` with idempotent
+  `put` and deterministic (ordered) iteration. `wyrd defs` ingests each definition and
+  reports `store: N objects`, demonstrating content-addressed dedup.
+
+**Two load-bearing soundness decisions (honesty requirement):**
+
+1. **Patterns are not erased.** A bare pattern identifier (`Low`) is a binding *or* a
+   nullary variant, undecidable without name resolution (M3). Erasing it could give two
+   *distinct* programs the same hash — a collision is far worse than missing an
+   alpha-rename — so patterns and their in-arm references are kept verbatim. Result: the
+   hash is **sound** (distinct programs never collide) and invariant under local rename,
+   which is exactly what M2 claims. Reference/def-name erasure (Unison-style, needs
+   resolution) is deferred to M3+.
+2. **Placeholders use a `#` prefix, not `_`.** `_0` is a legal source identifier, so
+   `_N` placeholders would let a user's free `_0` collide with a generated one — making
+   `fn f(a){g(a)}` and `fn f(a){g(_0)}` (two different programs) hash equal. `#` cannot
+   begin an identifier, so placeholders can never coincide with source names. Caught by
+   my own analysis while scoping the review; fixed with a regression test.
+
+**How it was verified (concrete evidence):**
+
+- `cargo test --all` → **60 passed, 0 failed** (was 39 at M1; +21 for M2: 12 canonical
+  incl. a 24-construct round-trip/idempotence corpus, +3 store, +6 cli).
+- `cargo clippy --all-targets -- -D warnings` → clean; `cargo fmt --all --check` → clean.
+- `wyrd fmt examples/forecast.wy` is idempotent; `wyrd defs` lists 5 stable hashes
+  (uses excluded); local/param rename preserves a hash while a changed body/selector
+  does not.
+
+**Review status — a follow-up, stated plainly.** Unlike M1, the automated multi-agent
+adversarial review did **not** complete for M2: the first run was lost when the process
+exited, and the relaunch hit the subagent session limit. I substituted the round-trip
+lens with a direct 24-construct property test and reasoned through the erasure-soundness
+and store/CLI lenses manually (which is how the placeholder-collision bug was found).
+**A full adversarial review of `format.rs`/`erase.rs` remains an open follow-up** for a
+session with subagent budget — worth doing before these hashes are treated as stable
+package identities.
+
+**Gotchas for the next session:**
+
+- `definition_hash` changed the placeholder scheme (`_N` → `#N`), so any hash recorded
+  before this commit is stale. Hashes are not a compatibility surface yet.
+- `format_item` on an erased AST is what gets hashed; it is *not* meant to be re-parsed
+  (the `#N` placeholders aren't valid identifiers). Human `wyrd fmt` formats the
+  original (un-erased) AST.
+- M2 keeps the definition's own name in the hash, so `fn a`/`fn b` with identical bodies
+  do **not** share a hash yet. That changes when name resolution lands.
 
 ---
 

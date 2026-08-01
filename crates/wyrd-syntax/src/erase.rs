@@ -7,11 +7,18 @@
 //!
 //! ## What M2 erases, and why not more
 //!
-//! Erased (replaced by De Bruijn-style placeholders `_0`, `_1`, … in order of
+//! Erased (replaced by De Bruijn-style placeholders `#0`, `#1`, … in order of
 //! introduction, with references rewritten consistently):
 //!
 //! - **`fn` / method parameters** and
 //! - **`let` / `var` bindings.**
+//!
+//! The `#` prefix is deliberate: `#` cannot begin a source identifier, so a generated
+//! placeholder can never coincide with a name the user actually wrote. Without that,
+//! `fn f(a) { g(a) }` (uses its parameter) and `fn f(a) { g(_0) }` (uses a *free* name
+//! literally spelled `_0`) would erase to the same bytes — a false collision of two
+//! genuinely different programs. The erased tree is only ever hashed, never re-parsed,
+//! so the placeholder need not be a legal identifier.
 //!
 //! Kept verbatim: the definition's own name, field / variant / method names, type
 //! references, effect paths, `use` targets, and every **free** reference (including
@@ -66,9 +73,11 @@ impl Eraser {
         self.scopes.pop();
     }
 
-    /// Introduce a local binding, returning its fresh placeholder name.
+    /// Introduce a local binding, returning its fresh placeholder name. The `#`
+    /// prefix is not a legal identifier start, so placeholders can never collide with
+    /// a name the source actually contains (see the module docs).
     fn bind(&mut self, name: &str) -> String {
-        let placeholder = format!("_{}", self.counter);
+        let placeholder = format!("#{}", self.counter);
         self.counter += 1;
         if let Some(frame) = self.scopes.last_mut() {
             frame.insert(name.to_string(), placeholder.clone());
