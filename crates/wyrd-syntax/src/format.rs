@@ -21,8 +21,8 @@
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arm, BinOp, Block, Expr, Field, FnBody, FnSig, Item, Lit, Module, Param, Pattern, Stmt, Type,
-    UnOp, Variant,
+    Arm, BinOp, Block, Expr, Field, FnBody, FnSig, HandlerArm, Item, Lit, Module, Param, Pattern,
+    Stmt, Type, UnOp, Variant,
 };
 
 /// One indentation level.
@@ -148,11 +148,14 @@ fn format_variant(variant: &Variant) -> String {
 fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
     let mut out = fn_sig_head(sig);
     let clause_ind = pad(indent + 1);
-    let has_clauses = !sig.uses.is_empty() || !sig.requires.is_empty() || !sig.ensures.is_empty();
+    let has_clauses =
+        sig.is_effect_annotated() || !sig.requires.is_empty() || !sig.ensures.is_empty();
 
-    if !sig.uses.is_empty() {
-        let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
-        let _ = write!(out, "\n{clause_ind}uses {{ {} }}", effects.join(", "));
+    // Keyed on `is_effect_annotated`, not on emptiness: an explicitly written empty
+    // row (`uses {}`) declares "performs nothing" and is authoritative to the checker,
+    // so dropping it would silently turn a declared row into an inferred one.
+    if sig.is_effect_annotated() {
+        let _ = write!(out, "\n{clause_ind}{}", uses_clause(sig));
     }
     for req in &sig.requires {
         let _ = write!(out, "\n{clause_ind}requires {}", format_expr(req, 0));
@@ -191,12 +194,21 @@ fn fn_sig_head(sig: &FnSig) -> String {
     s
 }
 
+/// The `uses { … }` clause, rendered canonically. An annotated-but-empty row renders
+/// as `uses {}` so the annotation survives a round-trip.
+fn uses_clause(sig: &FnSig) -> String {
+    if sig.uses.is_empty() {
+        return "uses {}".to_string();
+    }
+    let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
+    format!("uses {{ {} }}", effects.join(", "))
+}
+
 /// A full signature rendered on one line (head + clauses) — for trait methods.
 fn fn_sig_inline(sig: &FnSig) -> String {
     let mut s = fn_sig_head(sig);
-    if !sig.uses.is_empty() {
-        let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
-        let _ = write!(s, " uses {{ {} }}", effects.join(", "));
+    if sig.is_effect_annotated() {
+        let _ = write!(s, " {}", uses_clause(sig));
     }
     for req in &sig.requires {
         let _ = write!(s, " requires {}", format_expr(req, 0));
@@ -298,10 +310,18 @@ fn format_expr_prec(expr: &Expr) -> (String, u8) {
                 PREC_POSTFIX,
             )
         }
-        Expr::Try { expr, .. } => (
-            format!("{}?", format_expr(expr, PREC_POSTFIX)),
-            PREC_POSTFIX,
-        ),
+        Expr::Try { expr, .. } => {
+            // A `Try` directly under a `Try` is parenthesized rather than juxtaposed:
+            // three chained `?` would otherwise emit `x???`, and the lexer's
+            // maximal munch reads `???` as the *hole* token, so the output would not
+            // re-parse. `((x?)?)?` is unambiguous and idempotent.
+            let operand = if matches!(**expr, Expr::Try { .. }) {
+                format!("({})", format_expr(expr, 0))
+            } else {
+                format_expr(expr, PREC_POSTFIX)
+            };
+            (format!("{operand}?"), PREC_POSTFIX)
+        }
         Expr::Unary { op, expr, .. } => {
             let sym = match op {
                 UnOp::Ref => "&",
@@ -333,6 +353,7 @@ fn format_expr_prec(expr: &Expr) -> (String, u8) {
         Expr::Match {
             scrutinee, arms, ..
         } => (format_match(scrutinee, arms), PREC_ATOM),
+        Expr::Handle { body, arms, .. } => (format_handle(body, arms), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
 }
@@ -353,6 +374,28 @@ fn format_match(scrutinee: &Expr, arms: &[Arm]) -> String {
     format!(
         "match {} {{ {} }}",
         format_expr(scrutinee, 0),
+        arms_s.join(", ")
+    )
+}
+
+/// `handle body { effect.op(p) -> arm, … }` — arms are comma-separated so a reparse
+/// cannot run one arm's body into the next arm's operation.
+fn format_handle(body: &Expr, arms: &[HandlerArm]) -> String {
+    let arms_s: Vec<_> = arms
+        .iter()
+        .map(|arm| {
+            let params: Vec<_> = arm.params.iter().map(|p| p.text.as_str()).collect();
+            format!(
+                "{}({}) -> {}",
+                arm.operation.dotted(),
+                params.join(", "),
+                format_expr(&arm.body, 0)
+            )
+        })
+        .collect();
+    format!(
+        "handle {} {{ {} }}",
+        format_expr(body, 0),
         arms_s.join(", ")
     )
 }

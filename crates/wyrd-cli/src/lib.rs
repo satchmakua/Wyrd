@@ -75,6 +75,17 @@ pub enum Command {
         /// Path to a `.wy` file.
         file: String,
     },
+    /// Run a `.wy` program (§9.3 — effects are answered by installed handlers).
+    Run {
+        /// Path to a `.wy` file.
+        file: String,
+        /// The function to call. Defaults to `main`.
+        #[arg(long, default_value = "main")]
+        entry: String,
+        /// Seed for the default `random` handler, so runs are reproducible (§13.2).
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
     /// Print the content hash (BLAKE3) of a source file.
     Hash {
         /// Path to a file.
@@ -122,6 +133,12 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let (report, had_errors) = defs_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
+        }
+        Command::Run { file, entry, seed } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, failed) = run_report(file, &source, entry, *seed, cli.json);
+            Ok((report, i32::from(failed)))
         }
         Command::Effects { file } => {
             let source =
@@ -451,6 +468,101 @@ pub fn effects_report(path: &str, source: &str, json: bool) -> (String, bool) {
         out.push('\n');
     }
     (out, had_errors)
+}
+
+/// Run a program: parse, **check**, then evaluate (§9.3).
+///
+/// Checking first is not a convenience — the interpreter's one-shot resumption is only
+/// sound because `wyrd-check` has already rejected non-affine handler arms, so running
+/// unchecked code would be running code whose reasoning no longer applies (§9.7).
+///
+/// Returns the report and whether the run failed.
+#[must_use]
+pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    let checked = wyrd_check::check_module(&parsed.module);
+    let mut diagnostics = parsed.diagnostics.clone();
+    diagnostics.extend(checked.diagnostics.iter().cloned());
+
+    if !diagnostics.is_empty() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.run.v0",
+                "file": path,
+                "entry": entry,
+                "status": "rejected",
+                "diagnostics": diagnostics,
+            });
+            return (value.to_string(), true);
+        }
+        let mut out = String::from("not run — the program was rejected:\n");
+        for diag in &diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return (out, true);
+    }
+
+    let config = wyrd_eval::RunConfig {
+        seed,
+        ..wyrd_eval::RunConfig::default()
+    };
+    match wyrd_eval::run_module(&parsed.module, entry, config) {
+        Ok(run) => {
+            if json {
+                let value = serde_json::json!({
+                    "schema": "wyrd.run.v0",
+                    "file": path,
+                    "entry": entry,
+                    "status": "ok",
+                    "seed": seed,
+                    "value": run.value,
+                    "output": run.output,
+                    "performances": run.performances,
+                    "diagnostics": [],
+                });
+                return (value.to_string(), false);
+            }
+            let mut out = String::new();
+            for line in &run.output {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = writeln!(
+                out,
+                "\n{entry} -> {}  ({}, seed {seed})",
+                run.value,
+                count(
+                    usize::try_from(run.performances).unwrap_or(usize::MAX),
+                    "effect performance"
+                ),
+            );
+            (out, false)
+        }
+        Err(err) => {
+            let at = err.span.locate(source);
+            if json {
+                let value = serde_json::json!({
+                    "schema": "wyrd.run.v0",
+                    "file": path,
+                    "entry": entry,
+                    "status": "error",
+                    "seed": seed,
+                    "error": err.error.to_string(),
+                    "line": at.line,
+                    "column": at.col,
+                    "diagnostics": [],
+                });
+                return (value.to_string(), true);
+            }
+            (
+                format!(
+                    "runtime error: {}\n  --> {}:{}\n",
+                    err.error, at.line, at.col
+                ),
+                true,
+            )
+        }
+    }
 }
 
 /// A one-line outline of a top-level item, for the human `parse` view.

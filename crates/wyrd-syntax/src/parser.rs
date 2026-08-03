@@ -15,8 +15,8 @@
 use std::mem::discriminant;
 
 use crate::ast::{
-    Arg, Arm, BinOp, Block, Expr, Field, FnBody, FnSig, Ident, Item, Lit, Module, Param, Path,
-    Pattern, Stmt, Type, UnOp, Variant,
+    Arg, Arm, BinOp, Block, Expr, Field, FnBody, FnSig, HandlerArm, Ident, Item, Lit, Module,
+    Param, Path, Pattern, Stmt, Type, UnOp, Variant,
 };
 use crate::diagnostic::{codes, Diagnostic};
 use crate::lexer::lex;
@@ -686,6 +686,18 @@ impl Parser {
                 let ident = self.ident();
                 Expr::Name { ident, span }
             }
+            // `resume` is a reserved word so it cannot be shadowed, but it is *used*
+            // as an ordinary call target inside a handler arm (§9.3).
+            TokenKind::Resume => {
+                self.bump();
+                Expr::Name {
+                    ident: Ident {
+                        text: "resume".to_string(),
+                        span,
+                    },
+                    span,
+                }
+            }
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.expr();
@@ -694,6 +706,7 @@ impl Parser {
             }
             TokenKind::LBracket => self.list_expr(),
             TokenKind::Match => self.match_expr(),
+            TokenKind::Handle => self.handle_expr(),
             _ => {
                 self.diagnostics.push(Diagnostic::error(
                     codes::UNEXPECTED,
@@ -783,6 +796,43 @@ impl Parser {
         self.expect(&TokenKind::RBrace);
         Expr::Match {
             scrutinee,
+            arms,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `handle <expr> { effect.op(p, q) -> body … }` (§9.3).
+    fn handle_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `handle`
+        let body = Box::new(self.expr());
+        self.expect(&TokenKind::LBrace);
+        let mut arms = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let before = self.pos;
+            let a_start = self.cur_span();
+            let operation = self.dotted_path();
+            let mut params = Vec::new();
+            if self.eat(&TokenKind::LParen) {
+                params = self.ident_list(&TokenKind::RParen);
+                self.expect(&TokenKind::RParen);
+            }
+            self.expect(&TokenKind::Arrow);
+            let arm_body = self.expr();
+            arms.push(HandlerArm {
+                operation,
+                params,
+                body: arm_body,
+                span: join(a_start, self.prev_span()),
+            });
+            self.eat(&TokenKind::Comma); // optional separator
+            if self.pos == before {
+                self.bump(); // guarantee progress on a stuck arm
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        Expr::Handle {
+            body,
             arms,
             span: join(start, self.prev_span()),
         }

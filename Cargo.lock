@@ -351,7 +351,18 @@ dependencies = [
  "serde",
  "serde_json",
  "wyrd-check",
+ "wyrd-eval",
  "wyrd-store",
+ "wyrd-syntax",
+]
+
+[[package]]
+name = "wyrd-eval"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "wyrd-check",
  "wyrd-syntax",
 ]
 

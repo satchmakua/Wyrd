@@ -1,0 +1,16 @@
+module dice
+
+fn roll() uses { random } {
+    random.next_int(6) + 1
+}
+
+fn with_seed(body: Fn) uses { random } {
+    handle body() { random.next_int(bound) -> resume(4) }
+}
+
+fn main() uses { random, io.print } {
+    io.print("fair roll:   " ++ roll())
+    io.print("handled:     " ++ with_seed(roll))
+    io.print("handled:     " ++ with_seed(roll))
+    roll()
+}

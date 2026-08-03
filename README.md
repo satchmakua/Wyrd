@@ -13,8 +13,10 @@ It makes machine-written code *trustworthy*: what a function can attempt is in i
 type, what an execution may actually do is bounded by explicit capabilities, and
 every external interaction lands in a replayable journal.
 
-**Status:** _early_ — **Phase 0, M0–M2** complete and verified (lexer, content-
-addressed hashing, a parser/AST, and canonical form + content-addressed definitions).
+**Status:** _early_ — **Phase 0, M0–M4** complete and verified. Wyrd programs **run**:
+lexer, content-addressed hashing, parser/AST, canonical form + content-addressed
+definitions, effect inference, and a tree-walking interpreter with one-shot effect
+handlers.
 See [ROADMAP.md](ROADMAP.md) for the plan and [PROGRESS.md](PROGRESS.md) for what's
 shipped. The authoritative design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -32,21 +34,25 @@ cargo run -q --bin wyrd -- version                  # try it
 ```
 
 The `wyrd` toolchain is an API for agents first and a CLI for humans second, so every
-subcommand takes `--json`. What works today (M0–M2):
+subcommand takes `--json`. What works today (M0–M4):
 
 ```bash
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
 cargo run -q --bin wyrd -- fmt    examples/forecast.wy         # render the canonical form (§6.1)
 cargo run -q --bin wyrd -- defs   examples/forecast.wy         # per-definition content hashes (§6.2)
+cargo run -q --bin wyrd -- effects examples/forecast.wy        # inferred/declared effect rows (§9.3)
 cargo run -q --bin wyrd -- hash   examples/forecast.wy         # content address (BLAKE3)
+cargo run -q --bin wyrd -- run    examples/dice.wy --seed 3    # run it (§9.3 handlers)
 ```
 
 Lexing and parsing both recover from errors, and every diagnostic carries a
 machine-applicable repair (the *repair law*, design §6.3) — feed it a truncated file
 and you'll get a structured `W0100 expected }` with a suggested edit and exit code 1.
 `fmt` is idempotent on canonical code; `defs` hashes each definition by its
-name-erased canonical tree, so a local rename never changes a definition's hash.
+name-erased canonical tree, so a local rename never changes a definition's hash. `run`
+checks before it runs, and answers `clock` / `random` / `io.print` through installed
+handlers rather than ambient globals — so the same `--seed` reproduces a run exactly.
 
 ### Commands
 
@@ -57,8 +63,10 @@ name-erased canonical tree, so a local rename never changes a definition's hash.
 | `cargo run --bin wyrd -- parse <file>` | Parse a `.wy` file to a module AST |
 | `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
+| `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`) |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (60 passing) |
+| `cargo test --all` | Run the tests (96 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 

@@ -58,19 +58,36 @@ with-repair coverage above floor.*
   property test; a full review is a documented follow-up. Local-name-erasure only;
   reference/def-name erasure awaits name resolution in M3.)_
 
-- [ ] **M3 — Types & effect inference (minimal).** Bidirectional type checking over the
-  subset; row-polymorphic effect **inference**, with annotations required only at
-  `pub` boundaries and hole signatures (§9.3). Add `wyrd effects <def> [--json]`.
-  **Test:** `fetch_obs`'s inferred row contains `io.net`; a pure helper infers the
-  empty row; a `pub fn` whose body exceeds its declared row yields a diagnostic with a
-  repair that widens the annotation; checker unit tests green.
+- [x] **M3 — Effect inference (minimal).** New `wyrd-check` crate: top-level name
+  resolution (duplicate defs → `W0200` + delete repair) and **least-fixpoint effect
+  inference** over intra-module calls, including contract (`requires`/`ensures`)
+  expressions. An annotated `uses` row is authoritative and checked — a body that
+  exceeds it yields `W0201` with a **widen-the-row** repair; unannotated functions
+  infer (§9.3). Added `wyrd effects <file> [--json]` (`wyrd.effects.v0`).
+  **Test:** `fetch_obs`'s row contains `io.net`; a pure helper infers the empty row;
+  a fn whose body exceeds its declared row yields `W0201` + widen repair; mutual
+  recursion converges; checker unit tests green.
+  _(Verified 2026-08-03: 77 tests, clippy/fmt clean. **Type checking is deferred** —
+  see PROGRESS.md: the subset has no stdlib type signatures to check against, so M3
+  ships the effect half honestly rather than a type checker that cannot decide
+  anything. Effect polymorphism over function-valued params is also deferred.)_
 
-- [ ] **M4 — One-shot handlers & interpreter.** A tree-walking interpreter for the
-  pure + effectful subset with **one-shot** algebraic effect handlers (§9.3). Ambient
-  effects (`clock`, `random`) are answered by installed handlers. Add `wyrd run <file>`.
-  **Test:** a small program runs and prints; a `with_seed` handler makes a `random`-
-  using program deterministic; running it twice with the same seed produces identical
-  output; resuming a handler's continuation twice is a compile-time affinity error.
+- [x] **M4 — One-shot handlers & interpreter.** New `wyrd-eval` crate: a tree-walking
+  interpreter for the pure + effectful subset, with `handle e { op(p) -> body }` syntax
+  and **one-shot** algebraic effect handlers (§9.3). Ambient effects (`clock`,
+  `random`, `io.print`) are performances answered by installed handlers, with the
+  interpreter as Weft's outermost handler (§9.4 — no ambient authority). Affinity is
+  enforced *statically* (`W0202` resumed-twice, `W0203` non-tail-resume), which is what
+  lets a tail `resume(v)` be implemented without capturing a continuation. Added
+  `wyrd run <file> [--entry] [--seed]`, which **checks before running**.
+  **Test:** `examples/dice.wy` runs and prints; a handler overrides `random` so the
+  program is deterministic; the same seed reproduces the run exactly; resuming twice is
+  a compile-time affinity error with a repair.
+  _(Verified 2026-08-03: 96 tests, clippy/fmt clean. **Boundaries:** handler arms must
+  be tail-resumptive — abortive handlers need unwinding, deferred; no block expressions
+  in expression position, so an arm is a single expression; values are scalars/strings/
+  lists/fn-refs. Evaluation is bounded by step and depth limits so a non-terminating
+  program yields a diagnostic, not a hang.)_
 
 - [ ] **M5 — Holes & WyrdBench v0.** `wyrd holes <file> [--json]` enumerates
   declared-but-unimplemented (`= ???`) definitions with their full obligations (§6.6).

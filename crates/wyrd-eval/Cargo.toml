@@ -1,0 +1,18 @@
+[package]
+name = "wyrd-eval"
+description = "Tree-walking interpreter with one-shot algebraic effect handlers for Wyrd."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-syntax.workspace = true
+wyrd-check.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

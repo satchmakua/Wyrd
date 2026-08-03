@@ -295,11 +295,36 @@ pub enum Expr {
         arms: Vec<Arm>,
         span: Span,
     },
+    /// `handle body { effect.op(p) -> arm_body … }` — installs handlers for the
+    /// duration of `body` (§9.3). Handlers are what give effects their meaning:
+    /// mocking, seeding, tracing, and the journal's own record/replay are all
+    /// handlers over the same mechanism.
+    Handle {
+        body: Box<Expr>,
+        arms: Vec<HandlerArm>,
+        span: Span,
+    },
     /// A subtree that failed to parse. The parser emitted a diagnostic and inserted
     /// this so recovery can continue and tooling sees the rest of the tree.
     Error {
         span: Span,
     },
+}
+
+/// One clause of a `handle`: which effect operation it answers, the names bound to
+/// that operation's arguments, and the body that answers it.
+///
+/// The body resumes the suspended computation by calling `resume(value)`. Per §9.3
+/// continuations are **one-shot** — `resume` runs at most once per performance — which
+/// the checker enforces statically (see `wyrd-check`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HandlerArm {
+    /// The operation answered, e.g. `random.next_u64`.
+    pub operation: Path,
+    /// Names bound to the operation's arguments.
+    pub params: Vec<Ident>,
+    pub body: Expr,
+    pub span: Span,
 }
 
 /// A literal value.

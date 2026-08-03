@@ -38,7 +38,9 @@ use std::collections::HashMap;
 
 use wyrd_store::ContentHash;
 
-use crate::ast::{Arg, Arm, Block, Expr, FnBody, FnSig, Ident, Item, Param, Stmt};
+use crate::ast::{
+    Arg, Arm, Block, Expr, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern, Stmt,
+};
 use crate::format::format_item;
 
 /// The content hash of a definition: BLAKE3 of its canonical, locally-name-erased
@@ -247,14 +249,49 @@ impl Eraser {
                 span,
             } => Expr::Match {
                 scrutinee: Box::new(self.expr(scrutinee)),
-                // Patterns are kept verbatim (see module docs); only the scrutinee and
-                // arm bodies are erased against the enclosing scope.
+                // Patterns are kept verbatim (see module docs). An arm's body is erased
+                // in a scope where every name the pattern mentions **shadows** the
+                // enclosing locals — see `mask_pattern` for why that is load-bearing.
                 arms: arms
                     .iter()
-                    .map(|arm| Arm {
-                        pattern: arm.pattern.clone(),
-                        body: self.expr(&arm.body),
-                        span: arm.span,
+                    .map(|arm| {
+                        self.push();
+                        self.mask_pattern(&arm.pattern);
+                        let body = self.expr(&arm.body);
+                        self.pop();
+                        Arm {
+                            pattern: arm.pattern.clone(),
+                            body,
+                            span: arm.span,
+                        }
+                    })
+                    .collect(),
+                span: *span,
+            },
+            Expr::Handle { body, arms, span } => Expr::Handle {
+                body: Box::new(self.expr(body)),
+                // An arm's parameters are ordinary local bindings, so they erase like
+                // `fn` parameters; the operation path is a free name and stays.
+                arms: arms
+                    .iter()
+                    .map(|arm| {
+                        self.push();
+                        let params = arm
+                            .params
+                            .iter()
+                            .map(|p| {
+                                let placeholder = self.bind(&p.text);
+                                renamed(p, placeholder)
+                            })
+                            .collect();
+                        let arm_body = self.expr(&arm.body);
+                        self.pop();
+                        HandlerArm {
+                            operation: arm.operation.clone(),
+                            params,
+                            body: arm_body,
+                            span: arm.span,
+                        }
                     })
                     .collect(),
                 span: *span,
@@ -268,6 +305,37 @@ impl Eraser {
             name: arg.name.clone(), // a parameter name of the callee, not a local
             value: self.expr(&arg.value),
             span: arg.span,
+        }
+    }
+
+    /// Shadow every name a pattern mentions, mapping it to **itself** so the arm body
+    /// renders it verbatim — exactly as the pattern is rendered.
+    ///
+    /// Without this, a body reference to a pattern binding would resolve against the
+    /// enclosing scope and be rewritten to an outer local's placeholder. That is
+    /// unsound in both directions: `fn f(x) { match g() { Ok(x) -> x } }` (arm yields
+    /// the payload) and `fn f(p) { match g() { Ok(x) -> p } }` (arm yields the
+    /// parameter) would erase identically and collide, while renaming a parameter that
+    /// a pattern happens to shadow would *change* the hash.
+    ///
+    /// Identity rather than a fresh placeholder keeps this consistent with the
+    /// deliberate decision to leave patterns verbatim (see the module docs), and is
+    /// correct under both readings of a bare identifier pattern: if it binds, body and
+    /// pattern agree; if it is really a nullary variant, the name was free anyway and
+    /// keeping it verbatim is what would have happened regardless.
+    fn mask_pattern(&mut self, pattern: &Pattern) {
+        match pattern {
+            Pattern::Ident { ident, .. } => {
+                if let Some(frame) = self.scopes.last_mut() {
+                    frame.insert(ident.text.clone(), ident.text.clone());
+                }
+            }
+            Pattern::Ctor { args, .. } => {
+                for arg in args {
+                    self.mask_pattern(arg);
+                }
+            }
+            Pattern::Wildcard { .. } | Pattern::Lit { .. } => {}
         }
     }
 }

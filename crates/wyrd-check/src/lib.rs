@@ -31,7 +31,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
-use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, Item, Module, Path, Stmt};
+use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Stmt};
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 
 /// An effect row: a set of effect paths (`io.net`, `clock`, …), kept sorted so it is
@@ -141,10 +141,208 @@ pub fn check_module(module: &Module) -> Checked {
     let (fns, by_name) = build_symbols(module, &mut diagnostics);
     let inferred = infer_fixpoint(&fns, &by_name);
     check_declared_rows(&fns, &by_name, &inferred, &mut diagnostics);
+    check_continuation_affinity(module, &mut diagnostics);
     let functions = collect_effects(&fns, &inferred);
     Checked {
         functions,
         diagnostics,
+    }
+}
+
+// --- One-shot continuations (§9.3) ----------------------------------------------
+//
+// A handler resumes its captured continuation **at most once**. One-shot is permanent
+// and load-bearing: multi-shot resumption is both expensive and unsound-by-default in
+// the presence of mutable references, so continuations are affinely typed from the
+// outset rather than retrofitted.
+//
+// M4 enforces that syntactically, which is decidable and needs no type machinery:
+// `resume` must appear in **tail position** of a handler arm, and no path may reach it
+// twice. Anything else — `resume(a) resume(b)`, or work sequenced after a `resume` —
+// is rejected with a repair. The restriction also makes the tree-walking interpreter's
+// job trivial: a tail `resume(v)` is exactly "the performance evaluates to `v`".
+
+/// Walk every handler arm in the module and enforce the one-shot discipline.
+fn check_continuation_affinity(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+    let mut handlers = Vec::new();
+    for item in &module.items {
+        if let Item::Fn { sig, body, .. } = item {
+            if let FnBody::Block { block } = body {
+                collect_block_handlers(block, &mut handlers);
+            }
+            for contract in sig.requires.iter().chain(&sig.ensures) {
+                collect_handlers(contract, &mut handlers);
+            }
+        }
+    }
+    for arm in handlers {
+        check_arm_affinity(&arm.body, diagnostics);
+    }
+}
+
+/// Check one handler arm body: every `resume` must be in tail position, and there must
+/// be at most one on any path.
+fn check_arm_affinity(body: &Expr, diagnostics: &mut Vec<Diagnostic>) {
+    // Any `resume` reachable from a non-tail sub-expression is a violation. Walk the
+    // body's *non-tail* parts looking for one, then recurse into the tail.
+    let mut offenders = Vec::new();
+    collect_non_tail_resumes(body, &mut offenders);
+    for span in offenders {
+        // If a tail `resume` also exists, the arm resumes twice; otherwise the work
+        // after `resume` is simply unreachable. Both get a specific code.
+        let (code, message, fix) = if tail_resume_span(body).is_some() {
+            (
+                codes::CONTINUATION_NOT_AFFINE,
+                "a continuation may be resumed at most once (§9.3)",
+                "keep a single `resume` in tail position",
+            )
+        } else {
+            (
+                codes::RESUME_NOT_IN_TAIL_POSITION,
+                "`resume` must be the last thing a handler arm does",
+                "move the `resume` call into tail position",
+            )
+        };
+        diagnostics.push(Diagnostic::error(code, message, span).with_repair(fix, span, "resume"));
+    }
+}
+
+/// The span of a tail-position `resume(…)` call, if the expression ends in one.
+fn tail_resume_span(expr: &Expr) -> Option<wyrd_syntax::Span> {
+    match expr {
+        Expr::Call { callee, span, .. } => match callee.as_ref() {
+            Expr::Name { ident, .. } if ident.text == "resume" => Some(*span),
+            _ => None,
+        },
+        // A block's tail is its value position.
+        Expr::Match { arms, .. } => arms.iter().find_map(|a| tail_resume_span(&a.body)),
+        Expr::Handle { body, .. } => tail_resume_span(body),
+        _ => None,
+    }
+}
+
+/// Collect the spans of every `resume` call that is *not* in tail position.
+fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<wyrd_syntax::Span>) {
+    match expr {
+        // In a call, the arguments are non-tail; the callee position is the tail only
+        // when it is the `resume` itself (handled by `tail_resume_span`).
+        Expr::Call { callee, args, .. } => {
+            let is_resume =
+                matches!(callee.as_ref(), Expr::Name { ident, .. } if ident.text == "resume");
+            if !is_resume {
+                collect_resumes_anywhere(callee, out);
+            }
+            for arg in args {
+                collect_resumes_anywhere(&arg.value, out);
+            }
+        }
+        // Every arm body is a tail position; the scrutinee is not.
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_resumes_anywhere(scrutinee, out);
+            for arm in arms {
+                collect_non_tail_resumes(&arm.body, out);
+            }
+        }
+        Expr::Handle { body, arms, .. } => {
+            collect_non_tail_resumes(body, out);
+            // A nested handler's arms are checked in their own right.
+            let _ = arms;
+        }
+        // Anything else has no tail position of its own: a `resume` inside it is
+        // necessarily consumed as a value, which one-shot semantics cannot express.
+        other => collect_resumes_anywhere(other, out),
+    }
+}
+
+/// Collect the spans of every `resume` call anywhere in an expression.
+fn collect_resumes_anywhere(expr: &Expr, out: &mut Vec<wyrd_syntax::Span>) {
+    match expr {
+        Expr::Call { callee, args, span } => {
+            if matches!(callee.as_ref(), Expr::Name { ident, .. } if ident.text == "resume") {
+                out.push(*span);
+            } else {
+                collect_resumes_anywhere(callee, out);
+            }
+            for arg in args {
+                collect_resumes_anywhere(&arg.value, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_resumes_anywhere(base, out),
+        Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_resumes_anywhere(expr, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_resumes_anywhere(lhs, out);
+            collect_resumes_anywhere(rhs, out);
+        }
+        Expr::List { elems, .. } => {
+            for e in elems {
+                collect_resumes_anywhere(e, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_resumes_anywhere(scrutinee, out);
+            for arm in arms {
+                collect_resumes_anywhere(&arm.body, out);
+            }
+        }
+        Expr::Handle { body, .. } => collect_resumes_anywhere(body, out),
+        Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
+    }
+}
+
+/// Gather every handler arm appearing in a block.
+fn collect_block_handlers(block: &Block, out: &mut Vec<HandlerArm>) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
+                collect_handlers(value, out);
+            }
+        }
+    }
+    if let Some(tail) = &block.tail {
+        collect_handlers(tail, out);
+    }
+}
+
+/// Gather every handler arm appearing in an expression (including nested handlers).
+fn collect_handlers(expr: &Expr, out: &mut Vec<HandlerArm>) {
+    match expr {
+        Expr::Handle { body, arms, .. } => {
+            collect_handlers(body, out);
+            for arm in arms {
+                out.push(arm.clone());
+                collect_handlers(&arm.body, out);
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_handlers(callee, out);
+            for arg in args {
+                collect_handlers(&arg.value, out);
+            }
+        }
+        Expr::Field { base, .. } => collect_handlers(base, out),
+        Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_handlers(expr, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_handlers(lhs, out);
+            collect_handlers(rhs, out);
+        }
+        Expr::List { elems, .. } => {
+            for e in elems {
+                collect_handlers(e, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_handlers(scrutinee, out);
+            for arm in arms {
+                collect_handlers(&arm.body, out);
+            }
+        }
+        Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
     }
 }
 
@@ -181,6 +379,14 @@ fn build_symbols<'a>(
             let mut calls = Vec::new();
             if let FnBody::Block { block } = body {
                 collect_block_calls(block, &mut calls);
+            }
+            // Contract clauses are part of the definition and are *evaluated* when
+            // checked, so a call in a `requires`/`ensures` performs its effects just as
+            // a call in the body does. Walking them keeps the row from under-reporting
+            // (§6.4) — an effect that escapes the row is exactly what W0201 exists to
+            // catch, and silence here would be a false "declared pure".
+            for contract in sig.requires.iter().chain(&sig.ensures) {
+                collect_calls(contract, &mut calls);
             }
             by_name.insert(name.to_string(), fns.len());
             fns.push(FnInfo {
@@ -330,6 +536,17 @@ fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
                 collect_calls(&arg.value, out);
             }
         }
+        // A `handle` *discharges* the effects its arms answer, but M4 does not yet
+        // subtract them from the row: the arms' own bodies can perform effects, and
+        // deciding what is discharged needs the effect signatures a stdlib provides.
+        // Both sides are walked, which keeps the row an over-approximation here —
+        // the safe direction for a check that rejects.
+        Expr::Handle { body, arms, .. } => {
+            collect_calls(body, out);
+            for arm in arms {
+                collect_calls(&arm.body, out);
+            }
+        }
         Expr::Field { base, .. } => collect_calls(base, out),
         Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_calls(expr, out),
         Expr::Binary { lhs, rhs, .. } => {
@@ -435,6 +652,79 @@ mod tests {
             .expect("a duplicate-definition diagnostic");
         let repair = diag.repair.as_ref().expect("repair law");
         assert_eq!(repair.replacement, "", "the repair deletes the duplicate");
+    }
+
+    #[test]
+    fn effects_in_contract_clauses_count_toward_the_row() {
+        // A call in `requires`/`ensures` is evaluated when the contract is checked, so
+        // its effects must not escape the declared row.
+        let checked = check(
+            "module m\n\
+             fn net_op() uses { io.net } = ???\n\
+             fn f() uses {} requires net_op() { 1 }",
+        );
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == codes::EFFECT_NOT_IN_ROW),
+            "an effect performed by a contract must be caught: {:#?}",
+            checked.diagnostics
+        );
+
+        // And an unannotated function infers them.
+        let checked = check(
+            "module m\n\
+             fn net_op() uses { io.net } = ???\n\
+             fn g() ensures net_op() { 1 }",
+        );
+        assert!(checked.effects_of("g").unwrap().contains("io.net"));
+    }
+
+    #[test]
+    fn resuming_twice_is_rejected() {
+        let checked = check(
+            "module m
+             fn g() uses { clock } { clock.now() }
+             fn f() { handle g() { clock.now() -> resume(resume(1)) } }",
+        );
+        let diag = checked
+            .diagnostics
+            .iter()
+            .find(|d| d.code == codes::CONTINUATION_NOT_AFFINE)
+            .expect("a one-shot violation");
+        assert!(diag.repair.is_some(), "repair law");
+    }
+
+    #[test]
+    fn a_non_tail_resume_is_rejected() {
+        let checked = check(
+            "module m
+             fn g() uses { clock } { clock.now() }
+             fn f() { handle g() { clock.now() -> g(resume(1)) } }",
+        );
+        assert!(checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == codes::RESUME_NOT_IN_TAIL_POSITION));
+    }
+
+    #[test]
+    fn a_single_tail_resume_is_accepted() {
+        let checked = check(
+            "module m
+             fn g() uses { clock } { clock.now() }
+             fn f() { handle g() { clock.now() -> resume(1) } }",
+        );
+        assert!(
+            !checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == codes::CONTINUATION_NOT_AFFINE
+                    || d.code == codes::RESUME_NOT_IN_TAIL_POSITION),
+            "a well-formed handler must be accepted: {:#?}",
+            checked.diagnostics
+        );
     }
 
     #[test]

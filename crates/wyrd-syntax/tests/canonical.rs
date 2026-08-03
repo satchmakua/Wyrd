@@ -72,6 +72,12 @@ fn fmt_round_trips_and_is_idempotent_across_constructs() {
         "module m\nfn empty() {}",
         "module m\nuse a.b\nuse c.d.{E, F}\n\nfn f() { x }",
         "module m\nfn f(a: &T, b: &mut U, self) -> V { a }",
+        // An explicitly empty effect row must survive formatting (it is authoritative).
+        "module m\nfn f() uses {} { g() }",
+        "module m\ntrait T { fn a() uses {} }",
+        // 3+ chained `?` must not run together into the `???` hole token.
+        "module m\nfn f(r: R) { (r??)? }",
+        "module m\nfn f(r: R) { ((r??)?)? }",
         // Long field list forces the block (one-per-line) rendering.
         "module m\nstruct Big { aa: A, bb: B, cc: C, dd: D, ee: E, ff: F, gg: G, hh: H, ii: I, jj: J, kk: K, ll: L, mm: M, nn: N, oo: O, pp: P, qq: Q, rr: R, ss: S, tt: T }",
     ];
@@ -171,6 +177,73 @@ fn a_free_underscore_name_cannot_collide_with_a_placeholder() {
         uses_param, uses_free,
         "a free `_0` must never collide with an erased placeholder"
     );
+}
+
+#[test]
+fn an_explicit_empty_effect_row_survives_formatting() {
+    // `uses {}` declares "performs nothing" and is authoritative to the checker.
+    // Dropping it would silently turn a *declared* row into an *inferred* one.
+    let out = fmt("module m\nfn f() uses {} { g() }");
+    assert!(out.contains("uses {}"), "empty row must be emitted: {out}");
+
+    let sig_is_annotated = |src: &str| {
+        let parsed = parse(src);
+        let Item::Fn { sig, .. } = &parsed.module.items[0] else {
+            panic!("expected a fn");
+        };
+        sig.is_effect_annotated()
+    };
+    assert!(sig_is_annotated("module m\nfn f() uses {} { g() }"));
+    assert!(
+        sig_is_annotated(&out),
+        "the formatted output must re-parse as still annotated"
+    );
+}
+
+#[test]
+fn an_explicit_empty_row_is_a_distinct_definition() {
+    // The hash must distinguish a *declared-pure* function from an unannotated one:
+    // they behave differently under the effect checker.
+    let declared_pure = def_hash("module m\nfn f() uses {} { g() }");
+    let unannotated = def_hash("module m\nfn f() { g() }");
+    assert_ne!(
+        declared_pure, unannotated,
+        "`uses {{}}` is part of the definition's content"
+    );
+}
+
+#[test]
+fn chained_try_reparses() {
+    // `x???` would lex as the hole token; the formatter must parenthesize instead.
+    let out = fmt("module m\nfn f(r: R) { (r??)? }");
+    assert!(!out.contains("???"), "must not emit a hole token: {out}");
+    let reparsed = parse(&out);
+    assert!(
+        !reparsed.has_errors(),
+        "formatted output must re-parse: {out}\n{:#?}",
+        reparsed.diagnostics
+    );
+}
+
+#[test]
+fn match_arm_bindings_shadow_enclosing_locals() {
+    // Two DIFFERENT programs: the first arm yields the payload bound by `Ok(x)`; the
+    // second yields the parameter and discards the payload. They must not collide.
+    let yields_payload = def_hash("module m\nfn f(x: Int) -> Int { match g() { Ok(x) -> x } }");
+    let yields_param = def_hash("module m\nfn f(p: Int) -> Int { match g() { Ok(x) -> p } }");
+    assert_ne!(
+        yields_payload, yields_param,
+        "an arm binding must shadow the enclosing parameter"
+    );
+}
+
+#[test]
+fn renaming_a_param_shadowed_by_a_pattern_keeps_the_hash() {
+    // The dual symptom: a pure parameter rename must not change the hash, even when a
+    // match arm's pattern shadows that parameter's name.
+    let a = def_hash("module m\nfn f(v: Int) -> Int { match g() { Ok(v) -> v } }");
+    let b = def_hash("module m\nfn f(q: Int) -> Int { match g() { Ok(v) -> v } }");
+    assert_eq!(a, b, "a parameter rename must not change the hash");
 }
 
 #[test]

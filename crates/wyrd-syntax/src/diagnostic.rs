@@ -43,6 +43,12 @@ pub mod codes {
     /// A body performs an effect not covered by the function's declared `uses` row
     /// (the repair widens the row to include it).
     pub const EFFECT_NOT_IN_ROW: &str = "W0201";
+    /// A handler arm resumes its continuation more than once. Continuations are
+    /// affine — one-shot — so this is rejected statically (§9.3).
+    pub const CONTINUATION_NOT_AFFINE: &str = "W0202";
+    /// A handler arm calls `resume` somewhere other than tail position, so the work
+    /// after it could never run.
+    pub const RESUME_NOT_IN_TAIL_POSITION: &str = "W0203";
 }
 
 /// How serious a diagnostic is.

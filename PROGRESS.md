@@ -5,8 +5,8 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** Phase 0 — Kernel. **M0–M2 complete and verified.** Next: M3 —
-types & effect inference (minimal).
+**Current phase:** Phase 0 — Kernel. **M0–M4 complete and verified.** Next: M5 —
+holes & WyrdBench v0 (the last Phase-0 milestone).
 
 ## State of the tree
 
@@ -18,11 +18,154 @@ types & effect inference (minimal).
 | Structured diagnostics | `crates/wyrd-syntax/diagnostic.rs` | ✓ M0 — codes + spans + repairs (repair law) |
 | Parser + AST | `crates/wyrd-syntax` (`parser.rs`, `ast.rs`) | ✓ M1 — recursive-descent + Pratt, recovery, depth guard |
 | Canonical form (`fmt`) | `crates/wyrd-syntax/format.rs` | ✓ M2 — deterministic, idempotent, precedence-aware |
-| Name-erasure + def hashing | `crates/wyrd-syntax/erase.rs` | ✓ M2 — local erasure, `definition_hash` |
-| `wyrd` CLI | `crates/wyrd-cli` | ✓ M2 — +`fmt`/`defs`, `--json` faces |
-| Types & effect inference | (new crate, M3) | ◻ M3 |
-| One-shot handlers & interpreter | (new crate, M4) | ◻ M4 |
+| Name-erasure + def hashing | `crates/wyrd-syntax/erase.rs` | ✓ M2 — local erasure, `definition_hash` (arm-shadowing fixed M3) |
+| Name resolution + effects | `crates/wyrd-check` | ✓ M3 — symbol table, fixpoint inference, `W0200`/`W0201` |
+| `wyrd` CLI | `crates/wyrd-cli` | ✓ M3 — +`effects`, `--json` faces |
+| Interpreter + handlers | `crates/wyrd-eval` | ✓ M4 — tree-walking, one-shot handlers, seeded RNG |
+| Type checking | (M3 deferred) | ◻ needs stdlib signatures — see M3 entry |
 | Holes & WyrdBench v0 | cli + harness | ◻ M5 |
+
+---
+
+## M4 — One-shot handlers & interpreter  ·  built 2026-08-03  ·  ✓ verified
+
+Wyrd programs now **run**. New `wyrd-eval` crate plus `handle` syntax, behind
+`wyrd run <file> [--entry] [--seed]`.
+
+**What shipped:**
+
+- **`handle e { effect.op(p) -> body, … }`** — new AST node, parser support, canonical
+  rendering, and erasure (arm params are ordinary local bindings). `resume` was already
+  a reserved word; the parser now accepts it as a call target inside an arm.
+- **`wyrd-eval`** — a tree-walking interpreter over the subset: scalars, strings, lists,
+  and function references (so `under(pick)` works, the shape §9.3's `with_seed` needs).
+  A `handle` pushes a handler frame capturing its defining environment; a performance
+  searches frames innermost-first with the stack truncated below the matching frame, so
+  a handler never answers its own effects.
+- **No ambient authority (§9.4).** `clock.now()`, `random.next_int(n)`, `io.print(x)`
+  are *performances*, not library calls on globals. Unhandled ones reach the
+  interpreter's outermost handler — Weft's role (§9.3). The vocabulary is a **table**
+  (`effects::OPERATIONS`), so adding an operation is a data change.
+- **Determinism as configuration (§13.2).** The seed is recorded once and draws are
+  re-derived; the PRNG (SplitMix64) is written out in-crate rather than pulled from a
+  dependency, because a portable, fixed algorithm is what makes seeded replay sound.
+  The default `clock` is virtual, so a default run is reproducible (§13.8).
+- **`wyrd run` checks before it runs.** Not a convenience: the interpreter's resumption
+  is only sound because the checker has already rejected non-affine arms, so running
+  unchecked code would be running code whose reasoning no longer applies (§9.7).
+
+**One-shot continuations, and the design decision behind them.** §9.3 fixes one-shot as
+permanent. M4 enforces it **statically and syntactically** — decidable, no type
+machinery: `resume` must be in **tail position**, and no path may reach it twice.
+`W0202` (resumed twice) and `W0203` (non-tail) both carry repairs. That restriction is
+what makes the interpreter simple: a tail `resume(v)` *is* "the performance evaluates to
+`v`", so no continuation is ever captured. A runtime use-counter backs it up as defence
+in depth in case the static check is ever bypassed.
+
+**A bug my own test caught.** `runaway_recursion_is_bounded_not_hung` **crashed the test
+runner with a stack overflow** — the same class of defect the M1 review found in the
+parser. One Wyrd frame costs several native frames, so a depth limit of 256 overflowed a
+2 MiB test-thread stack. Lowered to 64 with the reasoning written next to it; a native
+overflow is a fatal, uncatchable abort, strictly worse than a diagnostic.
+
+**How it was verified (concrete evidence):**
+
+- `cargo test --all` → **96 passed, 0 failed** (77 at M3; +19). `cargo clippy
+  --all-targets -- -D warnings` → clean; `cargo fmt --all --check` → clean.
+- `wyrd run examples/dice.wy --seed 3` prints three lines and returns `5`;
+  `roll()` unhandled draws from the seeded RNG, but under `with_seed`'s handler
+  deterministically yields 5 (`resume(4)` → `4 + 1`) — the handler interlock working.
+- The same seed reproduces byte-identical output; a different seed differs.
+- `resume(resume(1))` → `W0202` + repair; `f(resume(1))` → `W0203` + repair; both
+  refuse to run (exit 1).
+
+**Gotchas for the next session:**
+
+- **Handler arms are tail-resumptive and must resume.** Abortive handlers (answering by
+  discarding the rest of the computation) need unwinding machinery M4 does not build.
+- **No block expressions in expression position**, so an arm body is a single
+  expression — an arm cannot print *and* resume yet. This is the most likely thing to
+  want next; it needs an `Expr::Block` node threaded through format/erase/check/eval.
+- `?` is currently the identity: `Result` has no runtime representation yet.
+- The `io.print` effect is a **draft addition** to Appendix B's vocabulary — console
+  output has to be an effect because there is no ambient stdout.
+
+## M3 — Effect inference (minimal)  ·  built 2026-08-03  ·  ✓ verified
+
+Added the checker: a new `wyrd-check` crate doing top-level name resolution and
+least-fixpoint effect inference, behind `wyrd effects <file> [--json]`.
+
+**What shipped:**
+
+- **`wyrd-check`** — `build_symbols` builds the module symbol table (duplicate
+  definitions → `W0200` with a delete repair, first definition wins); `infer_fixpoint`
+  computes each unannotated function's row as the union of its callees' rows, iterated
+  to a least fixpoint (rows only grow over a finite vocabulary, so it converges — and
+  mutual recursion is a test); `check_declared_rows` verifies annotated functions
+  against their bodies, emitting **`W0201` with a widen-the-`uses`-row repair**.
+- **Annotated vs inferred is a real distinction.** `FnSig::uses_span` (added to the
+  AST/parser this milestone) records whether a `uses` clause was *written*, so an
+  explicit `uses {}` ("declared pure") is authoritative and checked, while an
+  unannotated function is inferred. `wyrd effects` labels each row `(declared)` or
+  `(inferred)`.
+- **`wyrd effects`** — human table + `wyrd.effects.v0` JSON, exit 1 on diagnostics.
+
+**Scope, stated honestly.** The milestone was titled "types & effect inference";
+**type checking is deferred and this ships the effect half.** The parser-accepted
+subset has no stdlib type signatures to check against (`Url.parse`, `Net.get`, … are
+all free names), so a type checker here could not decide anything real — it would be
+a claim the compiler cannot back, which §2.2 and the honesty requirement forbid. Also
+deferred: effect polymorphism over function-valued parameters (§9.3's row variables),
+and effects of *external* calls, which are treated as empty rather than unknown.
+
+**Four defects found by adversarial review and fixed** (the review that could not
+finish during M2 ran here, covering M2 *and* M3; 2 lenses confirmed, the M3-effects
+verifiers died on the session limit so I verified that one directly):
+
+1. **(high) `wyrd fmt` silently deleted an explicit `uses {}`.** `format_fn` /
+   `fn_sig_inline` gated the clause on `!uses.is_empty()` instead of
+   `is_effect_annotated()`. Formatting a rejected program *erased the rejection*: the
+   row flipped from declared to inferred and the `W0201` vanished. It also collided
+   two definitions' hashes (declared-pure vs unannotated). **Fixed** at all three
+   sites; `uses {}` now renders and round-trips.
+2. **(high) `match` arm bindings did not shadow in erasure.** Arm bodies were erased
+   against the *enclosing* scope, so `fn f(x) { match g() { Ok(x) -> x } }` (arm yields
+   the payload) and `fn f(p) { match g() { Ok(x) -> p } }` (arm yields the parameter)
+   — genuinely different programs — hashed **identically**, and the append-only store
+   deduped them into one object. Dually, renaming a parameter that a pattern shadowed
+   *changed* the hash, breaking the invariance M2 promises. **Fixed** with
+   `mask_pattern`: each arm pushes a scope where every name the pattern mentions maps
+   to *itself*, keeping bodies consistent with verbatim patterns.
+3. **(medium) Chained `?` formatted to `x???`.** Three `?` juxtaposed hit the lexer's
+   maximal munch and became the **hole** token, so `wyrd fmt`'s own output failed to
+   re-parse. **Fixed** by parenthesizing a `Try` under a `Try` → `((r?)?)?`.
+4. **(medium, verified by me) Effects escaped through contract clauses.**
+   `build_symbols` walked only `FnBody::Block`, so a call in `requires`/`ensures` was
+   invisible: `fn f() uses {} requires net_op() { 1 }` reported **0 diagnostics**
+   despite performing `io.net`. **Fixed** by walking contract expressions too.
+
+**How it was verified (concrete evidence):**
+
+- `cargo test --all` → **77 passed, 0 failed** (60 at M2; +17). `cargo clippy
+  --all-targets -- -D warnings` → clean; `cargo fmt --all --check` → clean.
+- `wyrd effects examples/forecast.wy` → `fetch_obs uses { io.net } (declared)`,
+  `main uses { clock, io.net } (declared)`, 0 diagnostics, exit 0.
+- Each fix re-checked against the reviewer's exact reproduction through the real CLI:
+  the `uses {}` program still rejects *after* formatting (exit 1 before and after);
+  the two match programs now hash `b8022d…` vs `68811c…` (were both `02bc63…`); the
+  param-rename pair now both hash `aa9d74…` (were `bafe12…`/`0868dd…`);
+  `((r?)?)?` re-formats cleanly (was a `W0101` parse error).
+
+**Gotchas for the next session:**
+
+- **Definition hashes changed again** (arm shadowing + `uses {}`). Still not a
+  compatibility surface; don't record them yet.
+- External/unknown calls contribute the **empty** row, not an unknown one. That is an
+  under-approximation and is the first thing to revisit when a stdlib arrives — it is
+  the one place the checker could currently claim more than it knows.
+- The `(declared)`/`(inferred)` distinction rests entirely on `uses_span`. Anything
+  that rebuilds a `FnSig` must preserve it or it will silently downgrade an
+  authoritative row.
 
 ---
 
