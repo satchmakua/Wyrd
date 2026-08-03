@@ -400,12 +400,13 @@ impl Parser {
         } else {
             None
         };
-        let (uses, requires, ensures) = self.clauses();
+        let (uses, uses_span, requires, ensures) = self.clauses();
         FnSig {
             name,
             params,
             ret,
             uses,
+            uses_span,
             requires,
             ensures,
             span: join(start, self.prev_span()),
@@ -427,14 +428,17 @@ impl Parser {
         }
     }
 
-    /// The `uses` / `requires` / `ensures` clause block after a signature.
-    fn clauses(&mut self) -> (Vec<Path>, Vec<Expr>, Vec<Expr>) {
+    /// The `uses` / `requires` / `ensures` clause block after a signature. Returns the
+    /// effect row, the span of the `uses` clause (if written), and the pre/postconditions.
+    fn clauses(&mut self) -> (Vec<Path>, Option<Span>, Vec<Expr>, Vec<Expr>) {
         let mut uses = Vec::new();
+        let mut uses_span = None;
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         loop {
             match self.peek() {
                 TokenKind::Uses => {
+                    let start = self.cur_span();
                     self.bump();
                     self.expect(&TokenKind::LBrace);
                     while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -444,6 +448,7 @@ impl Parser {
                         }
                     }
                     self.expect(&TokenKind::RBrace);
+                    uses_span = Some(join(start, self.prev_span()));
                 }
                 TokenKind::Requires => {
                     self.bump();
@@ -456,7 +461,7 @@ impl Parser {
                 _ => break,
             }
         }
-        (uses, requires, ensures)
+        (uses, uses_span, requires, ensures)
     }
 
     // --- Types ------------------------------------------------------------------

@@ -101,6 +101,34 @@ fn fmt_of_example_is_idempotent_and_exit_zero() {
 }
 
 #[test]
+fn effects_of_example_infers_io_net_for_fetch_obs() {
+    let out = wyrd()
+        .args(["effects", "--json"])
+        .arg(example())
+        .output()
+        .expect("spawn wyrd");
+    assert!(out.status.success(), "the example should check cleanly");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema"], "wyrd.effects.v0");
+    let fns = v["functions"].as_array().unwrap();
+    let fetch = fns
+        .iter()
+        .find(|f| f["name"] == "fetch_obs")
+        .expect("fetch_obs");
+    let effects: Vec<_> = fetch["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert!(
+        effects.contains(&"io.net"),
+        "fetch_obs must carry io.net, got {effects:?}"
+    );
+    assert_eq!(v["diagnostics"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn defs_of_example_lists_five_definitions() {
     let out = wyrd()
         .args(["defs", "--json"])

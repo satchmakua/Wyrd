@@ -335,6 +335,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wyrd-check"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "wyrd-syntax",
+]
+
+[[package]]
 name = "wyrd-cli"
 version = "0.0.0"
 dependencies = [
@@ -342,6 +350,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "wyrd-check",
  "wyrd-store",
  "wyrd-syntax",
 ]

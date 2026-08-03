@@ -12,8 +12,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/wyrd-syntax",   # lexer, tokens, structured diagnostics (parse front-end)
+    "crates/wyrd-syntax",   # lexer, tokens, diagnostics, parser, canonical form
     "crates/wyrd-store",    # content-addressed store primitive (blake3)
+    "crates/wyrd-check",    # name resolution + effect inference (the checker)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
 ]
 
@@ -38,6 +39,7 @@ anyhow = "1"
 # Internal crates, referenced by path.
 wyrd-syntax = { path = "crates/wyrd-syntax" }
 wyrd-store = { path = "crates/wyrd-store" }
+wyrd-check = { path = "crates/wyrd-check" }
 
 # Lints applied across the workspace. `wyrd fmt` is identity on canonical code
 # (§6.1), so the codebase itself holds to a strict, warning-free bar.

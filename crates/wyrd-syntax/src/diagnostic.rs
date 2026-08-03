@@ -36,6 +36,13 @@ pub mod codes {
     /// Nesting deeper than the parser's fixed recursion limit — bailed to keep the
     /// parser terminating (and stack-safe) on all inputs.
     pub const TOO_DEEP: &str = "W0102";
+
+    // --- Resolver & checker (W02xx) ---
+    /// Two top-level definitions share a name (the repair deletes the duplicate).
+    pub const DUPLICATE_DEF: &str = "W0200";
+    /// A body performs an effect not covered by the function's declared `uses` row
+    /// (the repair widens the row to include it).
+    pub const EFFECT_NOT_IN_ROW: &str = "W0201";
 }
 
 /// How serious a diagnostic is.

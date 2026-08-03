@@ -107,6 +107,18 @@ impl Item {
         !matches!(self, Item::Use { .. })
     }
 
+    /// The source span covering this item.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Item::Use { span, .. }
+            | Item::Struct { span, .. }
+            | Item::Enum { span, .. }
+            | Item::Trait { span, .. }
+            | Item::Fn { span, .. } => *span,
+        }
+    }
+
     /// The declared name, where the item has a single one (`use` has none).
     #[must_use]
     pub fn name(&self) -> Option<&str> {
@@ -144,13 +156,28 @@ pub struct FnSig {
     pub name: Ident,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
-    /// Declared effect row from `uses { … }` (§9.3). Empty when absent.
+    /// Declared effect row from `uses { … }` (§9.3). Empty when absent *or* when the
+    /// clause is written empty (`uses {}`) — use [`FnSig::is_effect_annotated`] to
+    /// tell those apart.
     pub uses: Vec<Path>,
+    /// The span of the `uses { … }` clause, present iff one was written. Distinguishes
+    /// an explicit empty annotation from no annotation, and gives the effect-widen
+    /// repair (§6.3) a precise edit target.
+    pub uses_span: Option<Span>,
     /// `requires` preconditions (§6.4). Empty when absent.
     pub requires: Vec<Expr>,
     /// `ensures` postconditions (§6.4). Empty when absent.
     pub ensures: Vec<Expr>,
     pub span: Span,
+}
+
+impl FnSig {
+    /// Whether the signature carries an explicit `uses` clause (even an empty one).
+    /// An annotated row is authoritative; an unannotated one is inferred (§9.3).
+    #[must_use]
+    pub fn is_effect_annotated(&self) -> bool {
+        self.uses_span.is_some()
+    }
 }
 
 /// A function parameter. `self` parses as a name with no type.

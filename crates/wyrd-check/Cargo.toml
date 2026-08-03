@@ -1,0 +1,16 @@
+[package]
+name = "wyrd-check"
+description = "Name resolution and effect inference for the Wyrd surface language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-syntax.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

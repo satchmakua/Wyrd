@@ -158,6 +158,7 @@ impl Eraser {
             params,
             ret: sig.ret.clone(),
             uses: sig.uses.clone(),
+            uses_span: sig.uses_span,
             requires,
             ensures,
             span: sig.span,

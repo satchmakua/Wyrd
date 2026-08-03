@@ -11,6 +11,7 @@
 //! - `wyrd parse  <file>` — parse a `.wy` file to a module AST + diagnostics.
 //! - `wyrd fmt    <file>` — render the one canonical form (§6.1).
 //! - `wyrd defs   <file>` — list per-definition content hashes (§6.2).
+//! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
 //! - `wyrd hash   <file>` — the content address of a source file.
 //! - `wyrd version`       — toolchain identity and current phase.
 //!
@@ -23,6 +24,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use wyrd_check::check_module;
 use wyrd_store::{ContentHash, Store};
 use wyrd_syntax::ast::{FnBody, Item, Type};
 use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKind};
@@ -65,6 +67,11 @@ pub enum Command {
     },
     /// List each definition's content hash (§6.2).
     Defs {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Show each function's effect row, inferred or declared (§9.3).
+    Effects {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -114,6 +121,12 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let (report, had_errors) = defs_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
+        }
+        Command::Effects { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = effects_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
         }
     }
@@ -364,6 +377,82 @@ pub fn defs_report(path: &str, source: &str, json: bool) -> (String, bool) {
     (out, had_errors)
 }
 
+/// Report each function's effect row — declared where annotated, inferred otherwise
+/// (§9.3) — plus any resolver/checker diagnostics.
+#[must_use]
+pub fn effects_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    // Parse errors mean the tree is partial; report them rather than checking a
+    // fragment and implying the rows are meaningful.
+    if parsed.has_errors() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.effects.v0",
+                "file": path,
+                "functions": [],
+                "diagnostics": parsed.diagnostics,
+            });
+            return (value.to_string(), true);
+        }
+        let mut out = String::from("not checked — file has parse errors:\n");
+        for diag in &parsed.diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return (out, true);
+    }
+
+    let checked = check_module(&parsed.module);
+    let had_errors = checked.has_errors();
+
+    if json {
+        let functions: Vec<_> = checked
+            .functions
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "name": f.name,
+                    "effects": f.row,
+                    "source": f.source,
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "schema": "wyrd.effects.v0",
+            "file": path,
+            "functions": functions,
+            "diagnostics": checked.diagnostics,
+        });
+        return (value.to_string(), had_errors);
+    }
+
+    let mut out = String::new();
+    for f in &checked.functions {
+        let row = f.row.to_vec();
+        let rendered = if row.is_empty() {
+            "{}".to_string()
+        } else {
+            format!("{{ {} }}", row.join(", "))
+        };
+        let marker = match f.source {
+            wyrd_check::EffectSource::Declared => "declared",
+            wyrd_check::EffectSource::Inferred => "inferred",
+        };
+        let _ = writeln!(out, "fn {:<16} uses {rendered}  ({marker})", f.name);
+    }
+    let _ = writeln!(
+        out,
+        "\n{}, {}",
+        count(checked.functions.len(), "function"),
+        count(checked.diagnostics.len(), "diagnostic")
+    );
+    for diag in &checked.diagnostics {
+        out.push_str(&diag.render(source));
+        out.push('\n');
+    }
+    (out, had_errors)
+}
+
 /// A one-line outline of a top-level item, for the human `parse` view.
 fn outline_item(item: &Item) -> String {
     match item {
@@ -513,6 +602,42 @@ mod tests {
         assert_eq!(defs.len(), 2, "the `use` is not a definition");
         assert_eq!(defs[0]["kind"], "struct");
         assert_eq!(v["store"]["objects"], 2);
+    }
+
+    #[test]
+    fn effects_json_reports_rows_and_source() {
+        let src = "module m\nfn net_op() uses { io.net } = ???\nfn caller() { net_op() }";
+        let (report, had_errors) = effects_report("x.wy", src, true);
+        assert!(!had_errors);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["schema"], "wyrd.effects.v0");
+        let fns = v["functions"].as_array().unwrap();
+        assert_eq!(fns[0]["name"], "net_op");
+        assert_eq!(fns[0]["source"], "declared");
+        assert_eq!(fns[1]["name"], "caller");
+        assert_eq!(fns[1]["source"], "inferred");
+        assert_eq!(
+            fns[1]["effects"][0], "io.net",
+            "effects propagate to callers"
+        );
+    }
+
+    #[test]
+    fn effects_report_flags_a_row_violation_with_a_repair() {
+        let src = "module m\nfn net_op() uses { io.net } = ???\nfn f() uses {} { net_op() }";
+        let (report, had_errors) = effects_report("x.wy", src, true);
+        assert!(had_errors);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let diag = &v["diagnostics"][0];
+        assert_eq!(diag["code"], "W0201");
+        assert_eq!(diag["repair"]["replacement"], "uses { io.net }");
+    }
+
+    #[test]
+    fn effects_refuses_to_check_broken_input() {
+        let (report, had_errors) = effects_report("x.wy", "module m\nfn f( {", false);
+        assert!(had_errors);
+        assert!(report.contains("not checked"), "got: {report}");
     }
 
     #[test]
