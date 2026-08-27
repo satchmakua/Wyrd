@@ -16,6 +16,7 @@ members = [
     "crates/wyrd-store",    # content-addressed store primitive (blake3)
     "crates/wyrd-check",    # name resolution + effect inference (the checker)
     "crates/wyrd-eval",     # tree-walking interpreter + one-shot effect handlers
+    "crates/wyrd-bench",    # WyrdBench: the learnability harness (§7.1)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
 ]
 
@@ -42,6 +43,7 @@ wyrd-syntax = { path = "crates/wyrd-syntax" }
 wyrd-store = { path = "crates/wyrd-store" }
 wyrd-check = { path = "crates/wyrd-check" }
 wyrd-eval = { path = "crates/wyrd-eval" }
+wyrd-bench = { path = "crates/wyrd-bench" }
 
 # Lints applied across the workspace. `wyrd fmt` is identity on canonical code
 # (§6.1), so the codebase itself holds to a strict, warning-free bar.

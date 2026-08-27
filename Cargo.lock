@@ -335,6 +335,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wyrd-bench"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "wyrd-check",
+ "wyrd-syntax",
+]
+
+[[package]]
 name = "wyrd-check"
 version = "0.0.0"
 dependencies = [
@@ -350,6 +359,7 @@ dependencies = [
  "clap",
  "serde",
  "serde_json",
+ "wyrd-bench",
  "wyrd-check",
  "wyrd-eval",
  "wyrd-store",

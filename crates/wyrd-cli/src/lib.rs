@@ -4,16 +4,19 @@
 //! > tested that way. (foundational design §16.5)
 //!
 //! Every subcommand therefore has a `--json` face with a stable, versioned schema
-//! alongside its human rendering. M0 exposes the three commands the walking
-//! skeleton can honestly back:
+//! alongside its human rendering. Phase 0 exposes the commands the front-end,
+//! checker, interpreter, and learnability harness can honestly back:
 //!
-//! - `wyrd tokens <file>` — lex a `.wy` file to a token stream + diagnostics.
-//! - `wyrd parse  <file>` — parse a `.wy` file to a module AST + diagnostics.
-//! - `wyrd fmt    <file>` — render the one canonical form (§6.1).
-//! - `wyrd defs   <file>` — list per-definition content hashes (§6.2).
+//! - `wyrd tokens  <file>` — lex a `.wy` file to a token stream + diagnostics.
+//! - `wyrd parse   <file>` — parse a `.wy` file to a module AST + diagnostics.
+//! - `wyrd fmt     <file>` — render the one canonical form (§6.1).
+//! - `wyrd defs    <file>` — list per-definition content hashes (§6.2).
+//! - `wyrd holes   <file>` — open holes and the obligations a fill must meet (§6.6).
 //! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
-//! - `wyrd hash   <file>` — the content address of a source file.
-//! - `wyrd version`       — toolchain identity and current phase.
+//! - `wyrd run     <file>` — run it; effects go to installed handlers (§9.3).
+//! - `wyrd bench`          — `WyrdBench`: repair coverage and convergence (§7.1).
+//! - `wyrd hash    <file>` — the content address of a source file.
+//! - `wyrd version`        — toolchain identity and current phase.
 //!
 //! The command *logic* lives here as functions returning strings, so it is unit- and
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
@@ -33,7 +36,7 @@ use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKin
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
-pub const PHASE: &str = "Phase 0 — Kernel (walking skeleton)";
+pub const PHASE: &str = "Phase 0 — Kernel (complete); next: Phase 1 — Authority";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -70,6 +73,11 @@ pub enum Command {
         /// Path to a `.wy` file.
         file: String,
     },
+    /// Enumerate declared-but-unimplemented definitions and their obligations (§6.6).
+    Holes {
+        /// Path to a `.wy` file.
+        file: String,
+    },
     /// Show each function's effect row, inferred or declared (§9.3).
     Effects {
         /// Path to a `.wy` file.
@@ -86,6 +94,8 @@ pub enum Command {
         #[arg(long, default_value_t = 0)]
         seed: u64,
     },
+    /// Run `WyrdBench` and report repair coverage and convergence (§7.1, G9).
+    Bench,
     /// Print the content hash (BLAKE3) of a source file.
     Hash {
         /// Path to a file.
@@ -139,6 +149,13 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let (report, failed) = run_report(file, &source, entry, *seed, cli.json);
             Ok((report, i32::from(failed)))
+        }
+        Command::Bench => Ok(bench_report(cli.json)),
+        Command::Holes { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = holes_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
         }
         Command::Effects { file } => {
             let source =
@@ -392,6 +409,175 @@ pub fn defs_report(path: &str, source: &str, json: bool) -> (String, bool) {
         out.push('\n');
     }
     (out, had_errors)
+}
+
+/// Enumerate the module's **holes** — declared-but-unimplemented definitions
+/// (`= ???`) — with their obligations (§6.6).
+///
+/// This is the native surface for specification-first delegation: a planner writes
+/// signatures, an implementing agent fills the holes, and the hole *is* the task
+/// specification. Each entry carries what a fill must satisfy — the signature, the
+/// effect row it may use, and the contract clauses it must maintain — so the bounds
+/// are known *before* review rather than after.
+#[must_use]
+pub fn holes_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    if parsed.has_errors() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.holes.v0",
+                "file": path,
+                "holes": [],
+                "diagnostics": parsed.diagnostics,
+            });
+            return (value.to_string(), true);
+        }
+        let mut out = String::from("not analyzed — file has parse errors:\n");
+        for diag in &parsed.diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return (out, true);
+    }
+
+    let checked = check_module(&parsed.module);
+    let mut holes = Vec::new();
+    for item in &parsed.module.items {
+        let Item::Fn { sig, body, .. } = item else {
+            continue;
+        };
+        if !matches!(body, FnBody::Hole { .. }) {
+            continue;
+        }
+        let row = checked
+            .effects_of(&sig.name.text)
+            .map(wyrd_check::EffectRow::to_vec)
+            .unwrap_or_default();
+        let at = sig.span.locate(source);
+        holes.push((sig, row, at));
+    }
+
+    if json {
+        let entries: Vec<_> = holes
+            .iter()
+            .map(|(sig, row, at)| {
+                serde_json::json!({
+                    "name": sig.name.text,
+                    // The rendered signature is the specification a fill must meet.
+                    "signature": format_item(
+                        &Item::Fn {
+                            sig: (*sig).clone(),
+                            body: FnBody::Signature,
+                            span: sig.span,
+                        },
+                        0,
+                    ),
+                    "effects": row,
+                    "effects_declared": sig.is_effect_annotated(),
+                    "requires": sig.requires.len(),
+                    "ensures": sig.ensures.len(),
+                    "line": at.line,
+                    "column": at.col,
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "schema": "wyrd.holes.v0",
+            "file": path,
+            "holes": entries,
+            "diagnostics": checked.diagnostics,
+        });
+        return (value.to_string(), checked.has_errors());
+    }
+
+    let mut out = String::new();
+    for (sig, row, at) in &holes {
+        let _ = writeln!(out, "{}:{}  fn {}", at.line, at.col, sig.name.text);
+        let effects = if row.is_empty() {
+            "(none)".to_string()
+        } else {
+            row.join(", ")
+        };
+        let origin = if sig.is_effect_annotated() {
+            "declared"
+        } else {
+            "inferred"
+        };
+        let _ = writeln!(out, "    effects: {effects}  ({origin})");
+        if !sig.requires.is_empty() || !sig.ensures.is_empty() {
+            let _ = writeln!(
+                out,
+                "    contracts: {} requires, {} ensures",
+                sig.requires.len(),
+                sig.ensures.len()
+            );
+        }
+    }
+    let _ = writeln!(out, "\n{}", count(holes.len(), "open hole"));
+    for diag in &checked.diagnostics {
+        out.push_str(&diag.render(source));
+        out.push('\n');
+    }
+    (out, checked.has_errors())
+}
+
+/// Run `WyrdBench` and report its two numbers (§7.1, §18 G9).
+///
+/// The exit code is `1` when repair coverage falls below the published floor, so the
+/// gate fails a build rather than only printing a smaller number.
+#[must_use]
+pub fn bench_report(json: bool) -> (String, i32) {
+    let report = wyrd_bench::run_bench();
+    let failed = i32::from(!report.meets_floor());
+
+    if json {
+        let value = serde_json::to_value(&report).unwrap_or(serde_json::Value::Null);
+        return (value.to_string(), failed);
+    }
+
+    let mut out = String::new();
+    for task in &report.tasks {
+        let status = if task.converged { "ok  " } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "{status}  {:<34} {:>2} diag  {:>2} round(s)  {}",
+            task.name, task.initial_diagnostics, task.rounds, task.description
+        );
+    }
+    let _ = writeln!(
+        out,
+        "
+repair coverage:     {:.1}%  ({}/{} diagnostics carry a repair; floor {:.0}%)",
+        report.repair_coverage * 100.0,
+        report.diagnostics_with_repair,
+        report.diagnostics_total,
+        report.repair_coverage_floor * 100.0,
+    );
+    let _ = writeln!(
+        out,
+        "repair convergence:  {:.1}%  (broken tasks fixed by the compiler's own repairs)",
+        report.repair_convergence * 100.0,
+    );
+    let _ = writeln!(
+        out,
+        "tasks converged:     {}/{}",
+        report.converged, report.total
+    );
+    let _ = writeln!(
+        out,
+        "
+measures: {}
+does NOT measure: {}",
+        report.measures, report.does_not_measure
+    );
+    if failed == 1 {
+        let _ = writeln!(
+            out,
+            "
+GATE FAILED: repair coverage is below the published floor."
+        );
+    }
+    (out, failed)
 }
 
 /// Report each function's effect row — declared where annotated, inferred otherwise
@@ -685,6 +871,50 @@ mod tests {
         let (report, _) = parse_report("x.wy", "module m\nstruct Site { a: T }", false);
         assert!(report.contains("module m"));
         assert!(report.contains("struct Site (1 field)"));
+    }
+
+    #[test]
+    fn holes_json_lists_obligations() {
+        let src = "module m
+fn f(a: T) -> R uses { io.net } requires a.ok() = ???
+fn g() { 1 }";
+        let (report, _) = holes_report("x.wy", src, true);
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["schema"], "wyrd.holes.v0");
+        let holes = v["holes"].as_array().unwrap();
+        assert_eq!(holes.len(), 1, "only `f` is a hole; `g` has a body");
+        assert_eq!(holes[0]["name"], "f");
+        assert_eq!(holes[0]["effects"][0], "io.net");
+        assert_eq!(holes[0]["requires"], 1);
+        assert!(holes[0]["signature"]
+            .as_str()
+            .unwrap()
+            .contains("fn f(a: T) -> R"));
+    }
+
+    #[test]
+    fn holes_reports_none_for_a_fully_implemented_module() {
+        let (report, _) = holes_report(
+            "x.wy",
+            "module m
+fn f() { 1 }",
+            true,
+        );
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["holes"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn bench_json_reports_coverage_above_the_floor() {
+        let (report, code) = bench_report(true);
+        assert_eq!(code, 0, "the gate should pass");
+        let v: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(v["schema"], "wyrd.bench.v0");
+        let coverage = v["repair_coverage"].as_f64().unwrap();
+        let floor = v["repair_coverage_floor"].as_f64().unwrap();
+        assert!(coverage >= floor, "coverage {coverage} below floor {floor}");
+        // The artifact must disclaim the metric it does not produce.
+        assert!(v["does_not_measure"].as_str().unwrap().contains("G1"));
     }
 
     #[test]

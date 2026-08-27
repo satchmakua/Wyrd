@@ -13,10 +13,11 @@ It makes machine-written code *trustworthy*: what a function can attempt is in i
 type, what an execution may actually do is bounded by explicit capabilities, and
 every external interaction lands in a replayable journal.
 
-**Status:** _early_ — **Phase 0, M0–M4** complete and verified. Wyrd programs **run**:
-lexer, content-addressed hashing, parser/AST, canonical form + content-addressed
-definitions, effect inference, and a tree-walking interpreter with one-shot effect
-handlers.
+**Status:** **Phase 0 complete** (M0–M5, all verified). Wyrd programs **run**: lexer,
+content-addressed hashing, parser/AST, canonical form + content-addressed definitions,
+effect inference, a tree-walking interpreter with one-shot effect handlers, and
+WyrdBench — which publishes **100% diagnostics-with-repair coverage**, gated in CI.
+Next up is Phase 1: capabilities and the broker, the project's wedge.
 See [ROADMAP.md](ROADMAP.md) for the plan and [PROGRESS.md](PROGRESS.md) for what's
 shipped. The authoritative design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -34,7 +35,7 @@ cargo run -q --bin wyrd -- version                  # try it
 ```
 
 The `wyrd` toolchain is an API for agents first and a CLI for humans second, so every
-subcommand takes `--json`. What works today (M0–M4):
+subcommand takes `--json`. What works today (Phase 0):
 
 ```bash
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
@@ -44,6 +45,8 @@ cargo run -q --bin wyrd -- defs   examples/forecast.wy         # per-definition 
 cargo run -q --bin wyrd -- effects examples/forecast.wy        # inferred/declared effect rows (§9.3)
 cargo run -q --bin wyrd -- hash   examples/forecast.wy         # content address (BLAKE3)
 cargo run -q --bin wyrd -- run    examples/dice.wy --seed 3    # run it (§9.3 handlers)
+cargo run -q --bin wyrd -- holes  examples/dedupe.wy          # open holes + obligations (§6.6)
+cargo run -q --bin wyrd -- bench                              # WyrdBench: repair coverage (§7.1)
 ```
 
 Lexing and parsing both recover from errors, and every diagnostic carries a
@@ -65,8 +68,10 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`) |
+| `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
+| `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (96 passing) |
+| `cargo test --all` | Run the tests (107 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 

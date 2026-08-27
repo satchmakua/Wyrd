@@ -5,8 +5,8 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** Phase 0 — Kernel. **M0–M4 complete and verified.** Next: M5 —
-holes & WyrdBench v0 (the last Phase-0 milestone).
+**Current phase:** **Phase 0 complete (M0–M5), all verified.** Next: Phase 1 — M6,
+capabilities & the broker — the wedge (§2.4).
 
 ## State of the tree
 
@@ -23,9 +23,78 @@ holes & WyrdBench v0 (the last Phase-0 milestone).
 | `wyrd` CLI | `crates/wyrd-cli` | ✓ M3 — +`effects`, `--json` faces |
 | Interpreter + handlers | `crates/wyrd-eval` | ✓ M4 — tree-walking, one-shot handlers, seeded RNG |
 | Type checking | (M3 deferred) | ◻ needs stdlib signatures — see M3 entry |
-| Holes & WyrdBench v0 | cli + harness | ◻ M5 |
+| Holes (`wyrd holes`) | `crates/wyrd-cli` | ✓ M5 — signature + obligations per hole |
+| WyrdBench v0 | `crates/wyrd-bench` | ✓ M5 — repair coverage + convergence, gated |
+| Capabilities & broker | (Phase 1, M6) | ◻ M6 |
 
 ---
+
+## M5 — Holes & WyrdBench v0  ·  built 2026-08-03  ·  ✓ verified  ·  **completes Phase 0**
+
+Two deliverables: the specification-first surface, and the first real number the project
+can publish about itself.
+
+**What shipped:**
+
+- **`wyrd holes <file> [--json]`** (§6.6) — enumerates `= ???` definitions with the
+  obligations a fill must satisfy: rendered signature, effect row (labelled declared or
+  inferred), and contract counts. This is the native shape of delegation: a planner
+  writes signatures, an implementing agent fills holes, and the compiler bounds the fill
+  *before* review. `examples/dedupe.wy` is the standing fixture.
+- **`crates/wyrd-bench` — WyrdBench v0** — an embedded task set (12 tasks: syntax,
+  resolution, effects, affinity, plus an already-correct **control**) and a harness that
+  applies the compiler's **own** repairs mechanically, one per round, up to 5. Tasks are
+  embedded rather than read from disk so a run is reproducible by construction (§16.1).
+- **`wyrd bench [--json]`** — publishes the numbers and **exits 1 below the floor**, so
+  G9 is a gate rather than a dashboard. It also runs as a `cargo test`.
+
+**The numbers (this build):**
+
+| Metric | Value | Gate |
+|---|---|---|
+| Repair coverage (G9) | **100%** (18/18 diagnostics carry a machine-applicable repair) | floor 80% ✓ |
+| Repair convergence | **100%** (11/11 broken tasks reach a clean compile) | — |
+| Tasks converged | 12/12 | — |
+
+**The metric immediately did its job.** First run measured 94.4% and named the gap:
+`W0101` carried no repair. Four diagnostic sites were repairless; each got a *genuine*
+mechanical fix — delete the stray token (item and expression positions), insert a
+placeholder name (expected-identifier), substitute the wildcard `_` (expected-pattern).
+Coverage went to 100%. `W0102` (nesting too deep) remains the one diagnostic with no
+mechanical repair, which is honest: there is no edit that fixes "this is too nested."
+
+**What v0 does not measure, and why that matters.** §7.1's headline metric is
+convergence-under-repair *for a frontier model*. This harness cannot produce it — that
+needs a model in the loop, and simulating it by applying the compiler's own fixes to
+itself would be a different claim wearing the same name. So the report **states its own
+scope in its payload** (`measures` / `does_not_measure` fields, asserted by a test), and
+what it actually measures is G9 plus the *precondition* for G1: a repair the compiler
+cannot suggest is a repair a model cannot be handed. Those numbers bound G1 from below
+and regress loudly in CI without any inference budget.
+
+**How it was verified (concrete evidence):**
+
+- `cargo test --all` → **107 passed, 0 failed** (96 at M4; +11). `cargo clippy
+  --all-targets -- -D warnings` → clean; `cargo fmt --all --check` → clean.
+- `wyrd holes --json examples/dedupe.wy` → 3 holes; `dedupe` reports
+  `effects=[io.fs.read] requires=1 ensures=1`, `merge_key` reports an empty inferred row.
+- `wyrd bench --json` → `repair_coverage 1.000` (floor 0.8), `repair_convergence 1.000`,
+  12/12 converged, exit 0. All ten subcommands exit 0 on their fixtures.
+
+**Phase 0 exit gate, assessed honestly.** §17's gate is *"convergence-under-repair
+measured and published; diagnostics-with-repair coverage above floor."* Coverage: **met
+and gated**. Convergence: **partially met** — the compiler-side precondition is measured
+and published; the model-in-the-loop number is Track A and needs inference budget. That
+is the single outstanding Phase-0 item, and it is recorded rather than glossed.
+
+**Gotchas for the next session:**
+
+- The floor is 80% while the tree sits at 100%. **Raise the floor** once a few more
+  tasks land, or it stops catching regressions.
+- Adding a diagnostic without a repair will *not* fail the gate until coverage drops
+  below 80% — the gate is a floor, not a ratchet.
+- The harness applies only the **first** repair per round. A diagnostic list whose first
+  entry has a useless repair could mask a better one later in the list.
 
 ## M4 — One-shot handlers & interpreter  ·  built 2026-08-03  ·  ✓ verified
 

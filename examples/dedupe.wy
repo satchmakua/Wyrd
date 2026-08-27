@@ -1,0 +1,15 @@
+module customers.dedupe
+
+fn load_batch() -> List uses { io.fs.read } = ???
+
+fn merge_key(c: Customer) -> String = ???
+
+fn dedupe(batch: List, store: Store) -> Report
+    uses { io.fs.read }
+    requires batch.len() > 0
+    ensures result.merged() >= 0
+    = ???
+
+fn run() uses { io.fs.read, io.print } {
+    io.print("dedupe report: " ++ dedupe(load_batch(), open_store()))
+}

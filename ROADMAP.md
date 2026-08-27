@@ -89,15 +89,31 @@ with-repair coverage above floor.*
   lists/fn-refs. Evaluation is bounded by step and depth limits so a non-terminating
   program yields a diagnostic, not a hang.)_
 
-- [ ] **M5 — Holes & WyrdBench v0.** `wyrd holes <file> [--json]` enumerates
-  declared-but-unimplemented (`= ???`) definitions with their full obligations (§6.6).
-  Stand up **WyrdBench v0**: a fixed task set plus a harness that measures
-  *convergence-under-repair* and *diagnostics-with-repair coverage* (§7.1, G9),
-  published as JSON.
-  **Test:** `wyrd holes --json` on a spec-first file lists each hole with its
-  signature and inferred effect obligations; `wyrd bench --json` (or a `cargo test`
-  harness) emits pass@1-with-repair and the repair-coverage fraction; the coverage
-  number is above the published floor.
+- [x] **M5 — Holes & WyrdBench v0.** `wyrd holes <file> [--json]` enumerates
+  declared-but-unimplemented (`= ???`) definitions with their obligations — rendered
+  signature, effect row, contract counts (§6.6), the native surface for
+  specification-first delegation. New `wyrd-bench` crate stands up **WyrdBench v0**: an
+  embedded task set spanning syntax / resolution / effects / affinity plus a control,
+  and a harness that applies the compiler's **own** repairs mechanically, one per round.
+  `wyrd bench [--json]` publishes the numbers and **fails (exit 1) below the floor**.
+  **Test:** `wyrd holes --json examples/dedupe.wy` lists 3 holes with signatures and
+  inferred effect obligations; `wyrd bench --json` emits **repair coverage 100%**
+  (18/18, floor 80%) and **repair convergence 100%** (11/11 broken tasks), 12/12 tasks
+  converged; the G9 gate runs as a `cargo test`.
+  _(Verified 2026-08-03: 107 tests, clippy/fmt clean. Measuring coverage **found and
+  closed 4 repair gaps** — the metric doing its job. **Honest scope:** v0 does *not*
+  produce a convergence-under-repair number for a *model* (§7.1's headline, G1) — that
+  needs a frontier model in the loop and belongs to Track A. What it measures is G9 plus
+  the precondition for G1, and the report says so in its own payload.)_
+
+---
+
+**Phase 0 is complete.** Its exit gate (§17) is *"convergence-under-repair measured and
+published; diagnostics-with-repair coverage above floor."* The second half is met and
+gated in CI. The first half is **partially** met: the compiler-side precondition is
+measured and published, while the model-in-the-loop number remains Track A work — it
+cannot be produced without inference budget, and claiming it from this harness would
+violate the honesty requirement (§11.1). That is the one thing to carry into Phase 1.
 
 ## Phase 1 — Authority (the wedge ships)
 

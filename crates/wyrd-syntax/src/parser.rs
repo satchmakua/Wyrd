@@ -172,11 +172,15 @@ impl Parser {
             self.bump();
             Ident { text, span }
         } else {
-            self.diagnostics.push(Diagnostic::error(
-                codes::EXPECTED,
-                "expected an identifier",
-                self.cur_span(),
-            ));
+            let at = self.cur_span();
+            let point = Span::new(at.start as usize, at.start as usize);
+            self.diagnostics.push(
+                Diagnostic::error(codes::EXPECTED, "expected an identifier", at).with_repair(
+                    "insert a name here",
+                    point,
+                    "name",
+                ),
+            );
             Ident {
                 text: String::new(),
                 span: self.cur_span(),
@@ -198,11 +202,15 @@ impl Parser {
             }
             if self.pos == before {
                 // No progress (unexpected token at item level): report once and skip.
-                self.diagnostics.push(Diagnostic::error(
-                    codes::UNEXPECTED,
-                    "expected a top-level item (use / struct / enum / trait / fn)",
-                    self.cur_span(),
-                ));
+                let at = self.cur_span();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        codes::UNEXPECTED,
+                        "expected a top-level item (use / struct / enum / trait / fn)",
+                        at,
+                    )
+                    .with_repair("remove the unexpected token", at, ""),
+                );
                 self.recover_to_item();
             }
         }
@@ -708,11 +716,10 @@ impl Parser {
             TokenKind::Match => self.match_expr(),
             TokenKind::Handle => self.handle_expr(),
             _ => {
-                self.diagnostics.push(Diagnostic::error(
-                    codes::UNEXPECTED,
-                    "expected an expression",
-                    span,
-                ));
+                self.diagnostics.push(
+                    Diagnostic::error(codes::UNEXPECTED, "expected an expression", span)
+                        .with_repair("remove the unexpected token", span, ""),
+                );
                 self.bump(); // consume so recovery makes progress
                 Expr::Error { span }
             }
@@ -895,11 +902,13 @@ impl Parser {
                 }
             }
             _ => {
-                self.diagnostics.push(Diagnostic::error(
-                    codes::UNEXPECTED,
-                    "expected a pattern",
-                    span,
-                ));
+                self.diagnostics.push(
+                    Diagnostic::error(codes::UNEXPECTED, "expected a pattern", span).with_repair(
+                        "use the wildcard pattern `_`",
+                        span,
+                        "_",
+                    ),
+                );
                 Pattern::Wildcard { span }
             }
         }
