@@ -26,14 +26,18 @@
 //! - **Evaluation is bounded** by a step limit and a call-depth limit, so a
 //!   non-terminating program yields a diagnostic instead of hanging the toolchain.
 
+pub mod broker;
 pub mod effects;
 pub mod value;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use wyrd_syntax::ast::{BinOp, Block, Expr, FnBody, HandlerArm, Item, Lit, Module, Stmt, UnOp};
+use wyrd_syntax::ast::{
+    BinOp, Block, Expr, FnBody, HandlerArm, Item, Lit, Module, Stmt, Type, UnOp,
+};
 use wyrd_syntax::Span;
 
+pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
 pub use value::{EvalError, EvalResult, RuntimeError, Value};
 
@@ -88,7 +92,14 @@ pub struct Run {
 /// bound (steps, depth) is exceeded.
 pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run, RuntimeError> {
     let mut interp = Interpreter::new(module, config);
-    let value = interp.call_named(entry, Vec::new(), module.span)?;
+    let roots = interp.root_grants(entry);
+    let value = match interp.call_named(entry, roots, module.span) {
+        Ok(value) => value,
+        Err(mut failure) => {
+            failure.output = interp.output;
+            return Err(failure);
+        }
+    };
     Ok(Run {
         value,
         output: interp.output,
@@ -114,6 +125,10 @@ struct Interpreter<'a> {
     /// its `resume` has been used — so a second resumption is caught even if the
     /// static check was bypassed (defence in depth for the one-shot rule).
     resume_stack: Vec<u32>,
+    /// Declared capabilities: name -> the operations it authorizes.
+    capabilities: BTreeMap<String, BTreeSet<String>>,
+    /// Authority lives here, not in the values that reference it (§9.4).
+    broker: Broker,
     rng: SplitMix64,
     config: RunConfig,
     output: Vec<String>,
@@ -130,8 +145,22 @@ impl<'a> Interpreter<'a> {
                 fns.insert(sig.name.text.clone(), item);
             }
         }
+        let mut capabilities = BTreeMap::new();
+        for item in &module.items {
+            if let Item::Capability {
+                name, operations, ..
+            } = item
+            {
+                capabilities.insert(
+                    name.text.clone(),
+                    operations.iter().map(|op| op.name.text.clone()).collect(),
+                );
+            }
+        }
         Self {
             fns,
+            capabilities,
+            broker: Broker::new(),
             env: vec![HashMap::new()],
             handlers: Vec::new(),
             resume_stack: Vec::new(),
@@ -205,6 +234,128 @@ impl<'a> Interpreter<'a> {
         self.env = saved;
         self.depth -= 1;
         result
+    }
+
+    /// The entry point receives root grants; everything downstream receives authority
+    /// as arguments (§9.4).
+    ///
+    /// Only the runtime can mint a root capability — there is no surface syntax for
+    /// forging one, which is what makes authority unforgeable rather than conventional.
+    fn root_grants(&mut self, entry: &str) -> Vec<Value> {
+        let Some(Item::Fn { sig, .. }) = self.fns.get(entry).copied() else {
+            return Vec::new();
+        };
+        let params: Vec<_> = sig.params.iter().map(|p| p.ty.clone()).collect();
+        params
+            .iter()
+            .map(|ty| {
+                let cap = ty
+                    .as_ref()
+                    .and_then(|t| capability_name(t, &self.capabilities));
+                match cap {
+                    Some(name) => {
+                        let id = self.broker.root(&name);
+                        Value::Capability { name, id }
+                    }
+                    // A non-capability entry parameter has no value to supply; Unit
+                    // keeps the arity right rather than failing the call outright.
+                    None => Value::Unit,
+                }
+            })
+            .collect()
+    }
+
+    /// Dispatch an operation on a capability value through the broker.
+    ///
+    /// `narrow` / `metered` / `revoke` are the three governing operations (§9.4);
+    /// anything else must be an operation the capability declares, and it is
+    /// authorized before it can reach the world.
+    fn capability_op(
+        &mut self,
+        cap_name: &str,
+        id: usize,
+        op: &str,
+        args: &[wyrd_syntax::ast::Arg],
+        span: Span,
+    ) -> EvalResult {
+        match op {
+            "narrow" => {
+                let mut hosts = Vec::new();
+                for arg in args {
+                    if let Value::List { items } = self.eval(&arg.value)? {
+                        for item in items {
+                            hosts.push(item.to_string());
+                        }
+                    }
+                }
+                let derived = self.broker.narrow(id, &hosts);
+                Ok(Value::Capability {
+                    name: cap_name.to_string(),
+                    id: derived,
+                })
+            }
+            "metered" => {
+                let mut budget = 0u64;
+                for arg in args {
+                    if let Value::Int { value } = self.eval(&arg.value)? {
+                        budget = u64::try_from(value).unwrap_or(0);
+                    }
+                }
+                let derived = self.broker.meter(id, budget);
+                Ok(Value::Capability {
+                    name: cap_name.to_string(),
+                    id: derived,
+                })
+            }
+            "revoke" => {
+                self.broker.revoke(id);
+                Ok(Value::Unit)
+            }
+            _ => {
+                let declared = self
+                    .capabilities
+                    .get(cap_name)
+                    .is_some_and(|ops| ops.contains(op));
+                if !declared {
+                    let denial = broker::Denial::UnknownOperation {
+                        name: cap_name.to_string(),
+                        operation: op.to_string(),
+                    };
+                    return Err(err(EvalError::Denied(denial.to_string()), span));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(self.eval(&arg.value)?);
+                }
+                // The target host, where the operation names one — the point at which
+                // an attenuated capability actually bites.
+                let host = values.iter().find_map(|v| match v {
+                    Value::Str { value } => broker::host_of(value),
+                    _ => None,
+                });
+                if let Err(denial) = self.broker.authorize(id, host.as_deref()) {
+                    return Err(err(EvalError::Denied(denial.to_string()), span));
+                }
+                self.performances += 1;
+                // Authorized. A handler may answer the operation (mocking, recording);
+                // otherwise this bring-up interpreter reports success without doing
+                // real I/O — Weft performs it for real from Phase 1.
+                let path = format!("{cap_name}.{op}");
+                if self.has_handler(&path) {
+                    return self.perform(&path, values, span);
+                }
+                Ok(Value::Str {
+                    value: format!("<{path} ok>"),
+                })
+            }
+        }
+    }
+
+    /// Whether any installed handler answers `path`.
+    fn has_handler(&self, path: &str) -> bool {
+        self.handlers
+            .iter()
+            .any(|frame| frame.arms.iter().any(|a| a.operation.dotted() == path))
     }
 
     // --- Effect performance -----------------------------------------------------
@@ -396,6 +547,22 @@ impl<'a> Interpreter<'a> {
             }
         }
 
+        // An operation on a capability value goes through the broker.
+        if let Expr::Field { base, field, .. } = callee {
+            let receiver = self.eval(base)?;
+            if let Value::Capability { name, id } = receiver {
+                return self.capability_op(&name, id, &field.text, args, span);
+            }
+            return Err(err(
+                EvalError::Other(format!(
+                    "`.{}` is not supported on {}",
+                    field.text,
+                    receiver.type_name()
+                )),
+                span,
+            ));
+        }
+
         if let Expr::Name { ident, .. } = callee {
             // `resume(v)` — answer the suspended performance with `v`.
             if ident.text == "resume" {
@@ -577,6 +744,17 @@ fn literal(lit: &Lit, _span: Span) -> Value {
 /// Attach a span to an evaluation error.
 fn err(error: EvalError, span: Span) -> RuntimeError {
     RuntimeError::new(error, span)
+}
+
+/// The capability a type names, looking through `&` / `&mut`.
+fn capability_name(ty: &Type, caps: &BTreeMap<String, BTreeSet<String>>) -> Option<String> {
+    match ty {
+        Type::Named { path, .. } => {
+            let name = path.dotted();
+            caps.contains_key(&name).then_some(name)
+        }
+        Type::Ref { inner, .. } => capability_name(inner, caps),
+    }
 }
 
 fn expr_span(expr: &Expr) -> Span {

@@ -93,6 +93,18 @@ pub fn format_item(item: &Item, indent: usize) -> String {
                 false,
             )
         }
+        Item::Capability {
+            name, operations, ..
+        } => {
+            let members: Vec<_> = operations.iter().map(fn_sig_inline).collect();
+            braced_list(
+                &format!("capability {}", name.text),
+                &members,
+                indent,
+                " ",
+                false,
+            )
+        }
         Item::Fn { sig, body, .. } => format_fn(sig, body, indent),
     }
 }

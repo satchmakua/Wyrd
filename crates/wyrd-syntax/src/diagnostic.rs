@@ -49,6 +49,12 @@ pub mod codes {
     /// A handler arm calls `resume` somewhere other than tail position, so the work
     /// after it could never run.
     pub const RESUME_NOT_IN_TAIL_POSITION: &str = "W0203";
+
+    // --- Capabilities (W21xx) ---
+    /// Code performs an effect for which it holds no authorizing capability — it is
+    /// reaching for authority beyond what it was granted (§9.4). The repair adds the
+    /// capability parameter. This is the flagship demonstration's first beat.
+    pub const CAPABILITY_EXCEEDS_GRANT: &str = "W2107";
 }
 
 /// How serious a diagnostic is.

@@ -734,19 +734,27 @@ pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) 
                     "status": "error",
                     "seed": seed,
                     "error": err.error.to_string(),
+                    "output": err.output,
                     "line": at.line,
                     "column": at.col,
                     "diagnostics": [],
                 });
                 return (value.to_string(), true);
             }
-            (
-                format!(
-                    "runtime error: {}\n  --> {}:{}\n",
-                    err.error, at.line, at.col
-                ),
-                true,
-            )
+            // Show what the program managed to emit before it failed: it really did
+            // print those lines, and discarding them would misreport the run.
+            let mut out = String::new();
+            for line in &err.output {
+                let _ = writeln!(out, "{line}");
+            }
+            let _ = writeln!(
+                out,
+                "
+runtime error: {}
+  --> {}:{}",
+                err.error, at.line, at.col
+            );
+            (out, true)
         }
     }
 }
@@ -771,6 +779,13 @@ fn outline_item(item: &Item) -> String {
         Item::Trait { name, methods, .. } => {
             format!("trait {} ({})", name.text, count(methods.len(), "method"))
         }
+        Item::Capability {
+            name, operations, ..
+        } => format!(
+            "capability {} ({})",
+            name.text,
+            count(operations.len(), "operation")
+        ),
         Item::Fn { sig, body, .. } => {
             let mut line = format!("fn {}({})", sig.name.text, count(sig.params.len(), "param"));
             if let Some(ret) = &sig.ret {

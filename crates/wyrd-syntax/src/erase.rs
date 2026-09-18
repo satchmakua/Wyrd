@@ -119,6 +119,27 @@ impl Eraser {
                     span: *span,
                 }
             }
+            // Operation parameters are locals of each signature, like trait methods.
+            Item::Capability {
+                name,
+                operations,
+                span,
+            } => {
+                let operations = operations
+                    .iter()
+                    .map(|op| {
+                        self.push();
+                        let sig = self.sig(op);
+                        self.pop();
+                        sig
+                    })
+                    .collect();
+                Item::Capability {
+                    name: name.clone(),
+                    operations,
+                    span: *span,
+                }
+            }
             Item::Fn { sig, body, span } => {
                 self.push();
                 let sig = self.sig(sig);
@@ -158,6 +179,7 @@ impl Eraser {
         FnSig {
             name: sig.name.clone(),
             params,
+            params_close: sig.params_close,
             ret: sig.ret.clone(),
             uses: sig.uses.clone(),
             uses_span: sig.uses_span,

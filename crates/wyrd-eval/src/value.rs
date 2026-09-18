@@ -34,6 +34,13 @@ pub enum Value {
     Fn {
         name: String,
     },
+    /// A **capability**: authority as a value (§9.4). The value is only a handle; the
+    /// authority itself lives in the broker, which is what makes attenuation,
+    /// metering, and revocation enforceable rather than advisory.
+    Capability {
+        name: String,
+        id: usize,
+    },
 }
 
 impl Value {
@@ -48,6 +55,7 @@ impl Value {
             Value::Str { .. } => "Str",
             Value::List { .. } => "List",
             Value::Fn { .. } => "Fn",
+            Value::Capability { .. } => "Capability",
         }
     }
 }
@@ -62,6 +70,7 @@ impl fmt::Display for Value {
             Value::Float { value } => write!(f, "{value}"),
             Value::Str { value } => f.write_str(value),
             Value::Fn { name } => write!(f, "<fn {name}>"),
+            Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
             Value::List { items } => {
                 f.write_str("[")?;
                 for (i, item) in items.iter().enumerate() {
@@ -107,22 +116,35 @@ pub enum EvalError {
     StepLimit(u64),
     #[error("call stack deeper than {0} frames")]
     StackOverflow(usize),
+    #[error("capability denied: {0}")]
+    Denied(String),
     #[error("{0}")]
     Other(String),
 }
 
-/// An [`EvalError`] with the source span that raised it.
+/// An [`EvalError`] with the source span that raised it, plus whatever the program
+/// managed to emit before failing.
+///
+/// Carrying the output is deliberate: a run that printed and *then* failed did both,
+/// and a runtime whose whole premise is answerability should not discard half of what
+/// happened just because the ending was a failure.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 #[error("{error}")]
 pub struct RuntimeError {
     pub error: EvalError,
     pub span: Span,
+    /// Lines written by `io.print` before the failure, in order.
+    pub output: Vec<String>,
 }
 
 impl RuntimeError {
     #[must_use]
     pub fn new(error: EvalError, span: Span) -> Self {
-        Self { error, span }
+        Self {
+            error,
+            span,
+            output: Vec::new(),
+        }
     }
 }
 

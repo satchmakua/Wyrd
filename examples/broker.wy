@@ -1,0 +1,17 @@
+module forecast.broker
+
+capability Net { fn get(self, url: Url) -> Response uses { io.net } }
+
+fn allowed(api: Net) -> Response uses { io.net } {
+    api.get("https://api.weather.gov/obs/PDX")
+}
+
+fn disallowed(api: Net) -> Response uses { io.net } {
+    api.get("https://evil.example/exfiltrate")
+}
+
+fn main(root: Net) uses { io.net, io.print } {
+    let api = root.narrow(hosts: ["api.weather.gov"])
+    io.print("narrowed grant: " ++ allowed(api))
+    io.print("reaching further: " ++ disallowed(api))
+}

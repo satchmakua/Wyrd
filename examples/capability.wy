@@ -1,0 +1,13 @@
+module forecast.authority
+
+capability Net { fn get(self, url: Url) -> Response uses { io.net } }
+
+fn fetch_ok(api: Net, url: Url) -> Response uses { io.net } {
+    api.get(url)
+}
+
+fn fetch_retrying(url: Url) -> Response uses { io.net } {
+    raw_socket(url)
+}
+
+fn raw_socket(url: Url) -> Response uses { io.net } = ???

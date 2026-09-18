@@ -28,10 +28,11 @@
 //!   type environment a standard library provides. M3 delivers the *effect* half of
 //!   "types & effects", which is the mechanism that leads (§2.4).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
-use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Stmt};
+use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Stmt, Type};
+use wyrd_syntax::Span;
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 
 /// An effect row: a set of effect paths (`io.net`, `clock`, …), kept sorted so it is
@@ -142,6 +143,7 @@ pub fn check_module(module: &Module) -> Checked {
     let inferred = infer_fixpoint(&fns, &by_name);
     check_declared_rows(&fns, &by_name, &inferred, &mut diagnostics);
     check_continuation_affinity(module, &mut diagnostics);
+    check_capability_grants(module, &fns, &inferred, &mut diagnostics);
     let functions = collect_effects(&fns, &inferred);
     Checked {
         functions,
@@ -343,6 +345,142 @@ fn collect_handlers(expr: &Expr, out: &mut Vec<HandlerArm>) {
             }
         }
         Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
+    }
+}
+
+// --- Capabilities: authority as a value (§9.4) ------------------------------------
+//
+// Effects say what code *may attempt*; capabilities bound what an execution *may
+// actually do*. The static half of that interlock is decidable and cheap: a function
+// that performs an authority-governed effect must **hold** a capability authorizing
+// it, and a capability is held only by being passed in as an argument. There is no
+// ambient authority to fall back on, so "reaching past your grant" is visible in the
+// signature.
+//
+// Scope, stated plainly: this checks *possession*, not attenuation. Whether a held
+// `Net` is narrow enough for a particular host is a property of the runtime value, and
+// is enforced by the broker at the operation (see `wyrd-eval`). Deciding that
+// statically would need the capability's narrowing to be tracked in its type, which
+// this milestone does not attempt.
+//
+// Only effects some declared capability governs are checked. With no capability
+// declarations in scope, nothing is authority-governed and nothing is flagged — the
+// same "no stdlib yet" boundary the effect rows carry.
+
+/// Which effects each declared capability authorizes, from its operations' `uses`.
+fn capability_authority(module: &Module) -> BTreeMap<String, BTreeSet<String>> {
+    let mut out = BTreeMap::new();
+    for item in &module.items {
+        if let Item::Capability {
+            name, operations, ..
+        } = item
+        {
+            let effects: BTreeSet<String> = operations
+                .iter()
+                .flat_map(|op| op.uses.iter().map(Path::dotted))
+                .collect();
+            out.insert(name.text.clone(), effects);
+        }
+    }
+    out
+}
+
+/// The capability named by a parameter's type, looking through `&` / `&mut`.
+fn capability_of_type(ty: &Type, caps: &BTreeMap<String, BTreeSet<String>>) -> Option<String> {
+    match ty {
+        Type::Named { path, .. } => {
+            let name = path.dotted();
+            caps.contains_key(&name).then_some(name)
+        }
+        Type::Ref { inner, .. } => capability_of_type(inner, caps),
+    }
+}
+
+/// Reject any function performing an authority-governed effect it holds no capability
+/// for — the flagship's first beat (`W2107`), with a repair that adds the parameter.
+fn check_capability_grants(
+    module: &Module,
+    fns: &[FnInfo],
+    inferred: &[EffectRow],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let caps = capability_authority(module);
+    if caps.is_empty() {
+        return; // nothing is authority-governed in this module
+    }
+    // An effect is governed if some capability in scope authorizes it.
+    let governed: BTreeSet<&String> = caps.values().flatten().collect();
+
+    for (i, info) in fns.iter().enumerate() {
+        // Capabilities this function holds, and the effects they authorize.
+        let mut held_names = Vec::new();
+        let mut authorized: BTreeSet<String> = BTreeSet::new();
+        for param in &info.sig.params {
+            if let Some(cap) = param.ty.as_ref().and_then(|t| capability_of_type(t, &caps)) {
+                if let Some(effects) = caps.get(&cap) {
+                    authorized.extend(effects.iter().cloned());
+                }
+                held_names.push(cap);
+            }
+        }
+
+        let row = row_of(fns, inferred, i);
+        let mut missing: Vec<&String> = row
+            .to_vec()
+            .iter()
+            .filter(|e| governed.contains(e) && !authorized.contains(*e))
+            .map(|e| governed.get(e).copied().expect("checked above"))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        if missing.is_empty() {
+            continue;
+        }
+
+        // Name a capability that would authorize the first missing effect, so the
+        // repair is a concrete edit rather than an instruction to go read the docs.
+        let needed = missing[0];
+        let Some(cap_name) = caps
+            .iter()
+            .find(|(_, effects)| effects.contains(needed.as_str()))
+            .map(|(name, _)| name.clone())
+        else {
+            continue;
+        };
+        let param = format!("{}: {cap_name}", cap_name.to_lowercase());
+        let insertion = Span::new(
+            info.sig.params_close.start as usize,
+            info.sig.params_close.start as usize,
+        );
+        let replacement = if info.sig.params.is_empty() {
+            param.clone()
+        } else {
+            format!(", {param}")
+        };
+        let held = if held_names.is_empty() {
+            "no capability".to_string()
+        } else {
+            format!("only {}", held_names.join(", "))
+        };
+        let missing_list: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+
+        diagnostics.push(
+            Diagnostic::error(
+                codes::CAPABILITY_EXCEEDS_GRANT,
+                format!(
+                    "`{}` performs {} but holds {} authorizing it",
+                    info.name,
+                    missing_list.join(", "),
+                    held
+                ),
+                info.sig.span,
+            )
+            .with_repair(
+                format!("grant the authority explicitly: add `{param}` as a parameter"),
+                insertion,
+                replacement,
+            ),
+        );
     }
 }
 
@@ -725,6 +863,71 @@ mod tests {
             "a well-formed handler must be accepted: {:#?}",
             checked.diagnostics
         );
+    }
+
+    #[test]
+    fn reaching_past_a_grant_is_rejected_with_a_repair() {
+        // The flagship's first beat: authority beyond what the code holds, refused at
+        // compile time, with a machine-applicable fix.
+        let checked = check(
+            "module m
+             capability Net { fn get(self, url: Url) -> R uses { io.net } }
+             fn reach(url: Url) -> R uses { io.net } { raw(url) }
+             fn raw(url: Url) -> R uses { io.net } = ???",
+        );
+        let diag = checked
+            .diagnostics
+            .iter()
+            .find(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT)
+            .expect("a W2107");
+        let repair = diag.repair.as_ref().expect("repair law");
+        assert!(
+            repair.replacement.contains("Net"),
+            "the repair names the capability that would authorize it: {repair:?}"
+        );
+    }
+
+    #[test]
+    fn holding_the_capability_is_accepted() {
+        let checked = check(
+            "module m
+             capability Net { fn get(self, url: Url) -> R uses { io.net } }
+             fn fetch(api: Net, url: Url) -> R uses { io.net } { api.get(url) }",
+        );
+        assert!(
+            !checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT),
+            "holding the authority must be accepted: {:#?}",
+            checked.diagnostics
+        );
+    }
+
+    #[test]
+    fn a_reference_to_a_capability_still_counts_as_holding_it() {
+        let checked = check(
+            "module m
+             capability Net { fn get(self, url: Url) -> R uses { io.net } }
+             fn fetch(api: &Net, url: Url) -> R uses { io.net } { api.get(url) }",
+        );
+        assert!(!checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT));
+    }
+
+    #[test]
+    fn without_capability_declarations_nothing_is_authority_governed() {
+        // No capabilities in scope means no effect is governed, so the check must stay
+        // silent rather than inventing requirements it cannot justify.
+        let checked = check("module m
+fn f() uses { io.net } { g() }
+fn g() = ???");
+        assert!(!checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT));
     }
 
     #[test]

@@ -18,6 +18,8 @@ pub enum Category {
     Effects,
     /// One-shot continuation discipline (§9.3).
     Affinity,
+    /// Authority: holding a capability for the effects performed (§9.4).
+    Capabilities,
     /// A program that is already correct; the harness must leave it alone.
     Control,
 }
@@ -94,6 +96,15 @@ pub const TASKS: &[Task] = &[
                  fn a() uses { io.net } = ???\n\
                  fn b() uses { clock } = ???\n\
                  fn f() uses { io.net } { a() b() }",
+    },
+    Task {
+        name: "capability-exceeds-grant",
+        category: Category::Capabilities,
+        description: "code reaches for authority it was never granted",
+        source: "module m
+                 capability Net { fn get(self, url: Url) -> R uses { io.net } }
+                 fn reach(url: Url) -> R uses { io.net } { raw(url) }
+                 fn raw(url: Url) -> R uses { io.net } = ???",
     },
     Task {
         name: "continuation-resumed-twice",

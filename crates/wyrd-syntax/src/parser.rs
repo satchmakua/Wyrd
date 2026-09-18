@@ -236,6 +236,7 @@ impl Parser {
                 | TokenKind::Struct
                 | TokenKind::Enum
                 | TokenKind::Trait
+                | TokenKind::Capability
                 | TokenKind::Fn
                 | TokenKind::Pub
         )
@@ -248,6 +249,7 @@ impl Parser {
             TokenKind::Struct => Some(self.struct_item()),
             TokenKind::Enum => Some(self.enum_item()),
             TokenKind::Trait => Some(self.trait_item()),
+            TokenKind::Capability => Some(self.capability_item()),
             TokenKind::Fn => Some(self.fn_item()),
             _ => None,
         }
@@ -367,6 +369,28 @@ impl Parser {
         }
     }
 
+    /// `capability Name { fn op(…) -> Ret uses { … } … }` (§9.4).
+    fn capability_item(&mut self) -> Item {
+        let start = self.cur_span();
+        self.bump(); // `capability`
+        let name = self.ident();
+        self.expect(&TokenKind::LBrace);
+        let mut operations = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            if self.eat(&TokenKind::Fn) {
+                operations.push(self.fn_sig());
+            } else {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        Item::Capability {
+            name,
+            operations,
+            span: join(start, self.prev_span()),
+        }
+    }
+
     fn fn_item(&mut self) -> Item {
         let start = self.cur_span();
         self.bump(); // `fn`
@@ -402,6 +426,7 @@ impl Parser {
                 break;
             }
         }
+        let params_close = self.cur_span();
         self.expect(&TokenKind::RParen);
         let ret = if self.eat(&TokenKind::Arrow) {
             Some(self.type_())
@@ -412,6 +437,7 @@ impl Parser {
         FnSig {
             name,
             params,
+            params_close,
             ret,
             uses,
             uses_span,

@@ -79,6 +79,17 @@ pub enum Item {
         methods: Vec<FnSig>,
         span: Span,
     },
+    /// `capability Net { fn get(self, url: Url) -> Result[…] uses { io.net } }`
+    ///
+    /// Authority as a value (§9.4) — the wedge. A capability declares the operations
+    /// it authorizes and, through their `uses` rows, which effects *holding* it
+    /// permits. Effects say what code may attempt; capabilities bound what an
+    /// execution may actually do.
+    Capability {
+        name: Ident,
+        operations: Vec<FnSig>,
+        span: Span,
+    },
     /// A function — with a block body, a `= ???` hole, or (in a trait) no body.
     Fn {
         sig: FnSig,
@@ -96,6 +107,7 @@ impl Item {
             Item::Struct { .. } => "struct",
             Item::Enum { .. } => "enum",
             Item::Trait { .. } => "trait",
+            Item::Capability { .. } => "capability",
             Item::Fn { .. } => "fn",
         }
     }
@@ -115,6 +127,7 @@ impl Item {
             | Item::Struct { span, .. }
             | Item::Enum { span, .. }
             | Item::Trait { span, .. }
+            | Item::Capability { span, .. }
             | Item::Fn { span, .. } => *span,
         }
     }
@@ -124,9 +137,10 @@ impl Item {
     pub fn name(&self) -> Option<&str> {
         match self {
             Item::Use { .. } => None,
-            Item::Struct { name, .. } | Item::Enum { name, .. } | Item::Trait { name, .. } => {
-                Some(&name.text)
-            }
+            Item::Struct { name, .. }
+            | Item::Enum { name, .. }
+            | Item::Trait { name, .. }
+            | Item::Capability { name, .. } => Some(&name.text),
             Item::Fn { sig, .. } => Some(&sig.name.text),
         }
     }
@@ -160,6 +174,9 @@ pub struct FnSig {
     /// clause is written empty (`uses {}`) — use [`FnSig::is_effect_annotated`] to
     /// tell those apart.
     pub uses: Vec<Path>,
+    /// The span of the parameter list's closing `)`, so a repair that adds a
+    /// parameter has an exact insertion point.
+    pub params_close: Span,
     /// The span of the `uses { … }` clause, present iff one was written. Distinguishes
     /// an explicit empty annotation from no annotation, and gives the effect-widen
     /// repair (§6.3) a precise edit target.
