@@ -36,6 +36,8 @@ pub mod codes {
     /// Nesting deeper than the parser's fixed recursion limit — bailed to keep the
     /// parser terminating (and stack-safe) on all inputs.
     pub const TOO_DEEP: &str = "W0102";
+    /// An assignment whose left side is not a variable or a field of one.
+    pub const INVALID_ASSIGN_TARGET: &str = "W0103";
 
     // --- Resolver & checker (W02xx) ---
     /// Two top-level definitions share a name (the repair deletes the duplicate).
@@ -78,7 +80,7 @@ impl Severity {
 /// A machine-applicable edit: replace the text under `span` with `replacement`.
 ///
 /// An empty `replacement` means "delete"; an empty `span` means "insert at a
-/// point". `description` is the human-readable summary of the fix.
+/// point". `description` is a human-readable summary of the fix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Repair {
     pub description: String,

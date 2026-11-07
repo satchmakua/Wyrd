@@ -22,7 +22,8 @@ fn run(src: &str) -> Result<wyrd_eval::Run, wyrd_eval::RuntimeError> {
 #[test]
 fn the_entry_point_receives_a_root_grant() {
     // §9.4: the entry point receives root grants; nothing else can mint authority.
-    let src = format!("module m\n{CAP}\nfn main(root: Net) {{ root.get(\"https://a.example/x\") }}");
+    let src =
+        format!("module m\n{CAP}\nfn main(root: Net) {{ root.get(\"https://a.example/x\") }}");
     let out = run(&src).expect("a root grant is unrestricted");
     assert_eq!(
         out.value,
@@ -42,7 +43,10 @@ fn a_narrowed_capability_reaches_only_its_allowlist() {
              api.get(\"https://api.weather.gov/obs\")\n\
          }}"
     );
-    assert!(run(&allowed).is_ok(), "the permitted host must be reachable");
+    assert!(
+        run(&allowed).is_ok(),
+        "the permitted host must be reachable"
+    );
 
     let denied = format!(
         "module m\n{CAP}\n\

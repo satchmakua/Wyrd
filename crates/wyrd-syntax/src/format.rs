@@ -14,15 +14,16 @@
 //! escapes, so the value must be re-encoded); declarations render inline when they fit
 //! the column budget and as one-member-per-line blocks otherwise.
 //!
-//! **Scope note (M2).** Expressions render on a single line — statement/`match`/call
-//! wrapping for very long expressions is a later refinement; it does not affect
-//! determinism or round-tripping, only line length.
+//! Block-bearing expressions (`if`, `while`, `for`, `match`, `handle`, blocks) render
+//! across lines at the surrounding indentation; everything else renders on one line.
+//! Wrapping very long single-line expressions is a later refinement — it affects line
+//! length, never determinism or round-tripping.
 
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arm, BinOp, Block, Expr, Field, FnBody, FnSig, HandlerArm, Item, Lit, Module, Param, Pattern,
-    Stmt, Type, UnOp, Variant,
+    Arm, Block, Expr, Field, FnBody, FnSig, HandlerArm, Item, Lit, Module, Param, Pattern, Stmt,
+    Type, UnOp, Variant,
 };
 
 /// One indentation level.
@@ -37,6 +38,42 @@ const MAX_WIDTH: usize = 100;
 const PREC_ATOM: u8 = 100;
 const PREC_POSTFIX: u8 = 90;
 const PREC_PREFIX: u8 = 11;
+/// `return value` takes everything to its right, so as an operand it needs parens.
+const PREC_LOWEST: u8 = 0;
+
+/// Rendering context: the indentation of the line being built, and whether this
+/// position forbids a bare record literal — the parser's rule, mirrored, so that a
+/// record in an `if` condition comes back out parenthesized and still re-parses.
+#[derive(Clone, Copy)]
+struct Ctx {
+    indent: usize,
+    no_struct: bool,
+}
+
+impl Ctx {
+    fn at(indent: usize) -> Self {
+        Ctx {
+            indent,
+            no_struct: false,
+        }
+    }
+
+    /// The same line, in a position where the next `{` opens a body.
+    fn bodyless(self) -> Self {
+        Ctx {
+            no_struct: true,
+            ..self
+        }
+    }
+
+    /// Inside a delimiter, where a record literal is unambiguous again.
+    fn delimited(self) -> Self {
+        Ctx {
+            no_struct: false,
+            ..self
+        }
+    }
+}
 
 /// Render a module in canonical form. The result ends with a newline.
 #[must_use]
@@ -169,11 +206,20 @@ fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
     if sig.is_effect_annotated() {
         let _ = write!(out, "\n{clause_ind}{}", uses_clause(sig));
     }
+    let clause_ctx = Ctx::at(indent + 1).bodyless();
     for req in &sig.requires {
-        let _ = write!(out, "\n{clause_ind}requires {}", format_expr(req, 0));
+        let _ = write!(
+            out,
+            "\n{clause_ind}requires {}",
+            format_expr(req, 0, clause_ctx)
+        );
     }
     for ens in &sig.ensures {
-        let _ = write!(out, "\n{clause_ind}ensures {}", format_expr(ens, 0));
+        let _ = write!(
+            out,
+            "\n{clause_ind}ensures {}",
+            format_expr(ens, 0, clause_ctx)
+        );
     }
 
     match body {
@@ -222,11 +268,12 @@ fn fn_sig_inline(sig: &FnSig) -> String {
     if sig.is_effect_annotated() {
         let _ = write!(s, " {}", uses_clause(sig));
     }
+    let clause_ctx = Ctx::at(1).bodyless();
     for req in &sig.requires {
-        let _ = write!(s, " requires {}", format_expr(req, 0));
+        let _ = write!(s, " requires {}", format_expr(req, 0, clause_ctx));
     }
     for ens in &sig.ensures {
-        let _ = write!(s, " ensures {}", format_expr(ens, 0));
+        let _ = write!(s, " ensures {}", format_expr(ens, 0, clause_ctx));
     }
     s
 }
@@ -243,18 +290,19 @@ fn format_block(block: &Block, indent: usize) -> String {
         return "{}".to_string();
     }
     let inner = pad(indent + 1);
+    let ctx = Ctx::at(indent + 1);
     let mut out = String::from("{\n");
     for stmt in &block.stmts {
-        let _ = writeln!(out, "{inner}{}", format_stmt(stmt));
+        let _ = writeln!(out, "{inner}{}", format_stmt(stmt, ctx));
     }
     if let Some(tail) = &block.tail {
-        let _ = writeln!(out, "{inner}{}", format_expr(tail, 0));
+        let _ = writeln!(out, "{inner}{}", format_expr(tail, 0, ctx));
     }
     let _ = write!(out, "{}}}", pad(indent));
     out
 }
 
-fn format_stmt(stmt: &Stmt) -> String {
+fn format_stmt(stmt: &Stmt, ctx: Ctx) -> String {
     match stmt {
         Stmt::Let {
             mutable,
@@ -263,9 +311,17 @@ fn format_stmt(stmt: &Stmt) -> String {
             ..
         } => {
             let kw = if *mutable { "var" } else { "let" };
-            format!("{kw} {} = {}", name.text, format_expr(value, 0))
+            format!("{kw} {} = {}", name.text, format_expr(value, 0, ctx))
         }
-        Stmt::Expr { expr, .. } => format_expr(expr, 0),
+        Stmt::Expr { expr, .. } => format_expr(expr, 0, ctx),
+        Stmt::Assign {
+            target, op, value, ..
+        } => format!(
+            "{} {} {}",
+            format_expr(target, 0, ctx),
+            op.symbol(),
+            format_expr(value, 0, ctx)
+        ),
     }
 }
 
@@ -291,8 +347,8 @@ fn format_type(ty: &Type) -> String {
 // --- Expressions (precedence-aware) ---------------------------------------------
 
 /// Render an expression, parenthesizing it if its precedence is below `min_prec`.
-fn format_expr(expr: &Expr, min_prec: u8) -> String {
-    let (s, prec) = format_expr_prec(expr);
+fn format_expr(expr: &Expr, min_prec: u8, ctx: Ctx) -> String {
+    let (s, prec) = format_expr_prec(expr, ctx);
     if prec < min_prec {
         format!("({s})")
     } else {
@@ -301,24 +357,29 @@ fn format_expr(expr: &Expr, min_prec: u8) -> String {
 }
 
 /// Render an expression and report the precedence of its top node.
-fn format_expr_prec(expr: &Expr) -> (String, u8) {
+fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
     match expr {
         Expr::Lit { value, .. } => (format_lit(value), PREC_ATOM),
         Expr::Name { ident, .. } => (ident.text.clone(), PREC_ATOM),
         Expr::Field { base, field, .. } => (
-            format!("{}.{}", format_expr(base, PREC_POSTFIX), field.text),
+            format!("{}.{}", format_expr(base, PREC_POSTFIX, ctx), field.text),
             PREC_POSTFIX,
         ),
         Expr::Call { callee, args, .. } => {
+            let inner = ctx.delimited();
             let a: Vec<_> = args
                 .iter()
                 .map(|arg| match &arg.name {
-                    Some(n) => format!("{}: {}", n.text, format_expr(&arg.value, 0)),
-                    None => format_expr(&arg.value, 0),
+                    Some(n) => format!("{}: {}", n.text, format_expr(&arg.value, 0, inner)),
+                    None => format_expr(&arg.value, 0, inner),
                 })
                 .collect();
             (
-                format!("{}({})", format_expr(callee, PREC_POSTFIX), a.join(", ")),
+                format!(
+                    "{}({})",
+                    format_expr(callee, PREC_POSTFIX, ctx),
+                    a.join(", ")
+                ),
                 PREC_POSTFIX,
             )
         }
@@ -328,9 +389,9 @@ fn format_expr_prec(expr: &Expr) -> (String, u8) {
             // maximal munch reads `???` as the *hole* token, so the output would not
             // re-parse. `((x?)?)?` is unambiguous and idempotent.
             let operand = if matches!(**expr, Expr::Try { .. }) {
-                format!("({})", format_expr(expr, 0))
+                format!("({})", format_expr(expr, 0, ctx.delimited()))
             } else {
-                format_expr(expr, PREC_POSTFIX)
+                format_expr(expr, PREC_POSTFIX, ctx)
             };
             (format!("{operand}?"), PREC_POSTFIX)
         }
@@ -342,74 +403,162 @@ fn format_expr_prec(expr: &Expr) -> (String, u8) {
                 UnOp::Not => "!",
             };
             (
-                format!("{sym}{}", format_expr(expr, PREC_PREFIX)),
+                format!("{sym}{}", format_expr(expr, PREC_PREFIX, ctx)),
                 PREC_PREFIX,
             )
         }
         Expr::Binary { op, lhs, rhs, .. } => {
-            let p = op_prec(*op);
+            let p = op.binding_power();
             (
                 format!(
                     "{} {} {}",
-                    format_expr(lhs, p),
+                    format_expr(lhs, p, ctx),
                     op.symbol(),
-                    format_expr(rhs, p + 1)
+                    format_expr(rhs, p + 1, ctx)
                 ),
                 p,
             )
         }
         Expr::List { elems, .. } => {
-            let e: Vec<_> = elems.iter().map(|el| format_expr(el, 0)).collect();
+            let inner = ctx.delimited();
+            let e: Vec<_> = elems.iter().map(|el| format_expr(el, 0, inner)).collect();
             (format!("[{}]", e.join(", ")), PREC_ATOM)
         }
+        Expr::Record { name, fields, .. } => {
+            let inner = ctx.delimited();
+            let body = if fields.is_empty() {
+                format!("{} {{}}", name.text)
+            } else {
+                let f: Vec<_> = fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name.text, format_expr(&f.value, 0, inner)))
+                    .collect();
+                format!("{} {{ {} }}", name.text, f.join(", "))
+            };
+            // Where a `{` would open a body, a bare record would not re-parse.
+            if ctx.no_struct {
+                (format!("({body})"), PREC_ATOM)
+            } else {
+                (body, PREC_ATOM)
+            }
+        }
+        Expr::If { .. } => (format_if(expr, ctx), PREC_ATOM),
+        Expr::Block { block, .. } => (format_block(block, ctx.indent), PREC_ATOM),
+        Expr::While { cond, body, .. } => (
+            format!(
+                "while {} {}",
+                format_expr(cond, 0, ctx.bodyless()),
+                format_block(body, ctx.indent)
+            ),
+            PREC_ATOM,
+        ),
+        Expr::For {
+            var, iter, body, ..
+        } => (
+            format!(
+                "for {} in {} {}",
+                var.text,
+                format_expr(iter, 0, ctx.bodyless()),
+                format_block(body, ctx.indent)
+            ),
+            PREC_ATOM,
+        ),
+        Expr::Return { value, .. } => match value {
+            Some(v) => (format!("return {}", format_expr(v, 0, ctx)), PREC_LOWEST),
+            None => ("return".to_string(), PREC_LOWEST),
+        },
+        Expr::Break { .. } => ("break".to_string(), PREC_ATOM),
+        Expr::Continue { .. } => ("continue".to_string(), PREC_ATOM),
         Expr::Match {
             scrutinee, arms, ..
-        } => (format_match(scrutinee, arms), PREC_ATOM),
-        Expr::Handle { body, arms, .. } => (format_handle(body, arms), PREC_ATOM),
+        } => (format_match(scrutinee, arms, ctx), PREC_ATOM),
+        Expr::Handle { body, arms, .. } => (format_handle(body, arms, ctx), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
 }
 
-/// `match s { p -> b, p -> b }` — arms are comma-separated so the reparse cannot run
-/// one arm's body into the next arm's pattern.
-fn format_match(scrutinee: &Expr, arms: &[Arm]) -> String {
-    let arms_s: Vec<_> = arms
-        .iter()
-        .map(|arm| {
-            format!(
-                "{} -> {}",
-                format_pattern(&arm.pattern),
-                format_expr(&arm.body, 0)
-            )
-        })
-        .collect();
-    format!(
-        "match {} {{ {} }}",
-        format_expr(scrutinee, 0),
-        arms_s.join(", ")
-    )
+/// `if c { … }`, with `else { … }` / `else if …` chains.
+fn format_if(expr: &Expr, ctx: Ctx) -> String {
+    let Expr::If {
+        cond,
+        then_block,
+        else_branch,
+        ..
+    } = expr
+    else {
+        return String::new();
+    };
+    let mut out = format!(
+        "if {} {}",
+        format_expr(cond, 0, ctx.bodyless()),
+        format_block(then_block, ctx.indent)
+    );
+    match else_branch.as_deref() {
+        None => {}
+        Some(nested @ Expr::If { .. }) => {
+            let _ = write!(out, " else {}", format_if(nested, ctx));
+        }
+        Some(Expr::Block { block, .. }) => {
+            let _ = write!(out, " else {}", format_block(block, ctx.indent));
+        }
+        // The parser only builds a block or an `if` here; a tree assembled some other
+        // way still gets a well-formed block around its else branch.
+        Some(other) => {
+            let _ = write!(
+                out,
+                " else {{\n{}{}\n{}}}",
+                pad(ctx.indent + 1),
+                format_expr(other, 0, Ctx::at(ctx.indent + 1)),
+                pad(ctx.indent)
+            );
+        }
+    }
+    out
 }
 
-/// `handle body { effect.op(p) -> arm, … }` — arms are comma-separated so a reparse
-/// cannot run one arm's body into the next arm's operation.
-fn format_handle(body: &Expr, arms: &[HandlerArm]) -> String {
-    let arms_s: Vec<_> = arms
-        .iter()
-        .map(|arm| {
-            let params: Vec<_> = arm.params.iter().map(|p| p.text.as_str()).collect();
-            format!(
-                "{}({}) -> {}",
-                arm.operation.dotted(),
-                params.join(", "),
-                format_expr(&arm.body, 0)
-            )
-        })
-        .collect();
-    format!(
-        "handle {} {{ {} }}",
-        format_expr(body, 0),
-        arms_s.join(", ")
-    )
+/// `match s {` with one `pattern -> body,` per line. The trailing comma keeps a reparse
+/// from running one arm's body into the next arm's pattern.
+fn format_match(scrutinee: &Expr, arms: &[Arm], ctx: Ctx) -> String {
+    let head = format!("match {}", format_expr(scrutinee, 0, ctx.bodyless()));
+    if arms.is_empty() {
+        return format!("{head} {{}}");
+    }
+    let inner = Ctx::at(ctx.indent + 1);
+    let mut out = format!("{head} {{\n");
+    for arm in arms {
+        let _ = writeln!(
+            out,
+            "{}{} -> {},",
+            pad(ctx.indent + 1),
+            format_pattern(&arm.pattern),
+            format_expr(&arm.body, 0, inner)
+        );
+    }
+    let _ = write!(out, "{}}}", pad(ctx.indent));
+    out
+}
+
+/// `handle body {` with one `effect.op(p) -> arm,` per line.
+fn format_handle(body: &Expr, arms: &[HandlerArm], ctx: Ctx) -> String {
+    let head = format!("handle {}", format_expr(body, 0, ctx.bodyless()));
+    if arms.is_empty() {
+        return format!("{head} {{}}");
+    }
+    let inner = Ctx::at(ctx.indent + 1);
+    let mut out = format!("{head} {{\n");
+    for arm in arms {
+        let params: Vec<_> = arm.params.iter().map(|p| p.text.as_str()).collect();
+        let _ = writeln!(
+            out,
+            "{}{}({}) -> {},",
+            pad(ctx.indent + 1),
+            arm.operation.dotted(),
+            params.join(", "),
+            format_expr(&arm.body, 0, inner)
+        );
+    }
+    let _ = write!(out, "{}}}", pad(ctx.indent));
+    out
 }
 
 fn format_pattern(pat: &Pattern) -> String {
@@ -436,14 +585,13 @@ fn format_lit(lit: &Lit) -> String {
     }
 }
 
-/// The left binding power of a binary operator — must match `parser::infix_op`.
-fn op_prec(op: BinOp) -> u8 {
-    match op {
-        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 2,
-        BinOp::Concat => 4,
-        BinOp::Add | BinOp::Sub => 6,
-        BinOp::Mul | BinOp::Div | BinOp::Rem => 8,
-    }
+/// Render a single expression in canonical form at the given indentation.
+///
+/// Exposed for diagnostics whose repair rewrites an expression — the replacement text
+/// must itself be canonical, or applying the repair would leave `fmt` work behind.
+#[must_use]
+pub fn format_expression(expr: &Expr, indent: usize) -> String {
+    format_expr(expr, 0, Ctx::at(indent))
 }
 
 // --- Helpers --------------------------------------------------------------------

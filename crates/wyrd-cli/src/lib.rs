@@ -759,7 +759,7 @@ runtime error: {}
     }
 }
 
-/// A one-line outline of a top-level item, for the human `parse` view.
+/// A one-line outline of a top-level item, for the `parse` command's readable view.
 fn outline_item(item: &Item) -> String {
     match item {
         Item::Use { path, group, .. } => {

@@ -127,12 +127,14 @@ fn an_unhandled_unknown_effect_is_a_runtime_error() {
     assert!(!parsed.has_errors());
     let err = run_module(&parsed.module, "main", RunConfig::default())
         .expect_err("an unknown operation is not callable");
-    // `mystery.op` is not in the vocabulary, so it is an unresolved call, not an
-    // unhandled effect — either way the run fails rather than silently succeeding.
-    assert!(matches!(
-        err.error,
-        EvalError::Other(_) | EvalError::UnhandledEffect(_)
-    ));
+    // `mystery.op` is not in the vocabulary and `mystery` names nothing, so the run
+    // must fail — and it should say *which* name is missing rather than something
+    // vaguer.
+    assert!(
+        matches!(err.error, EvalError::Unbound(ref name) if name == "mystery"),
+        "expected `mystery` to be reported unbound, got {:?}",
+        err.error
+    );
 }
 
 #[test]

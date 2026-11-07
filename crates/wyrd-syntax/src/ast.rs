@@ -52,6 +52,12 @@ pub struct Module {
 }
 
 /// A top-level declaration.
+///
+/// `Fn` is much larger than `Use`, which trips `clippy::large_enum_variant`. Boxing
+/// would cost an allocation per function for nothing measurable: items live in one
+/// `Vec` per module, built once per parse, so the padding is a rounding error next to
+/// the strings and vectors every item already owns.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Item {
@@ -238,6 +244,38 @@ pub enum Stmt {
     },
     /// An expression evaluated for its effects.
     Expr { expr: Expr, span: Span },
+    /// `target = value`, `target += value`, `target -= value` — only to a `var`
+    /// binding or a field of one (§9.2: `let` is immutable, `var` is mutable).
+    Assign {
+        target: Expr,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
+}
+
+/// The operator of an assignment statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignOp {
+    /// `=`
+    Set,
+    /// `+=`
+    Add,
+    /// `-=`
+    Sub,
+}
+
+impl AssignOp {
+    /// The operator as written.
+    #[must_use]
+    pub fn symbol(self) -> &'static str {
+        match self {
+            AssignOp::Set => "=",
+            AssignOp::Add => "+=",
+            AssignOp::Sub => "-=",
+        }
+    }
 }
 
 /// A type expression.
@@ -312,6 +350,44 @@ pub enum Expr {
         arms: Vec<Arm>,
         span: Span,
     },
+    /// `if cond { … } else { … }` — an expression; without `else` it yields `()`.
+    /// `else if` chains are an `If` in the else branch.
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_branch: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// A block in expression position: `{ stmts… tail }`.
+    Block { block: Block, span: Span },
+    /// `while cond { … }` — evaluates to `()`.
+    While {
+        cond: Box<Expr>,
+        body: Block,
+        span: Span,
+    },
+    /// `for x in xs { … }` — iterates a list (or a map's keys); evaluates to `()`.
+    For {
+        var: Ident,
+        iter: Box<Expr>,
+        body: Block,
+        span: Span,
+    },
+    /// `return` / `return value` — leaves the enclosing function.
+    Return {
+        value: Option<Box<Expr>>,
+        span: Span,
+    },
+    /// `break` — leaves the innermost loop.
+    Break { span: Span },
+    /// `continue` — skips to the innermost loop's next iteration.
+    Continue { span: Span },
+    /// `Site { id: "PDX", name: "Portland" }` — a record literal.
+    Record {
+        name: Ident,
+        fields: Vec<FieldInit>,
+        span: Span,
+    },
     /// `handle body { effect.op(p) -> arm_body … }` — installs handlers for the
     /// duration of `body` (§9.3). Handlers are what give effects their meaning:
     /// mocking, seeding, tracing, and the journal's own record/replay are all
@@ -341,6 +417,14 @@ pub struct HandlerArm {
     /// Names bound to the operation's arguments.
     pub params: Vec<Ident>,
     pub body: Expr,
+    pub span: Span,
+}
+
+/// One `field: value` in a record literal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: Expr,
     pub span: Span,
 }
 
@@ -419,6 +503,10 @@ pub enum BinOp {
     Rem,
     /// `++` — string concatenation.
     Concat,
+    /// `&&` — short-circuit and.
+    And,
+    /// `||` — short-circuit or.
+    Or,
 }
 
 impl BinOp {
@@ -438,6 +526,26 @@ impl BinOp {
             BinOp::Div => "/",
             BinOp::Rem => "%",
             BinOp::Concat => "++",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
+
+    /// The left binding power: higher binds tighter. Every operator is left-
+    /// associative, so a right operand is parsed — and printed — one level tighter.
+    ///
+    /// This is the single source of truth for precedence. The parser and the
+    /// canonical printer both read it; two tables that merely *had* to agree would be
+    /// one edit away from a formatter that silently changes what a program means.
+    #[must_use]
+    pub fn binding_power(self) -> u8 {
+        match self {
+            BinOp::Or => 1,
+            BinOp::And => 2,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => 3,
+            BinOp::Concat => 4,
+            BinOp::Add | BinOp::Sub => 6,
+            BinOp::Mul | BinOp::Div | BinOp::Rem => 8,
         }
     }
 }

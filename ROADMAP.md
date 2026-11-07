@@ -1,6 +1,7 @@
 # ROADMAP — Wyrd + Weft
 
-The milestone checklist — build the next unchecked milestone.
+The milestone plan for Wyrd + Weft, in build order. Each entry states what ships and
+the test that proves it; a box is ticked only once that test passes.
 
 **Rules of the road:**
 - Each milestone is an **independently runnable** slice — testable end-to-end via the
@@ -9,7 +10,6 @@ The milestone checklist — build the next unchecked milestone.
   happen. These are the acceptance criteria.
 - Build **top-down**: a thin end-to-end slice first, then deepen. Counts and scopes
   are budgets, not promises — split a milestone if it grows too big.
-- Check a box **only after its Test passes**, then add a `PROGRESS.md` entry.
 - The build order follows the foundational design's phases (§17). The MVP is
   **Phases 0–1 plus the Phase 2 codegen slice** — it runs a version of the flagship
   demonstration (§1.5) that nothing else runs, with a published learnability number.
@@ -28,7 +28,7 @@ with-repair coverage above floor.*
   **Test:** `cargo test --all` → green (21 tests); `cargo clippy --all-targets --
   -D warnings` → clean; `cargo run -q --bin wyrd -- tokens examples/forecast.wy` →
   token stream; feeding an unexpected char yields a `W0001` diagnostic carrying a
-  repair and exit code 1. _(Verified 2026-07-24 — see PROGRESS.md.)_
+  repair and exit code 1. _(Verified 2026-07-24.)_
 
 - [x] **M1 — Parser → canonical AST.** Recursive-descent items + Pratt expressions
   parse the module subset of `examples/forecast.wy` (module/use/struct/enum/trait/fn
@@ -39,8 +39,9 @@ with-repair coverage above floor.*
   **Test:** `wyrd parse --json examples/forecast.wy` yields `module forecast.core`
   with the 7 expected items (2 `use`, `Site`, `Risk`, `Assess`, `fetch_obs`, `main`)
   and 0 diagnostics; a truncated file yields `W0100 expected }` with an insert repair.
-  _(Verified 2026-07-24: 39 tests, clippy/fmt clean; hardened via adversarial review —
-  see PROGRESS.md. Note: local-binding name erasure is deferred to M2.)_
+  _(Verified 2026-07-24: 39 tests, clippy/fmt clean. An adversarial review found an
+  unbounded-recursion crash on deeply nested input and a wrong statement span; both
+  fixed, with regression tests.)_
 
 - [x] **M2 — Canonical form & content-addressed definitions.** `wyrd fmt` renders the
   one canonical form (§6.1) — precedence-aware minimal parens, re-escaped strings,
@@ -52,11 +53,10 @@ with-repair coverage above floor.*
   **Test:** `fmt(fmt(src)) == fmt(src)` on the example (and a 24-construct corpus);
   renaming a local/param leaves a definition's hash unchanged; whitespace-only
   variants share a hash; `wyrd defs` lists a stable hash per definition (uses
-  excluded). _(Verified 2026-07-31: 60 tests, clippy/fmt clean; a placeholder-collision
-  soundness bug was found and fixed. The automated multi-agent review could not finish
-  this session — subagent session limit — so the round-trip lens was run directly as a
-  property test; a full review is a documented follow-up. Local-name-erasure only;
-  reference/def-name erasure awaits name resolution in M3.)_
+  excluded). _(Verified 2026-07-31: 60 tests, clippy/fmt clean. A placeholder-collision
+  soundness bug was found and fixed; round-trip fidelity is pinned by a property test.
+  The review run during M3 found three more canonical-form defects — see M3. Erasure is
+  local-only; erasing references needs full name resolution.)_
 
 - [x] **M3 — Effect inference (minimal).** New `wyrd-check` crate: top-level name
   resolution (duplicate defs → `W0200` + delete repair) and **least-fixpoint effect
@@ -67,10 +67,14 @@ with-repair coverage above floor.*
   **Test:** `fetch_obs`'s row contains `io.net`; a pure helper infers the empty row;
   a fn whose body exceeds its declared row yields `W0201` + widen repair; mutual
   recursion converges; checker unit tests green.
-  _(Verified 2026-08-03: 77 tests, clippy/fmt clean. **Type checking is deferred** —
-  see PROGRESS.md: the subset has no stdlib type signatures to check against, so M3
-  ships the effect half honestly rather than a type checker that cannot decide
-  anything. Effect polymorphism over function-valued params is also deferred.)_
+  _(Verified 2026-08-03: 77 tests, clippy/fmt clean. An adversarial review over M2 and
+  M3 found and fixed four defects: `fmt` silently deleting an explicit `uses {}`, `match`
+  arm bindings not shadowing during erasure (two different programs shared a hash),
+  chained `?` rendering as the `???` hole token, and effects escaping through
+  `requires`/`ensures`. **Type checking is deferred**: the subset has no standard-library
+  signatures to check against, so M3 ships the effect half rather than a type checker
+  that cannot decide anything. Effect polymorphism over function-valued params is also
+  deferred.)_
 
 - [x] **M4 — One-shot handlers & interpreter.** New `wyrd-eval` crate: a tree-walking
   interpreter for the pure + effectful subset, with `handle e { op(p) -> body }` syntax
@@ -83,9 +87,8 @@ with-repair coverage above floor.*
   **Test:** `examples/dice.wy` runs and prints; a handler overrides `random` so the
   program is deterministic; the same seed reproduces the run exactly; resuming twice is
   a compile-time affinity error with a repair.
-  _(Verified 2026-08-03: 96 tests, clippy/fmt clean. **Boundaries:** handler arms must
-  be tail-resumptive — abortive handlers need unwinding, deferred; no block expressions
-  in expression position, so an arm is a single expression; values are scalars/strings/
+  _(Verified 2026-08-03: 96 tests, clippy/fmt clean. **Boundaries:** no block
+  expressions, so a handler arm is a single expression; values are scalars/strings/
   lists/fn-refs. Evaluation is bounded by step and depth limits so a non-terminating
   program yields a diagnostic, not a hang.)_
 
@@ -120,26 +123,97 @@ violate the honesty requirement (§11.1). That is the one thing to carry into Ph
 Gate to exit (§17): *flagship beats 1–3 and 5 (reject-by-grant, verified accept,
 recorded run, causal answer); authority-safety theorem on paper.*
 
-- [ ] **M6 — Capabilities & the broker.** Capability values (affine); attenuation,
-  metering, revocation (§9.4); the capability broker enforcing at every effect
-  performance crossing to the world; scoped `grant … in` sugar with hard principal
-  boundaries. **Test:** a call needing authority beyond its caller's grant is
-  **rejected at compile time** with `W2107`-class diagnostic and a repair (the
-  flagship's beat 1); a narrowed capability cannot reach a disallowed host at runtime.
+**Ordering within Phase 1.** M7–M9 come before principals. The wedge is only worth
+something if real programs run under it: until the language has control flow and data
+structures, until capabilities perform real I/O, and until the operator — not the
+program — decides what a run may touch, a recorded run has nothing real to record and a
+grant protects nothing real. Principals and authorship (M10) matter most once there is
+genuine work to attribute.
 
-- [ ] **M7 — Principals & authorship provenance.** First-class principal values with
+- [x] **M6 — Capabilities & the broker.** `capability Name { fn op(…) uses { … } }`
+  declarations: authority as a value (§9.4). **Static half:** a function performing an
+  effect some capability governs, without holding a capability that authorizes it, is
+  **rejected at compile time** with `W2107` and a repair that adds the capability
+  parameter (the flagship's beat 1). **Dynamic half:** a broker in `wyrd-eval` holds the
+  authority — capability values are only handles — and enforces it at every operation:
+  **attenuation** (`narrow(hosts: […])`, strictly weakening: re-narrowing intersects),
+  **metering** (`metered(requests: n)`, charged along the whole derivation chain so a
+  budget cannot be dodged by deriving a child), **revocation** (`revoke()`, which kills
+  the whole subtree), and refusal of operations the capability never declared. A handler
+  may answer a brokered operation, so authority and meaning stay separate concerns.
+  **Test:** `examples/capability.wy` → `W2107` on the two functions reaching for
+  `io.net` without a `Net`, and applying the compiler's repairs converges in two rounds;
+  `examples/broker.wy` → the narrowed `Net` reaches `api.weather.gov` and is **denied**
+  `evil.example` at runtime, and the output printed before the denial is still reported.
+  _(Verified 2026-10-27: 125 tests, clippy/fmt clean; WyrdBench gained a capability
+  task, 21/21 diagnostics carry repairs. **Boundaries, stated plainly:** the static
+  check is *possession*, not attenuation — whether a held capability is narrow enough
+  is decided by the broker at runtime; capability values are not yet **affine** (no
+  ownership system); operations do no real I/O yet (M8); and the entry point still
+  receives **unrestricted** root grants, which M8 replaces with operator-specified,
+  default-deny grants. Scoped `grant … in` sugar moves to M10: its defining rule is the
+  principal boundary, and principals do not exist yet.)_
+
+- [ ] **M7 — A language you can write real programs in.** Control flow: `if`/`else` as
+  an expression, `while`, `for x in xs`, `break`/`continue`, `return`; `&&`/`||`;
+  assignment (`=`, `+=`, `-=`) to `var` bindings and record fields; block expressions.
+  Data: records (`Site { id: "PDX" }`, field access and update), enum values
+  (`Risk.Low`, `Shape.Circle(2.0)`) with payload patterns, `Result`/`Option`
+  (`Ok`/`Err`/`Some`/`None`) with **real `?` propagation**, maps. A pure standard
+  library kept as data tables — string, list, and map methods, `range`, `json.parse` /
+  `json.stringify` — with value semantics and copy-on-write sharing. Handlers become
+  fully one-shot: an arm either resumes once or **aborts**, making the `handle`
+  expression evaluate to the arm's value. Checked integer arithmetic. Deep recursion on
+  a dedicated large-stack thread. New checks, each with a repair: assigning to an
+  immutable binding (`let`→`var`), `break`/`continue` outside a loop, `return` inside a
+  handler arm. Added `wyrd check <file> [--json]`.
+  **Test:** `examples/wordfreq.wy` counts words with a loop and a map and prints the top
+  entries; a `?` on `Err` returns early from the enclosing function; assigning to a `let`
+  binding is rejected at compile time with a repair that converges; an aborting handler
+  arm makes `handle` evaluate to its value; every new construct round-trips through
+  `wyrd fmt`; a 10,000-deep recursion completes without a stack overflow.
+
+- [ ] **M8 — Authority at the boundary & real I/O.** The operator — not the program —
+  decides what a run may touch: `wyrd run job.wy --grant net=api.github.com
+  --grant fs=./out`. **Default deny:** an entry point that asks for a capability the
+  operator did not grant is refused before it runs, with a repair naming the missing
+  flag. A standard prelude declares `Fs` (read, write, list, exists — confined beneath
+  the granted roots, with `..` and symlink escapes refused) and `Net` (real HTTP GET and
+  POST through the broker). `env` and `clock` stay handler-answered and virtual by
+  default; the operator opts into real values with `--env NAME` and `--real-clock`.
+  **Test:** a script reads a file under one granted root and writes a report under
+  another; reading outside the root — directly, via `..`, and via a symlink — is denied;
+  an HTTP GET against a local test server succeeds when its host is granted and is
+  denied when it is not; running without the needed `--grant` is refused with a repair.
+
+- [ ] **M9 — The journal: record, replay, verify.** The T0 ledger (§13.2, §13.3):
+  `wyrd run --record run.wyj` writes a hash-chained journal — a header (definition
+  hashes, grants, seed, configuration) and one event per external interaction
+  (operation, arguments, result, capability lineage). `wyrd replay run.wyj` re-executes
+  the recorded run **offline**, answering every external interaction from the journal
+  and naming the first divergence; `wyrd journal verify` checks the chain;
+  `wyrd journal show` renders the run's provenance (flagship beats 3 and 5, at
+  run-level granularity — per-value causality needs labels, Phase 4).
+  **Test:** record a run that does real file and HTTP I/O, then replay it with the
+  server stopped and the files deleted — identical output; flipping one byte of the
+  journal makes `verify` name the broken link; editing the program and replaying
+  reports a divergence naming the definition whose hash changed; recording overhead on
+  an I/O-bound workload is measured and published (G3).
+
+- [ ] **M10 — Principals & authorship provenance.** First-class principal values with
   cryptographically-bound delegation lineage (§9.5); per-definition authorship records
-  (which principal, instruction hash, verification status) in the store (§6.5).
+  (which principal, instruction hash, verification status) in the store (§6.5); scoped
+  `grant … in` sugar, forbidden across principal boundaries.
   **Test:** an accepted patch records `model:…@…`, instruction hash, and delegating
   principal (flagship beat 2); "every definition authored by model X reachable from
-  main" is a store query.
+  main" is a store query; a grant context does not cross into code running as another
+  principal.
 
-- [ ] **M8 — T0 Ledger journal & `libweft` (direct mode).** The always-on T0 tier
-  (causal edges, code/data hashes, grants, costs — §13.2/§13.3); `libweft` embeddable
-  in direct mode (§9.6, §15.3); a Python SDK slice at process granularity, honestly
-  labeled (§15.4). **Test:** `wyrd run --record` produces a hash-chained journal;
-  `wyrd why <output>` answers the causal chain (flagship beats 3 & 5); T0 overhead
-  within the low-single-digit-percent budget (G3) on an I/O-bound workload.
+- [ ] **M11 — `libweft` & the Python SDK slice.** The broker and journal embeddable in
+  direct mode (§9.6, §15.3); a Python SDK slice at process granularity, honestly labeled
+  as coarser than the language (§15.4).
+  **Test:** a Python program records a journaled, replayable run of its tool calls
+  through the SDK; the SDK's trace states its own granularity ceiling.
 
 ## Later phases (see foundational design §17 for the full table)
 

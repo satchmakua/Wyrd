@@ -18,8 +18,8 @@ content-addressed hashing, parser/AST, canonical form + content-addressed defini
 effect inference, a tree-walking interpreter with one-shot effect handlers, and
 WyrdBench — which publishes **100% diagnostics-with-repair coverage**, gated in CI.
 Next up is Phase 1: capabilities and the broker, the project's wedge.
-See [ROADMAP.md](ROADMAP.md) for the plan and [PROGRESS.md](PROGRESS.md) for what's
-shipped. The authoritative design is
+See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
+design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
 
 ---
@@ -95,10 +95,8 @@ Every milestone in [ROADMAP.md](ROADMAP.md) ends with explicit **Test** steps.
 |---|---|
 | [DESIGN.md](DESIGN.md) | Build-facing orientation; points into the foundational spec. |
 | [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md) | **The authoritative design** — the full thesis, kernel, strata, runtime, phases, gates. |
-| [ROADMAP.md](ROADMAP.md) | The milestone checklist (plan + what's done). |
-| [PROGRESS.md](PROGRESS.md) | Build log: what shipped each milestone and why. |
-| [CLAUDE.md](CLAUDE.md) | Standing build instructions and conventions. |
-| [`docs/`](docs/) | The foundational design suite and ADRs. |
+| [ROADMAP.md](ROADMAP.md) | The milestone plan, each milestone's acceptance test, and what has shipped. |
+| [`docs/`](docs/) | The foundational design suite and the architecture decision records (`docs/adr/`). |
 
 ## Tech stack
 

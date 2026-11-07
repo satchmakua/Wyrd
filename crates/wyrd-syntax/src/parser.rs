@@ -15,8 +15,8 @@
 use std::mem::discriminant;
 
 use crate::ast::{
-    Arg, Arm, BinOp, Block, Expr, Field, FnBody, FnSig, HandlerArm, Ident, Item, Lit, Module,
-    Param, Path, Pattern, Stmt, Type, UnOp, Variant,
+    Arg, Arm, AssignOp, BinOp, Block, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident,
+    Item, Lit, Module, Param, Path, Pattern, Stmt, Type, UnOp, Variant,
 };
 use crate::diagnostic::{codes, Diagnostic};
 use crate::lexer::lex;
@@ -49,6 +49,7 @@ pub fn parse(source: &str) -> Parsed {
         diagnostics: lexed.diagnostics,
         depth: 0,
         depth_tripped: false,
+        no_struct: false,
     };
     let module = parser.module();
     Parsed {
@@ -72,6 +73,11 @@ struct Parser {
     depth: u32,
     /// Set once [`MAX_DEPTH`] is hit; makes the parser unwind quietly to EOF.
     depth_tripped: bool,
+    /// Whether a `Name {` may start a record literal here. Cleared while parsing the
+    /// condition of `if` / `while`, the iterable of `for`, a `match` scrutinee, a
+    /// `handle` body, and contract clauses — the positions where the `{` that follows
+    /// opens a body. Restored inside any delimiter, where a record is unambiguous.
+    no_struct: bool,
 }
 
 impl Parser {
@@ -83,6 +89,60 @@ impl Parser {
 
     fn peek2(&self) -> &TokenKind {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
+    }
+
+    fn peek3(&self) -> &TokenKind {
+        &self.tokens[(self.pos + 2).min(self.tokens.len() - 1)].kind
+    }
+
+    /// Run `f` with record literals allowed (`true`) or forbidden (`false`),
+    /// restoring the previous setting afterwards.
+    fn with_struct_literals<T>(&mut self, allowed: bool, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.no_struct;
+        self.no_struct = !allowed;
+        let out = f(self);
+        self.no_struct = saved;
+        out
+    }
+
+    /// An expression in a position where the next `{` opens a body.
+    fn expr_no_struct(&mut self) -> Expr {
+        self.with_struct_literals(false, Self::expr)
+    }
+
+    /// An expression inside a delimiter, where a record literal is unambiguous.
+    fn expr_delimited(&mut self) -> Expr {
+        self.with_struct_literals(true, Self::expr)
+    }
+
+    /// Whether the current token can begin an expression — used to decide whether a
+    /// `return` carries a value.
+    fn starts_expr(&self) -> bool {
+        matches!(
+            self.peek(),
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Minus
+                | TokenKind::Bang
+                | TokenKind::Amp
+                | TokenKind::AndAnd
+                | TokenKind::If
+                | TokenKind::Match
+                | TokenKind::Handle
+                | TokenKind::While
+                | TokenKind::For
+                | TokenKind::Return
+                | TokenKind::Break
+                | TokenKind::Continue
+                | TokenKind::Resume
+        )
     }
 
     fn cur_span(&self) -> Span {
@@ -484,13 +544,15 @@ impl Parser {
                     self.expect(&TokenKind::RBrace);
                     uses_span = Some(join(start, self.prev_span()));
                 }
+                // A clause is followed by the body's `{`, so a record literal would be
+                // ambiguous at its top level.
                 TokenKind::Requires => {
                     self.bump();
-                    requires.push(self.expr());
+                    requires.push(self.expr_no_struct());
                 }
                 TokenKind::Ensures => {
                     self.bump();
-                    ensures.push(self.expr());
+                    ensures.push(self.expr_no_struct());
                 }
                 _ => break,
             }
@@ -551,6 +613,10 @@ impl Parser {
     // --- Blocks & statements ----------------------------------------------------
 
     fn block(&mut self) -> Block {
+        self.with_struct_literals(true, Self::block_inner)
+    }
+
+    fn block_inner(&mut self) -> Block {
         let start = self.cur_span();
         self.expect(&TokenKind::LBrace);
         let mut stmts = Vec::new();
@@ -562,12 +628,15 @@ impl Parser {
             } else {
                 let stmt_start = self.cur_span();
                 let expr = self.expr();
-                if self.at(&TokenKind::RBrace) || self.at_eof() {
+                if let Some(op) = assign_op(self.peek()) {
+                    stmts.push(self.assign_stmt(expr, op, stmt_start));
+                } else if self.at(&TokenKind::RBrace) || self.at_eof() {
                     tail = Some(Box::new(expr));
                     break;
+                } else {
+                    let span = join(stmt_start, self.prev_span());
+                    stmts.push(Stmt::Expr { expr, span });
                 }
-                let span = join(stmt_start, self.prev_span());
-                stmts.push(Stmt::Expr { expr, span });
             }
             if self.pos == before {
                 self.bump(); // guarantee progress on a stuck statement
@@ -577,6 +646,36 @@ impl Parser {
         Block {
             stmts,
             tail,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `target = value` / `+=` / `-=`, with the operator still to be consumed.
+    ///
+    /// Only a name or a field of one is a place that can be assigned. Anything else is
+    /// reported here, with the repair that fixes the commonest cause: an `=` that was
+    /// meant to be the comparison `==`.
+    fn assign_stmt(&mut self, target: Expr, op: AssignOp, start: Span) -> Stmt {
+        let op_span = self.cur_span();
+        self.bump(); // the operator
+        if !is_place(&target) {
+            let mut diag = Diagnostic::error(
+                codes::INVALID_ASSIGN_TARGET,
+                "only a variable or one of its fields can be assigned",
+                op_span,
+            );
+            if op == AssignOp::Set {
+                diag = diag.with_repair("compare with `==` instead of assigning", op_span, "==");
+            } else {
+                diag = diag.with_repair("remove the assignment operator", op_span, "");
+            }
+            self.diagnostics.push(diag);
+        }
+        let value = self.expr();
+        Stmt::Assign {
+            target,
+            op,
+            value,
             span: join(start, self.prev_span()),
         }
     }
@@ -645,10 +744,17 @@ impl Parser {
                         span: join(start, self.prev_span()),
                     };
                 }
+                TokenKind::LBrace if self.record_follows(&lhs) => {
+                    let Expr::Name { ident, .. } = lhs else {
+                        unreachable!("record_follows only accepts a name");
+                    };
+                    lhs = self.record_literal(ident, start);
+                }
                 _ => {
-                    let Some((lbp, op)) = infix_op(self.peek()) else {
+                    let Some(op) = infix_op(self.peek()) else {
                         break;
                     };
+                    let lbp = op.binding_power();
                     if lbp < min_bp {
                         break;
                     }
@@ -676,6 +782,21 @@ impl Parser {
                 } else {
                     UnOp::Ref
                 }
+            }
+            // `&&` lexes as one token; in operand position it is two references.
+            TokenKind::AndAnd => {
+                self.bump();
+                let inner = self.expr_bp(PREFIX_BP);
+                let span = join(start, self.prev_span());
+                return Expr::Unary {
+                    op: UnOp::Ref,
+                    expr: Box::new(Expr::Unary {
+                        op: UnOp::Ref,
+                        expr: Box::new(inner),
+                        span,
+                    }),
+                    span,
+                };
             }
             TokenKind::Minus => {
                 self.bump();
@@ -734,13 +855,39 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.bump();
-                let inner = self.expr();
+                let inner = self.expr_delimited();
                 self.expect(&TokenKind::RParen);
                 inner
             }
             TokenKind::LBracket => self.list_expr(),
+            TokenKind::LBrace => {
+                let block = self.block();
+                Expr::Block {
+                    span: block.span,
+                    block,
+                }
+            }
             TokenKind::Match => self.match_expr(),
             TokenKind::Handle => self.handle_expr(),
+            TokenKind::If => self.if_expr(),
+            TokenKind::While => self.while_expr(),
+            TokenKind::For => self.for_expr(),
+            TokenKind::Return => {
+                self.bump();
+                let value = self.starts_expr().then(|| Box::new(self.expr()));
+                Expr::Return {
+                    value,
+                    span: join(span, self.prev_span()),
+                }
+            }
+            TokenKind::Break => {
+                self.bump();
+                Expr::Break { span }
+            }
+            TokenKind::Continue => {
+                self.bump();
+                Expr::Continue { span }
+            }
             _ => {
                 self.diagnostics.push(
                     Diagnostic::error(codes::UNEXPECTED, "expected an expression", span)
@@ -767,7 +914,7 @@ impl Parser {
         self.bump(); // `[`
         let mut elems = Vec::new();
         while !self.at(&TokenKind::RBracket) && !self.at_eof() {
-            elems.push(self.expr());
+            elems.push(self.expr_delimited());
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -794,7 +941,7 @@ impl Parser {
             } else {
                 None
             };
-            let value = self.expr();
+            let value = self.expr_delimited();
             args.push(Arg {
                 name,
                 value,
@@ -811,20 +958,24 @@ impl Parser {
     fn match_expr(&mut self) -> Expr {
         let start = self.cur_span();
         self.bump(); // `match`
-        let scrutinee = Box::new(self.expr());
+        let scrutinee = Box::new(self.expr_no_struct());
         self.expect(&TokenKind::LBrace);
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let before = self.pos;
             let a_start = self.cur_span();
             let pattern = self.pattern();
             self.expect(&TokenKind::Arrow);
-            let body = self.expr();
+            let body = self.expr_delimited();
             arms.push(Arm {
                 pattern,
                 body,
                 span: join(a_start, self.prev_span()),
             });
             self.eat(&TokenKind::Comma); // optional separator
+            if self.pos == before {
+                self.bump(); // guarantee progress on a stuck arm
+            }
         }
         self.expect(&TokenKind::RBrace);
         Expr::Match {
@@ -838,7 +989,7 @@ impl Parser {
     fn handle_expr(&mut self) -> Expr {
         let start = self.cur_span();
         self.bump(); // `handle`
-        let body = Box::new(self.expr());
+        let body = Box::new(self.expr_no_struct());
         self.expect(&TokenKind::LBrace);
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -851,7 +1002,7 @@ impl Parser {
                 self.expect(&TokenKind::RParen);
             }
             self.expect(&TokenKind::Arrow);
-            let arm_body = self.expr();
+            let arm_body = self.expr_delimited();
             arms.push(HandlerArm {
                 operation,
                 params,
@@ -867,6 +1018,119 @@ impl Parser {
         Expr::Handle {
             body,
             arms,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `if cond { … }`, optionally `else { … }` or `else if …`.
+    fn if_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `if`
+        let cond = Box::new(self.expr_no_struct());
+        let then_block = self.block();
+        let else_branch = if self.eat(&TokenKind::Else) {
+            if self.at(&TokenKind::If) {
+                // An `else if` chain recurses here rather than through `expr_bp`, so
+                // it needs its own depth guard to stay stack-safe on hostile input.
+                if self.depth >= MAX_DEPTH {
+                    self.trip_depth();
+                    return Expr::Error {
+                        span: self.cur_span(),
+                    };
+                }
+                self.depth += 1;
+                let nested = self.if_expr();
+                self.depth -= 1;
+                Some(Box::new(nested))
+            } else {
+                let block = self.block();
+                Some(Box::new(Expr::Block {
+                    span: block.span,
+                    block,
+                }))
+            }
+        } else {
+            None
+        };
+        Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `while cond { … }`
+    fn while_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `while`
+        let cond = Box::new(self.expr_no_struct());
+        let body = self.block();
+        Expr::While {
+            cond,
+            body,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `for name in iterable { … }`
+    fn for_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `for`
+        let var = self.ident();
+        self.expect(&TokenKind::In);
+        let iter = Box::new(self.expr_no_struct());
+        let body = self.block();
+        Expr::For {
+            var,
+            iter,
+            body,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// Whether `lhs {` begins a record literal: the name must be capitalised (a type),
+    /// and the brace must hold `field:` or be empty. Both checks keep a block that
+    /// merely follows a name on the next line from being misread as a record.
+    fn record_follows(&self, lhs: &Expr) -> bool {
+        if self.no_struct {
+            return false;
+        }
+        let Expr::Name { ident, .. } = lhs else {
+            return false;
+        };
+        if !ident.text.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return false;
+        }
+        match self.peek2() {
+            TokenKind::RBrace => true,
+            TokenKind::Ident(_) => matches!(self.peek3(), TokenKind::Colon),
+            _ => false,
+        }
+    }
+
+    /// `Name { field: value, … }` — the name is already parsed.
+    fn record_literal(&mut self, name: Ident, start: Span) -> Expr {
+        self.bump(); // `{`
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let f_start = self.cur_span();
+            let field = self.ident();
+            self.expect(&TokenKind::Colon);
+            let value = self.expr_delimited();
+            fields.push(FieldInit {
+                name: field,
+                value,
+                span: join(f_start, self.prev_span()),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        Expr::Record {
+            name,
+            fields,
             span: join(start, self.prev_span()),
         }
     }
@@ -973,25 +1237,47 @@ impl Parser {
 /// Binding power of prefix operators — tighter than any infix operator.
 const PREFIX_BP: u8 = 11;
 
-/// The left binding power and operator for an infix token, or `None` if the token
-/// is not an infix operator. Higher binds tighter.
-fn infix_op(kind: &TokenKind) -> Option<(u8, BinOp)> {
-    let pair = match kind {
-        TokenKind::EqEq => (2, BinOp::Eq),
-        TokenKind::NotEq => (2, BinOp::Ne),
-        TokenKind::Lt => (2, BinOp::Lt),
-        TokenKind::Gt => (2, BinOp::Gt),
-        TokenKind::LtEq => (2, BinOp::Le),
-        TokenKind::GtEq => (2, BinOp::Ge),
-        TokenKind::PlusPlus => (4, BinOp::Concat),
-        TokenKind::Plus => (6, BinOp::Add),
-        TokenKind::Minus => (6, BinOp::Sub),
-        TokenKind::Star => (8, BinOp::Mul),
-        TokenKind::Slash => (8, BinOp::Div),
-        TokenKind::Percent => (8, BinOp::Rem),
+/// The binary operator an infix token denotes, or `None` if it is not one. Its
+/// precedence comes from [`BinOp::binding_power`], which the printer reads too.
+fn infix_op(kind: &TokenKind) -> Option<BinOp> {
+    let op = match kind {
+        TokenKind::OrOr => BinOp::Or,
+        TokenKind::AndAnd => BinOp::And,
+        TokenKind::EqEq => BinOp::Eq,
+        TokenKind::NotEq => BinOp::Ne,
+        TokenKind::Lt => BinOp::Lt,
+        TokenKind::Gt => BinOp::Gt,
+        TokenKind::LtEq => BinOp::Le,
+        TokenKind::GtEq => BinOp::Ge,
+        TokenKind::PlusPlus => BinOp::Concat,
+        TokenKind::Plus => BinOp::Add,
+        TokenKind::Minus => BinOp::Sub,
+        TokenKind::Star => BinOp::Mul,
+        TokenKind::Slash => BinOp::Div,
+        TokenKind::Percent => BinOp::Rem,
         _ => return None,
     };
-    Some(pair)
+    Some(op)
+}
+
+/// The assignment operator a token denotes, if any.
+fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
+    match kind {
+        TokenKind::Eq => Some(AssignOp::Set),
+        TokenKind::PlusEq => Some(AssignOp::Add),
+        TokenKind::MinusEq => Some(AssignOp::Sub),
+        _ => None,
+    }
+}
+
+/// Whether an expression names a place that can be assigned: a variable, or a field
+/// of one (`site.name`, `a.b.c`).
+fn is_place(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name { .. } => true,
+        Expr::Field { base, .. } => is_place(base),
+        _ => false,
+    }
 }
 
 /// The span covering from the start of `a` to the end of `b`.

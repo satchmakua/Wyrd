@@ -32,8 +32,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Stmt, Type};
-use wyrd_syntax::Span;
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
+use wyrd_syntax::Span;
 
 /// An effect row: a set of effect paths (`io.net`, `clock`, …), kept sorted so it is
 /// deterministic and serializes as a stable array.
@@ -921,9 +921,11 @@ mod tests {
     fn without_capability_declarations_nothing_is_authority_governed() {
         // No capabilities in scope means no effect is governed, so the check must stay
         // silent rather than inventing requirements it cannot justify.
-        let checked = check("module m
+        let checked = check(
+            "module m
 fn f() uses { io.net } { g() }
-fn g() = ???");
+fn g() = ???",
+        );
         assert!(!checked
             .diagnostics
             .iter()

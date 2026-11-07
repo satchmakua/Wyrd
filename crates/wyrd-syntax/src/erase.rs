@@ -14,7 +14,7 @@
 //! - **`let` / `var` bindings.**
 //!
 //! The `#` prefix is deliberate: `#` cannot begin a source identifier, so a generated
-//! placeholder can never coincide with a name the user actually wrote. Without that,
+//! placeholder can never coincide with a name the source actually contains. Without that,
 //! `fn f(a) { g(a) }` (uses its parameter) and `fn f(a) { g(_0) }` (uses a *free* name
 //! literally spelled `_0`) would erase to the same bytes — a false collision of two
 //! genuinely different programs. The erased tree is only ever hashed, never re-parsed,
@@ -39,7 +39,8 @@ use std::collections::HashMap;
 use wyrd_store::ContentHash;
 
 use crate::ast::{
-    Arg, Arm, Block, Expr, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern, Stmt,
+    Arg, Arm, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern,
+    Stmt,
 };
 use crate::format::format_item;
 
@@ -224,6 +225,19 @@ impl Eraser {
                 expr: self.expr(expr),
                 span: *span,
             },
+            // An assignment target is a *reference* to an existing binding, never a
+            // new one: it erases to that binding's placeholder like any other use.
+            Stmt::Assign {
+                target,
+                op,
+                value,
+                span,
+            } => Stmt::Assign {
+                target: self.expr(target),
+                op: *op,
+                value: self.expr(value),
+                span: *span,
+            },
         }
     }
 
@@ -318,7 +332,67 @@ impl Eraser {
                     .collect(),
                 span: *span,
             },
-            Expr::Lit { .. } | Expr::Error { .. } => expr.clone(),
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                span,
+            } => Expr::If {
+                cond: Box::new(self.expr(cond)),
+                then_block: self.block(then_block),
+                else_branch: else_branch.as_ref().map(|e| Box::new(self.expr(e))),
+                span: *span,
+            },
+            Expr::Block { block, span } => Expr::Block {
+                block: self.block(block),
+                span: *span,
+            },
+            Expr::While { cond, body, span } => Expr::While {
+                cond: Box::new(self.expr(cond)),
+                body: self.block(body),
+                span: *span,
+            },
+            // The loop variable is a local binding scoped to the body. The iterable is
+            // evaluated outside that scope, so it erases first.
+            Expr::For {
+                var,
+                iter,
+                body,
+                span,
+            } => {
+                let iter = Box::new(self.expr(iter));
+                self.push();
+                let placeholder = self.bind(&var.text);
+                let body = self.block(body);
+                self.pop();
+                Expr::For {
+                    var: renamed(var, placeholder),
+                    iter,
+                    body,
+                    span: *span,
+                }
+            }
+            Expr::Return { value, span } => Expr::Return {
+                value: value.as_ref().map(|v| Box::new(self.expr(v))),
+                span: *span,
+            },
+            // The record's type name and field names are selectors, not locals.
+            Expr::Record { name, fields, span } => Expr::Record {
+                name: name.clone(),
+                fields: fields
+                    .iter()
+                    .map(|f| FieldInit {
+                        name: f.name.clone(),
+                        value: self.expr(&f.value),
+                        span: f.span,
+                    })
+                    .collect(),
+                span: *span,
+            },
+            Expr::Lit { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. }
+            | Expr::Error { .. } => expr.clone(),
         }
     }
 

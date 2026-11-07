@@ -90,6 +90,14 @@ impl<'a> Lexer<'a> {
                 self.push(TokenKind::ColonColon, start);
             } else if self.eat("++") {
                 self.push(TokenKind::PlusPlus, start);
+            } else if self.eat("+=") {
+                self.push(TokenKind::PlusEq, start);
+            } else if self.eat("-=") {
+                self.push(TokenKind::MinusEq, start);
+            } else if self.eat("&&") {
+                self.push(TokenKind::AndAnd, start);
+            } else if self.eat("||") {
+                self.push(TokenKind::OrOr, start);
             } else if self.eat("==") {
                 self.push(TokenKind::EqEq, start);
             } else if self.eat("!=") {

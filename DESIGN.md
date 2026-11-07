@@ -8,12 +8,11 @@ the foundational design document:
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md)
 (currently **v0.2**). When this file and the foundational document disagree, the
 **foundational document wins** — fix this file. Section references below (§N) point
-into it. `ROADMAP.md` turns this into a build order; `PROGRESS.md` records what
-actually happened.
+into it. `ROADMAP.md` turns this into a build order and records what has shipped.
 
 > **How to use these docs.** Read this file to orient, then read the foundational
 > document's §1–§2 (thesis and governing law) and §17 (phases) before building.
-> `CLAUDE.md` has the standing build instructions and the crate map.
+> Section 4 below maps each crate to the design boundary it implements.
 
 ---
 
@@ -78,8 +77,7 @@ most-learnable, most-purchasable mechanism.
 ## 3. Constraints (the non-negotiables)
 
 Lifted from §2–§4 and §8. These override convenience; a change that touches one must
-be **surfaced, not done silently**. The load-bearing ones are mirrored into
-`CLAUDE.md`.
+be **surfaced, not done silently**.
 
 - **The Checkable Surface Law (§2.2).** Every feature is scored *decidable /
   learnable / purchasable* before admission. Low on decidable → runtime enforcement
@@ -205,6 +203,6 @@ thesis holds.
 
 ---
 
-_The milestone breakdown and per-milestone acceptance tests live in
-[ROADMAP.md](ROADMAP.md). The build log lives in [PROGRESS.md](PROGRESS.md). The
-authoritative spec is [the foundational design](docs/Wyrd_Weft_Foundational_Design_v0_2.md)._
+_The milestone breakdown, per-milestone acceptance tests, and what has shipped live in
+[ROADMAP.md](ROADMAP.md). The authoritative spec is
+[the foundational design](docs/Wyrd_Weft_Foundational_Design_v0_2.md)._

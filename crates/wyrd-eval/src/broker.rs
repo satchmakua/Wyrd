@@ -140,7 +140,11 @@ impl Broker {
         let parent = self.caps.get(id);
         let name = parent.map_or_else(|| "?".to_string(), |c| c.name.clone());
         let hosts = parent.and_then(|c| c.hosts.clone());
-        let remaining = Some(parent.and_then(|c| c.remaining).map_or(requests, |r| r.min(requests)));
+        let remaining = Some(
+            parent
+                .and_then(|c| c.remaining)
+                .map_or(requests, |r| r.min(requests)),
+        );
         self.caps.push(CapState {
             name,
             hosts,
@@ -253,7 +257,7 @@ impl Broker {
 /// this takes the authority component and nothing else.
 #[must_use]
 pub fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let authority = rest
         .split(['/', '?', '#'])
         .next()
@@ -337,10 +341,22 @@ mod tests {
 
     #[test]
     fn host_extraction_handles_the_shapes_that_matter() {
-        assert_eq!(host_of("https://api.weather.gov/obs/PDX").as_deref(), Some("api.weather.gov"));
-        assert_eq!(host_of("http://Example.COM:8080/x").as_deref(), Some("example.com"));
-        assert_eq!(host_of("https://user@host.example/p").as_deref(), Some("host.example"));
-        assert_eq!(host_of("api.weather.gov").as_deref(), Some("api.weather.gov"));
+        assert_eq!(
+            host_of("https://api.weather.gov/obs/PDX").as_deref(),
+            Some("api.weather.gov")
+        );
+        assert_eq!(
+            host_of("http://Example.COM:8080/x").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            host_of("https://user@host.example/p").as_deref(),
+            Some("host.example")
+        );
+        assert_eq!(
+            host_of("api.weather.gov").as_deref(),
+            Some("api.weather.gov")
+        );
         assert_eq!(host_of(""), None);
     }
 }

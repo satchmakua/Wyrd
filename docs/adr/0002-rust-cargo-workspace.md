@@ -40,7 +40,7 @@ Future crates map to design boundaries as their phases arrive — e.g. `wyrd-typ
 
 ## Consequences
 
-- The layout is honest to the design's component boundaries; a fresh session can map
+- The layout is honest to the design's component boundaries; a new contributor can map
   a crate to a design section.
 - Independent crates keep compile times and reasoning local, and let a Stratum-1
   checker be rewritten or dropped without a language break (§8.4).
