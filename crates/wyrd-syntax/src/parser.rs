@@ -853,6 +853,14 @@ impl Parser {
                     span,
                 }
             }
+            TokenKind::LParen if matches!(self.peek2(), TokenKind::RParen) => {
+                self.bump();
+                self.bump();
+                Expr::Lit {
+                    value: Lit::Unit,
+                    span: join(span, self.prev_span()),
+                }
+            }
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.expr_delimited();
@@ -1156,6 +1164,22 @@ impl Parser {
             TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) => {
                 let value = self.literal();
                 Pattern::Lit { value, span }
+            }
+            TokenKind::True | TokenKind::False => {
+                let value = matches!(self.peek(), TokenKind::True);
+                self.bump();
+                Pattern::Lit {
+                    value: Lit::Bool { value },
+                    span,
+                }
+            }
+            TokenKind::LParen if matches!(self.peek2(), TokenKind::RParen) => {
+                self.bump();
+                self.bump();
+                Pattern::Lit {
+                    value: Lit::Unit,
+                    span: join(span, self.prev_span()),
+                }
             }
             TokenKind::Ident(text) if text == "_" => {
                 self.bump();

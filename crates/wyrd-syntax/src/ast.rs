@@ -231,6 +231,134 @@ pub struct Block {
     pub span: Span,
 }
 
+impl Block {
+    /// Call `f` on every expression that appears directly in this block: each
+    /// statement's expressions (an assignment contributes its target and its value)
+    /// and then the tail, in source order.
+    pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        for stmt in &self.stmts {
+            match stmt {
+                Stmt::Let { value, .. } => f(value),
+                Stmt::Expr { expr, .. } => f(expr),
+                Stmt::Assign { target, value, .. } => {
+                    f(target);
+                    f(value);
+                }
+            }
+        }
+        if let Some(tail) = &self.tail {
+            f(tail);
+        }
+    }
+}
+
+impl Expr {
+    /// Call `f` on each immediate sub-expression, in source order.
+    ///
+    /// Walkers that only care about some node kinds can recurse through this instead
+    /// of matching every variant, so adding an expression form means updating this
+    /// one function rather than every analysis that traverses the tree. Arm bodies of
+    /// `match` and `handle` are children; the statements of a nested block are
+    /// flattened into it.
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Expr::Lit { .. }
+            | Expr::Name { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. }
+            | Expr::Error { .. } => {}
+            Expr::Field { base, .. } => f(base),
+            Expr::Call { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(&arg.value);
+                }
+            }
+            Expr::Unary { expr, .. } | Expr::Try { expr, .. } => f(expr),
+            Expr::Binary { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Expr::List { elems, .. } => {
+                for elem in elems {
+                    f(elem);
+                }
+            }
+            Expr::Record { fields, .. } => {
+                for field in fields {
+                    f(&field.value);
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                f(scrutinee);
+                for arm in arms {
+                    f(&arm.body);
+                }
+            }
+            Expr::Handle { body, arms, .. } => {
+                f(body);
+                for arm in arms {
+                    f(&arm.body);
+                }
+            }
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                f(cond);
+                then_block.for_each_expr(f);
+                if let Some(other) = else_branch {
+                    f(other);
+                }
+            }
+            Expr::Block { block, .. } => block.for_each_expr(f),
+            Expr::While { cond, body, .. } => {
+                f(cond);
+                body.for_each_expr(f);
+            }
+            Expr::For { iter, body, .. } => {
+                f(iter);
+                body.for_each_expr(f);
+            }
+            Expr::Return { value, .. } => {
+                if let Some(value) = value {
+                    f(value);
+                }
+            }
+        }
+    }
+
+    /// The source span of this expression.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Lit { span, .. }
+            | Expr::Name { span, .. }
+            | Expr::Field { span, .. }
+            | Expr::Call { span, .. }
+            | Expr::Unary { span, .. }
+            | Expr::Binary { span, .. }
+            | Expr::Try { span, .. }
+            | Expr::List { span, .. }
+            | Expr::Match { span, .. }
+            | Expr::If { span, .. }
+            | Expr::Block { span, .. }
+            | Expr::While { span, .. }
+            | Expr::For { span, .. }
+            | Expr::Return { span, .. }
+            | Expr::Break { span }
+            | Expr::Continue { span }
+            | Expr::Record { span, .. }
+            | Expr::Handle { span, .. }
+            | Expr::Error { span } => *span,
+        }
+    }
+}
+
 /// A statement inside a block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -436,6 +564,8 @@ pub enum Lit {
     Float { text: String },
     Str { value: String },
     Bool { value: bool },
+    /// `()` — the unit value, as in `Ok(())`.
+    Unit,
 }
 
 /// A call argument, optionally named (`hosts: […]`).

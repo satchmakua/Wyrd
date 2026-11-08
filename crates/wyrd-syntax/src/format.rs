@@ -582,6 +582,7 @@ fn format_lit(lit: &Lit) -> String {
         Lit::Int { text } | Lit::Float { text } => text.clone(),
         Lit::Str { value } => format!("\"{}\"", escape_string(value)),
         Lit::Bool { value } => value.to_string(),
+        Lit::Unit => "()".to_string(),
     }
 }
 
