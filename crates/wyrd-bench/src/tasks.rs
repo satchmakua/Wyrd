@@ -4,7 +4,7 @@
 //! reproducible by construction (§16.1) — no path resolution, no I/O, no ordering
 //! surprises. Each task is a small program that is broken in one specific way,
 //! spanning the checkable surface §7.1 names: syntax, effect discipline, resolution,
-//! and continuation affinity.
+//! continuation affinity, authority, and the body rules for bindings and control flow.
 
 /// What part of the checkable surface a task exercises.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -20,6 +20,8 @@ pub enum Category {
     Affinity,
     /// Authority: holding a capability for the effects performed (§9.4).
     Capabilities,
+    /// Body rules: mutability, loop control, and `return` inside handler arms (§9.2).
+    Bindings,
     /// A program that is already correct; the harness must leave it alone.
     Control,
 }
@@ -121,6 +123,45 @@ pub const TASKS: &[Task] = &[
         source: "module m\n\
                  fn g() uses { clock } { clock.now() }\n\
                  fn f() { handle g() { clock.now() -> g(resume(1)) } }",
+    },
+    Task {
+        name: "assign-to-let",
+        category: Category::Bindings,
+        description: "a counter bound with `let` is incremented in a loop",
+        source: "module m
+                 fn count(xs: List) -> Int {
+                     let n = 0
+                     for x in xs { n += 1 }
+                     n
+                 }",
+    },
+    Task {
+        name: "assign-to-parameter",
+        category: Category::Bindings,
+        description: "a parameter is reassigned without being declared `var`",
+        source: "module m
+                 fn countdown(n: Int) -> Int {
+                     while n > 0 { n -= 1 }
+                     n
+                 }",
+    },
+    Task {
+        name: "break-outside-loop",
+        category: Category::Bindings,
+        description: "a `break` with no loop to leave",
+        source: "module m
+                 fn first(xs: List) -> Int {
+                     if xs == [] { break }
+                     0
+                 }",
+    },
+    Task {
+        name: "return-in-handler-arm",
+        category: Category::Bindings,
+        description: "a handler arm tries to return from the enclosing function",
+        source: "module m
+                 fn now() -> Int uses { clock } { clock.now() }
+                 fn frozen() -> Int { handle now() { clock.now() -> return 0 } }",
     },
     Task {
         name: "already-correct",

@@ -18,6 +18,11 @@ fn example() -> PathBuf {
     ))
 }
 
+/// Absolute path to another file under `examples/`.
+fn example_named(name: &str) -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/")).join(name)
+}
+
 #[test]
 fn version_runs() {
     let out = wyrd().arg("version").output().expect("spawn wyrd");
@@ -148,4 +153,71 @@ fn defs_of_example_lists_five_definitions() {
     for d in defs {
         assert_eq!(d["hash"].as_str().unwrap().len(), 64);
     }
+}
+
+#[test]
+fn check_reports_every_diagnostic_with_its_repair_as_json() {
+    let out = wyrd()
+        .args(["check", "--json"])
+        .arg(example_named("capability.wy"))
+        .output()
+        .expect("spawn wyrd");
+    assert_eq!(out.status.code(), Some(1), "diagnostics mean exit 1");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema"], "wyrd.check.v0");
+    assert_eq!(v["ok"], false);
+    let diags = v["diagnostics"].as_array().unwrap();
+    assert_eq!(diags.len(), 2);
+    assert!(diags
+        .iter()
+        .all(|d| d["code"] == "W2107" && d["repair"].is_object()));
+    assert_eq!(v["with_repair"], 2);
+}
+
+#[test]
+fn check_of_wordfreq_is_clean() {
+    let out = wyrd()
+        .args(["check", "--json"])
+        .arg(example_named("wordfreq.wy"))
+        .output()
+        .expect("spawn wyrd");
+    assert!(out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["diagnostics"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn wordfreq_counts_words_and_prints_the_top_entries() {
+    // The roadmap's M7 test: a loop and a map over real text, sorted by frequency with
+    // ties broken alphabetically.
+    let out = wyrd()
+        .args(["run", "--json"])
+        .arg(example_named("wordfreq.wy"))
+        .output()
+        .expect("spawn wyrd");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "ok");
+    let lines: Vec<&str> = v["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "distinct words: 33",
+            "9  the",
+            "5  program",
+            "3  asks",
+            "3  for",
+            "3  is",
+        ]
+    );
 }

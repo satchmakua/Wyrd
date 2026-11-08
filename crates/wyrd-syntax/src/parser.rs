@@ -43,8 +43,11 @@ impl Parsed {
 #[must_use]
 pub fn parse(source: &str) -> Parsed {
     let lexed = lex(source);
+    let newline_before = newlines_before(source, &lexed.tokens);
     let mut parser = Parser {
         tokens: lexed.tokens,
+        newline_before,
+        stmt_head: false,
         pos: 0,
         diagnostics: lexed.diagnostics,
         depth: 0,
@@ -65,8 +68,30 @@ pub fn parse(source: &str) -> Parsed {
 /// hand- or model-written program, comfortably below the native stack limit.
 const MAX_DEPTH: u32 = 256;
 
+/// For each token, whether the source between it and the previous token holds a line
+/// break (comments included — a `// …` comment ends its line).
+fn newlines_before(source: &str, tokens: &[Token]) -> Vec<bool> {
+    let mut prev_end = 0usize;
+    tokens
+        .iter()
+        .map(|token| {
+            let start = token.span.start as usize;
+            let gap = source.get(prev_end..start).unwrap_or("");
+            prev_end = token.span.end as usize;
+            gap.contains('\n')
+        })
+        .collect()
+}
+
 struct Parser {
     tokens: Vec<Token>,
+    /// For each token, whether a line break separates it from the token before it.
+    /// Statements need no terminator, so this is what keeps a `(` that starts a line
+    /// from being read as a call on the line above.
+    newline_before: Vec<bool>,
+    /// Set while parsing the expression that begins a statement: if it opens with a
+    /// block-like expression, that expression is the whole statement.
+    stmt_head: bool,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
     /// Current recursion depth of the expression / type / pattern grammar.
@@ -147,6 +172,11 @@ impl Parser {
 
     fn cur_span(&self) -> Span {
         self.tokens[self.pos.min(self.tokens.len() - 1)].span
+    }
+
+    /// Whether a line break separates the current token from the one before it.
+    fn at_line_start(&self) -> bool {
+        self.newline_before.get(self.pos).copied().unwrap_or(false)
     }
 
     fn prev_span(&self) -> Span {
@@ -509,6 +539,7 @@ impl Parser {
 
     fn param(&mut self) -> Param {
         let start = self.cur_span();
+        let mutable = self.eat(&TokenKind::Var);
         let name = self.ident();
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.type_())
@@ -518,6 +549,7 @@ impl Parser {
         Param {
             name,
             ty,
+            mutable,
             span: join(start, self.prev_span()),
         }
     }
@@ -627,7 +659,9 @@ impl Parser {
                 stmts.push(self.let_stmt());
             } else {
                 let stmt_start = self.cur_span();
+                self.stmt_head = true;
                 let expr = self.expr();
+                self.stmt_head = false;
                 if let Some(op) = assign_op(self.peek()) {
                     stmts.push(self.assign_stmt(expr, op, stmt_start));
                 } else if self.at(&TokenKind::RBrace) || self.at_eof() {
@@ -716,7 +750,12 @@ impl Parser {
 
     fn expr_bp_inner(&mut self, min_bp: u8) -> Expr {
         let start = self.cur_span();
+        // Taken before the operand is parsed, so nested expressions never see it.
+        let statement_head = std::mem::take(&mut self.stmt_head);
         let mut lhs = self.prefix();
+        if statement_head && lhs.is_block_like() && !only_continues(self.peek()) {
+            return lhs;
+        }
         loop {
             match self.peek() {
                 // Postfix operators bind tighter than any infix operator.
@@ -729,7 +768,11 @@ impl Parser {
                         span: join(start, self.prev_span()),
                     };
                 }
-                TokenKind::LParen => {
+                // A `(` at the start of a line opens a new statement. Without this,
+                // `log(x)` followed by a line `(a).run()` would parse as
+                // `log(x)(a).run()`, and inserting or deleting a statement — which is
+                // what a repair does — could silently merge its neighbours.
+                TokenKind::LParen if !self.at_line_start() => {
                     let args = self.call_args();
                     lhs = Expr::Call {
                         callee: Box::new(lhs),
@@ -1085,12 +1128,14 @@ impl Parser {
     fn for_expr(&mut self) -> Expr {
         let start = self.cur_span();
         self.bump(); // `for`
+        let mutable = self.eat(&TokenKind::Var);
         let var = self.ident();
         self.expect(&TokenKind::In);
         let iter = Box::new(self.expr_no_struct());
         let body = self.block();
         Expr::For {
             var,
+            mutable,
             iter,
             body,
             span: join(start, self.prev_span()),
@@ -1263,6 +1308,15 @@ const PREFIX_BP: u8 = 11;
 
 /// The binary operator an infix token denotes, or `None` if it is not one. Its
 /// precedence comes from [`BinOp::binding_power`], which the printer reads too.
+/// Whether a token can only continue an expression, never begin one: `.`, `?`, and
+/// the infix operators except `-` and `&&` (which also start a negation or a double
+/// reference). After a block-like statement head these continue the expression,
+/// because ending the statement there could never parse.
+fn only_continues(kind: &TokenKind) -> bool {
+    matches!(kind, TokenKind::Dot | TokenKind::Question)
+        || (infix_op(kind).is_some() && !matches!(kind, TokenKind::Minus | TokenKind::AndAnd))
+}
+
 fn infix_op(kind: &TokenKind) -> Option<BinOp> {
     let op = match kind {
         TokenKind::OrOr => BinOp::Or,

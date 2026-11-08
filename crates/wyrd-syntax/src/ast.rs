@@ -208,6 +208,10 @@ impl FnSig {
 pub struct Param {
     pub name: Ident,
     pub ty: Option<Type>,
+    /// `var n: Int` — the body may reassign `n`. Pure sugar for rebinding the
+    /// parameter with `var` at the top of the body (§9.2); arguments are values, so the
+    /// caller never sees the change.
+    pub mutable: bool,
     pub span: Span,
 }
 
@@ -237,17 +241,25 @@ impl Block {
     /// and then the tail, in source order.
     pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         for stmt in &self.stmts {
-            match stmt {
-                Stmt::Let { value, .. } => f(value),
-                Stmt::Expr { expr, .. } => f(expr),
-                Stmt::Assign { target, value, .. } => {
-                    f(target);
-                    f(value);
-                }
-            }
+            stmt.for_each_expr(f);
         }
         if let Some(tail) = &self.tail {
             f(tail);
+        }
+    }
+}
+
+impl Stmt {
+    /// Call `f` on each expression in this statement, in source order. An assignment
+    /// contributes its target and then its value.
+    pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Stmt::Let { value, .. } => f(value),
+            Stmt::Expr { expr, .. } => f(expr),
+            Stmt::Assign { target, value, .. } => {
+                f(target);
+                f(value);
+            }
         }
     }
 }
@@ -329,6 +341,36 @@ impl Expr {
                     f(value);
                 }
             }
+        }
+    }
+
+    /// Whether this is a block-like expression — `if`, `match`, `while`, `for`,
+    /// `handle`, or a bare block. One that begins a statement ends it, as in Rust, so
+    /// `for x in xs { … }` followed by a line `-1` is two statements, not a subtraction.
+    #[must_use]
+    pub fn is_block_like(&self) -> bool {
+        matches!(
+            self,
+            Expr::If { .. }
+                | Expr::Match { .. }
+                | Expr::While { .. }
+                | Expr::For { .. }
+                | Expr::Handle { .. }
+                | Expr::Block { .. }
+        )
+    }
+
+    /// The sub-expression whose first token is this expression's first token: the
+    /// left operand of an infix operator, the receiver of a field or call, the operand
+    /// of a postfix `?`.
+    #[must_use]
+    pub fn leftmost(&self) -> &Expr {
+        match self {
+            Expr::Binary { lhs, .. } => lhs.leftmost(),
+            Expr::Field { base, .. } => base.leftmost(),
+            Expr::Call { callee, .. } => callee.leftmost(),
+            Expr::Try { expr, .. } => expr.leftmost(),
+            other => other,
         }
     }
 
@@ -487,7 +529,10 @@ pub enum Expr {
         span: Span,
     },
     /// A block in expression position: `{ stmts… tail }`.
-    Block { block: Block, span: Span },
+    Block {
+        block: Block,
+        span: Span,
+    },
     /// `while cond { … }` — evaluates to `()`.
     While {
         cond: Box<Expr>,
@@ -495,8 +540,10 @@ pub enum Expr {
         span: Span,
     },
     /// `for x in xs { … }` — iterates a list (or a map's keys); evaluates to `()`.
+    /// `for var x in xs` lets the body reassign `x`.
     For {
         var: Ident,
+        mutable: bool,
         iter: Box<Expr>,
         body: Block,
         span: Span,
@@ -507,9 +554,13 @@ pub enum Expr {
         span: Span,
     },
     /// `break` — leaves the innermost loop.
-    Break { span: Span },
+    Break {
+        span: Span,
+    },
     /// `continue` — skips to the innermost loop's next iteration.
-    Continue { span: Span },
+    Continue {
+        span: Span,
+    },
     /// `Site { id: "PDX", name: "Portland" }` — a record literal.
     Record {
         name: Ident,
@@ -560,10 +611,18 @@ pub struct FieldInit {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Lit {
-    Int { text: String },
-    Float { text: String },
-    Str { value: String },
-    Bool { value: bool },
+    Int {
+        text: String,
+    },
+    Float {
+        text: String,
+    },
+    Str {
+        value: String,
+    },
+    Bool {
+        value: bool,
+    },
     /// `()` — the unit value, as in `Ok(())`.
     Unit,
 }

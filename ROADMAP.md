@@ -154,7 +154,7 @@ genuine work to attribute.
   default-deny grants. Scoped `grant … in` sugar moves to M10: its defining rule is the
   principal boundary, and principals do not exist yet.)_
 
-- [ ] **M7 — A language you can write real programs in.** Control flow: `if`/`else` as
+- [x] **M7 — A language you can write real programs in.** Control flow: `if`/`else` as
   an expression, `while`, `for x in xs`, `break`/`continue`, `return`; `&&`/`||`;
   assignment (`=`, `+=`, `-=`) to `var` bindings and record fields; block expressions.
   Data: records (`Site { id: "PDX" }`, field access and update), enum values
@@ -172,6 +172,24 @@ genuine work to attribute.
   binding is rejected at compile time with a repair that converges; an aborting handler
   arm makes `handle` evaluate to its value; every new construct round-trips through
   `wyrd fmt`; a 10,000-deep recursion completes without a stack overflow.
+  _(Verified 2026-11-07: 188 tests, clippy/fmt clean; WyrdBench 17/17 tasks converge
+  and 25/25 diagnostics carry a repair. The tests are named after these steps in
+  `crates/wyrd-eval/tests/language.rs` and `crates/wyrd-cli/tests/cli.rs`.
+  **Beyond the plan:** `var` parameters and `for var` loop variables, so the
+  immutable-binding repair is one inserted word; two statement-boundary rules — a `(`
+  that begins a line begins a statement, and a block-like expression that begins a
+  statement ends it unless the next token can only continue an expression — which fixed
+  real mis-parses and make every repair safe to splice (DESIGN.md §4); a mutating
+  method on an immutable binding (`xs.push(…)` on a `let`) is `W0204` too; `?` inside a
+  handler arm is `W0206`, like `return`; the prelude's signatures are data in
+  `wyrd-check`, held to the interpreter's implementations by a test; and a native-stack
+  guard turns stack exhaustion into a diagnostic rather than a crash. **Boundaries,
+  stated plainly:** no static type checker yet, so a type mismatch is a runtime error
+  with a location; runtime errors do not carry repairs yet; `wyrd fmt` drops comments;
+  list methods like `map` take named functions, since there are no closures; a `handle`
+  does not yet subtract the effects it discharges from its function's row, so that row
+  over-approximates; and maps are built with `Map.new()` / `Map.from(…)` — there is no
+  map literal.)_
 
 - [ ] **M8 — Authority at the boundary & real I/O.** The operator — not the program —
   decides what a run may touch: `wyrd run job.wy --grant net=api.github.com

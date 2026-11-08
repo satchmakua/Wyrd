@@ -239,3 +239,74 @@ fn non_tail_statement_span_covers_the_whole_expression() {
     };
     assert_eq!(span.slice(src), "alpha.beta");
 }
+
+/// The statements of the first function's block body.
+fn body_stmts(src: &str) -> (Vec<Stmt>, Option<Box<Expr>>) {
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Some(Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    }) = parsed.module.items.into_iter().next()
+    else {
+        panic!("expected a fn with a block body");
+    };
+    (block.stmts, block.tail)
+}
+
+#[test]
+fn a_paren_that_starts_a_line_starts_a_new_statement() {
+    // Statements have no terminator, so without this rule the second line would be
+    // read as a call on the first line's value: `log(x)(a).run()`.
+    let (stmts, tail) = body_stmts("module m\nfn f() {\n    log(x)\n    (a).run()\n}");
+    assert_eq!(stmts.len(), 1, "two statements, not one call: {stmts:#?}");
+    let Some(tail) = tail else {
+        panic!("the parenthesized line is the tail")
+    };
+    let Expr::Call { callee, .. } = *tail else {
+        panic!("tail should be the `.run()` call")
+    };
+    assert!(matches!(*callee, Expr::Field { .. }));
+
+    // On the same line, a `(` still calls.
+    let tail = body_tail("module m\nfn f() { g (1) }");
+    assert!(matches!(tail, Expr::Call { .. }), "{tail:#?}");
+}
+
+#[test]
+fn var_marks_a_parameter_or_loop_variable_mutable() {
+    let parsed = parse("module m\nfn f(var n: Int, m: Int) { for var x in xs { x } }");
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Item::Fn { sig, body, .. } = &parsed.module.items[0] else {
+        panic!("expected a fn");
+    };
+    assert!(sig.params[0].mutable && !sig.params[1].mutable);
+    let FnBody::Block { block } = body else {
+        panic!("expected a block body")
+    };
+    let Some(Expr::For { mutable, var, .. }) = block.tail.as_deref() else {
+        panic!("expected a for loop")
+    };
+    assert!(*mutable);
+    assert_eq!(var.text, "x");
+}
+
+#[test]
+fn a_block_like_expression_ends_the_statement_it_begins() {
+    // `-1` on the line after a loop is a new statement, not a subtraction.
+    let (stmts, tail) =
+        body_stmts("module m\nfn f(xs: List) {\n    for x in xs { g(x) }\n    -1\n}");
+    assert_eq!(stmts.len(), 1, "{stmts:#?}");
+    assert!(
+        matches!(tail.as_deref(), Some(Expr::Unary { .. })),
+        "{tail:#?}"
+    );
+
+    // An operator that cannot begin a statement still continues the expression.
+    let tail = body_tail("module m\nfn f(x: Int) { match x { _ -> 1 } + 1 }");
+    assert!(matches!(tail, Expr::Binary { .. }), "{tail:#?}");
+
+    // In operand position the same tokens still combine.
+    let tail = body_tail("module m\nfn f(c: Bool) { let x = if c { 1 } else { 2 } - 1  x }");
+    assert!(matches!(tail, Expr::Name { .. }));
+}

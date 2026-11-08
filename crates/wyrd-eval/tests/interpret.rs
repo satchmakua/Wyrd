@@ -48,7 +48,7 @@ fn concat_renders_both_sides() {
     assert_eq!(
         out.value,
         Value::Str {
-            value: "n = 7".to_string()
+            value: "n = 7".into()
         }
     );
 }

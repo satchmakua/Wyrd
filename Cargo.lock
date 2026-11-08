@@ -371,6 +371,7 @@ name = "wyrd-eval"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
  "wyrd-check",
  "wyrd-syntax",

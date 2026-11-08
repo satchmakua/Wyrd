@@ -13,6 +13,7 @@
 //! - `wyrd defs    <file>` — list per-definition content hashes (§6.2).
 //! - `wyrd holes   <file>` — open holes and the obligations a fill must meet (§6.6).
 //! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
+//! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
 //! - `wyrd run     <file>` — run it; effects go to installed handlers (§9.3).
 //! - `wyrd bench`          — `WyrdBench`: repair coverage and convergence (§7.1).
 //! - `wyrd hash    <file>` — the content address of a source file.
@@ -36,7 +37,8 @@ use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKin
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
-pub const PHASE: &str = "Phase 0 — Kernel (complete); next: Phase 1 — Authority";
+pub const PHASE: &str =
+    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M7 shipped; next: M8, operator grants and real I/O)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -80,6 +82,12 @@ pub enum Command {
     },
     /// Show each function's effect row, inferred or declared (§9.3).
     Effects {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Check a `.wy` file — syntax, names, effects, capabilities, and body rules —
+    /// and report every diagnostic with its machine-applicable repair (§6.3).
+    Check {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -163,7 +171,55 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let (report, had_errors) = effects_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
         }
+        Command::Check { file } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            let (report, had_errors) = check_report(file, &source, cli.json);
+            Ok((report, i32::from(had_errors)))
+        }
     }
+}
+
+/// Check a file: every diagnostic the front-end and checker produce, in source order.
+///
+/// Parse errors are reported alone: checking a tree the parser had to patch around
+/// would add diagnostics about code that is not really there.
+///
+/// Returns the report and whether any diagnostic was produced.
+#[must_use]
+pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    let mut diagnostics = parsed.diagnostics.clone();
+    if !parsed.has_errors() {
+        diagnostics.extend(check_module(&parsed.module).diagnostics);
+    }
+    diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+    let with_repair = diagnostics.iter().filter(|d| d.repair.is_some()).count();
+    let failed = !diagnostics.is_empty();
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.check.v0",
+            "file": path,
+            "ok": !failed,
+            "diagnostics": diagnostics,
+            "with_repair": with_repair,
+        });
+        return (value.to_string(), failed);
+    }
+    if !failed {
+        return (format!("{path}: ok, no diagnostics\n"), false);
+    }
+    let mut out = String::new();
+    for diag in &diagnostics {
+        out.push_str(&diag.render(source));
+        out.push('\n');
+    }
+    let _ = writeln!(
+        out,
+        "\n{path}: {} ({with_repair} with a machine-applicable repair)",
+        count(diagnostics.len(), "diagnostic")
+    );
+    (out, true)
 }
 
 /// Render version/phase info.

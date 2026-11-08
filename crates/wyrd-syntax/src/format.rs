@@ -22,8 +22,8 @@
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arm, Block, Expr, Field, FnBody, FnSig, HandlerArm, Item, Lit, Module, Param, Pattern, Stmt,
-    Type, UnOp, Variant,
+    Arg, Arm, Block, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Lit, Module,
+    Param, Pattern, Stmt, Type, UnOp, Variant,
 };
 
 /// One indentation level.
@@ -279,6 +279,11 @@ fn fn_sig_inline(sig: &FnSig) -> String {
 }
 
 fn format_param(param: &Param) -> String {
+    let keyword = if param.mutable { "var " } else { "" };
+    format!("{keyword}{}", format_param_binding(param))
+}
+
+fn format_param_binding(param: &Param) -> String {
     match &param.ty {
         Some(ty) => format!("{}: {}", param.name.text, format_type(ty)),
         None => param.name.text.clone(),
@@ -296,7 +301,7 @@ fn format_block(block: &Block, indent: usize) -> String {
         let _ = writeln!(out, "{inner}{}", format_stmt(stmt, ctx));
     }
     if let Some(tail) = &block.tail {
-        let _ = writeln!(out, "{inner}{}", format_expr(tail, 0, ctx));
+        let _ = writeln!(out, "{inner}{}", format_statement_expr(tail, ctx));
     }
     let _ = write!(out, "{}}}", pad(indent));
     out
@@ -313,7 +318,7 @@ fn format_stmt(stmt: &Stmt, ctx: Ctx) -> String {
             let kw = if *mutable { "var" } else { "let" };
             format!("{kw} {} = {}", name.text, format_expr(value, 0, ctx))
         }
-        Stmt::Expr { expr, .. } => format_expr(expr, 0, ctx),
+        Stmt::Expr { expr, .. } => format_statement_expr(expr, ctx),
         Stmt::Assign {
             target, op, value, ..
         } => format!(
@@ -322,6 +327,17 @@ fn format_stmt(stmt: &Stmt, ctx: Ctx) -> String {
             op.symbol(),
             format_expr(value, 0, ctx)
         ),
+    }
+}
+
+/// An expression standing as a statement or a block's tail. A block-like expression
+/// at the head of a statement ends it, so one that is only the *left operand* —
+/// `(if c { 1 } else { 2 }) - 1` — must keep its parentheses to mean the same thing.
+fn format_statement_expr(expr: &Expr, ctx: Ctx) -> String {
+    if !expr.is_block_like() && expr.leftmost().is_block_like() {
+        format!("({})", format_expr(expr, 0, ctx.delimited()))
+    } else {
+        format_expr(expr, 0, ctx)
     }
 }
 
@@ -365,24 +381,7 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             format!("{}.{}", format_expr(base, PREC_POSTFIX, ctx), field.text),
             PREC_POSTFIX,
         ),
-        Expr::Call { callee, args, .. } => {
-            let inner = ctx.delimited();
-            let a: Vec<_> = args
-                .iter()
-                .map(|arg| match &arg.name {
-                    Some(n) => format!("{}: {}", n.text, format_expr(&arg.value, 0, inner)),
-                    None => format_expr(&arg.value, 0, inner),
-                })
-                .collect();
-            (
-                format!(
-                    "{}({})",
-                    format_expr(callee, PREC_POSTFIX, ctx),
-                    a.join(", ")
-                ),
-                PREC_POSTFIX,
-            )
-        }
+        Expr::Call { callee, args, .. } => (format_call(callee, args, ctx), PREC_POSTFIX),
         Expr::Try { expr, .. } => {
             // A `Try` directly under a `Try` is parenthesized rather than juxtaposed:
             // three chained `?` would otherwise emit `x???`, and the lexer's
@@ -424,24 +423,7 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             let e: Vec<_> = elems.iter().map(|el| format_expr(el, 0, inner)).collect();
             (format!("[{}]", e.join(", ")), PREC_ATOM)
         }
-        Expr::Record { name, fields, .. } => {
-            let inner = ctx.delimited();
-            let body = if fields.is_empty() {
-                format!("{} {{}}", name.text)
-            } else {
-                let f: Vec<_> = fields
-                    .iter()
-                    .map(|f| format!("{}: {}", f.name.text, format_expr(&f.value, 0, inner)))
-                    .collect();
-                format!("{} {{ {} }}", name.text, f.join(", "))
-            };
-            // Where a `{` would open a body, a bare record would not re-parse.
-            if ctx.no_struct {
-                (format!("({body})"), PREC_ATOM)
-            } else {
-                (body, PREC_ATOM)
-            }
-        }
+        Expr::Record { name, fields, .. } => (format_record(name, fields, ctx), PREC_ATOM),
         Expr::If { .. } => (format_if(expr, ctx), PREC_ATOM),
         Expr::Block { block, .. } => (format_block(block, ctx.indent), PREC_ATOM),
         Expr::While { cond, body, .. } => (
@@ -453,10 +435,15 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             PREC_ATOM,
         ),
         Expr::For {
-            var, iter, body, ..
+            var,
+            mutable,
+            iter,
+            body,
+            ..
         } => (
             format!(
-                "for {} in {} {}",
+                "for {}{} in {} {}",
+                if *mutable { "var " } else { "" },
                 var.text,
                 format_expr(iter, 0, ctx.bodyless()),
                 format_block(body, ctx.indent)
@@ -474,6 +461,43 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
         } => (format_match(scrutinee, arms, ctx), PREC_ATOM),
         Expr::Handle { body, arms, .. } => (format_handle(body, arms, ctx), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
+    }
+}
+
+/// `callee(arg, name: arg, …)`.
+fn format_call(callee: &Expr, args: &[Arg], ctx: Ctx) -> String {
+    let inner = ctx.delimited();
+    let rendered: Vec<_> = args
+        .iter()
+        .map(|arg| match &arg.name {
+            Some(n) => format!("{}: {}", n.text, format_expr(&arg.value, 0, inner)),
+            None => format_expr(&arg.value, 0, inner),
+        })
+        .collect();
+    format!(
+        "{}({})",
+        format_expr(callee, PREC_POSTFIX, ctx),
+        rendered.join(", ")
+    )
+}
+
+/// `Name { field: value, … }` — parenthesized where a `{` would open a body, since a
+/// bare record there would not re-parse.
+fn format_record(name: &Ident, fields: &[FieldInit], ctx: Ctx) -> String {
+    let inner = ctx.delimited();
+    let body = if fields.is_empty() {
+        format!("{} {{}}", name.text)
+    } else {
+        let rendered: Vec<_> = fields
+            .iter()
+            .map(|f| format!("{}: {}", f.name.text, format_expr(&f.value, 0, inner)))
+            .collect();
+        format!("{} {{ {} }}", name.text, rendered.join(", "))
+    };
+    if ctx.no_struct {
+        format!("({body})")
+    } else {
+        body
     }
 }
 

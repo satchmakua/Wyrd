@@ -5,8 +5,9 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** **Phase 0 complete (M0–M5), all verified.** Next: Phase 1 — M6,
-capabilities & the broker — the wedge (§2.4).
+**Current phase:** **Phase 0 complete (M0–M5); Phase 1 in progress — M6 and M7
+verified.** Next: **M8 — authority at the boundary & real I/O** (operator `--grant`
+flags, default deny, prelude `Fs`/`Net` doing real I/O).
 
 ## State of the tree
 
@@ -21,13 +22,94 @@ capabilities & the broker — the wedge (§2.4).
 | Name-erasure + def hashing | `crates/wyrd-syntax/erase.rs` | ✓ M2 — local erasure, `definition_hash` (arm-shadowing fixed M3) |
 | Name resolution + effects | `crates/wyrd-check` | ✓ M3 — symbol table, fixpoint inference, `W0200`/`W0201` |
 | `wyrd` CLI | `crates/wyrd-cli` | ✓ M3 — +`effects`, `--json` faces |
-| Interpreter + handlers | `crates/wyrd-eval` | ✓ M4 — tree-walking, one-shot handlers, seeded RNG |
-| Type checking | (M3 deferred) | ◻ needs stdlib signatures — see M3 entry |
+| Interpreter + handlers | `crates/wyrd-eval` | ✓ M4; M7 rewrite — control flow, records/enums, `?`, aborting arms, checked math, sized thread + stack guard |
+| Prelude (stdlib) | `wyrd-check/prelude.rs` (signatures) + `wyrd-eval/stdlib.rs` | ✓ M7 — ~85 methods/functions, JSON via serde_json, drift test |
+| Body rules | `crates/wyrd-check/body.rs` | ✓ M7 — `W0204` immutable assign, `W0205` loop control, `W0206` return/`?` in arm |
+| `wyrd check` | `crates/wyrd-cli` | ✓ M7 — every diagnostic + repair, `wyrd.check.v0` |
+| Type checking | (deferred) | ◻ prelude signatures now exist; types do not — see M3/M7 entries |
 | Holes (`wyrd holes`) | `crates/wyrd-cli` | ✓ M5 — signature + obligations per hole |
 | WyrdBench v0 | `crates/wyrd-bench` | ✓ M5 — repair coverage + convergence, gated |
-| Capabilities & broker | (Phase 1, M6) | ◻ M6 |
+| Capabilities & broker | `wyrd-check` (W2107) + `wyrd-eval/broker.rs` | ✓ M6 — possession check, narrow/meter/revoke |
+| Operator grants + real I/O | (M8) | ◻ next |
 
 ---
+
+## M7 — A language you can write real programs in  ·  built 2026-11-07  ·  ✓ verified
+
+**What shipped:** `if`/`else` (an expression, `else if` chains), `while`, `for`,
+`break`/`continue`, `return`, `&&`/`||` (short-circuit), `=`/`+=`/`-=` to `var` bindings
+and record fields, block expressions, records checked against their `struct`, enums
+with payload patterns (`Shape.Circle(r)`, bare `Rect(w, h)`, qualified `B.X`),
+`Result`/`Option` with real `?`, maps, `()`; `var` params and `for var`. Interpreter
+rewritten on a `Flow` enum (Fail / Return / Break / Continue / Abort{handler}). Arms
+that do not resume abort to their own `handle`. Checked integer arithmetic. Values use
+Arc copy-on-write (`value.rs`, manual `Serialize` keeps `wyrd.run.v0` shapes). The
+prelude: signatures as data in `wyrd-check/prelude.rs`, implementations in
+`wyrd-eval/stdlib.rs`, drift caught by `every_prelude_*_is_implemented`. JSON via
+serde_json (already pinned; no new crate). `wyrd check [--json]`. `examples/wordfreq.wy`.
+
+**Key decisions:**
+
+- **`var` params instead of a `var n = n` insertion repair** — the insertion is not
+  splice-safe in a newline-insensitive grammar; `var ` before a name is.
+- **Two statement-boundary rules** (DESIGN.md §4): a `(` that starts a line starts a
+  statement (parser tracks `newline_before` per token); a block-like expression that
+  starts a statement ends it unless the next token can *only* continue (`.`, `?`, infix
+  except `-`/`&&`). The formatter parenthesizes `(if …) - 1`-shaped statements. Found
+  because `for … { }` then `-1` parsed as subtraction.
+- **`?` in a handler arm is `W0206`** like `return` (both would unwind through the
+  handled computation to the wrong frame). Runtime also refuses as defence in depth.
+- **Mutation by method name**: the checker has no types, so `xs.push(…)` on a `let` is
+  flagged by the name being a mutating prelude method — excluding names that are
+  operations of a declared capability (`db.insert`). A prelude test requires a name to
+  be mutating on every receiver or none.
+- **Stack**: one Wyrd call costs ~31–41 KiB native stack unoptimized, ~4–7 KiB at
+  opt-level 2. `wyrd-eval` is built at opt-level 2 even in dev/test
+  (`[profile.dev.package.wyrd-eval]`). Thread stack = depth_limit × 16 KiB, clamped
+  64 MiB–2 GiB (reserved, not committed); default depth 20,000. A stack guard in `tick`
+  (address of a local vs. the thread base; safe Rust, no deref) returns `StackExhausted`
+  with a 4 MiB margin; `RunConfig::stack_bytes` overrides for tests/hosts.
+- **Mutating methods write through the place without a live clone**, so copy-on-write
+  updates an unshared list in place (200k-push test guards against quadratic copying).
+
+**How it was verified:** `cargo test --all` → **188 passed, 0 failed**; clippy
+`-D warnings` clean; fmt clean; WyrdBench 17/17 converge, 25/25 repairs (4 new tasks:
+assign-to-let, assign-to-parameter, break-outside-loop, return-in-handler-arm);
+`wyrd check` on all six examples (capability.wy keeps its two intended W2107s);
+`wyrd run examples/wordfreq.wy` → 33 distinct words, top five `the 9, program 5,
+asks 3, for 3, is 3` (hand-checked; `what` is also 3 and sorts after `is`).
+
+**Boundaries / not done:** no static types (type errors are runtime, with a span);
+runtime errors carry no repair; `wyrd fmt` **drops comments** (canonical form has no
+trivia) — fix before `fmt` may rewrite files; no closures (higher-order methods take
+named fns); `handle` does not subtract discharged effects from the row; no map literal.
+
+**Gotchas:**
+
+- The full gate after source edits compiles three profiles (test, clippy, binary):
+  ~8–9 minutes here. Run it in the background; don't estimate 3 minutes.
+- Git Bash rewrites a leading `//` in command arguments (MSYS path conversion) — match
+  on substrings in patch scripts.
+- One python-in-heredoc patch turned `
+` escapes inside Rust string literals into real
+  newlines; use the Edit tool for replacements containing escapes.
+
+## M6 — Capabilities & the broker  ·  built 2026-10-27  ·  ✓ verified
+
+**What shipped:** `capability Name { fn op(…) uses { … } }`; `W2107` when a function
+performs a capability-governed effect without holding a capability that authorizes it
+(repair adds the parameter); the broker in `wyrd-eval` — capability values are handles,
+authority lives in the broker — with `narrow(hosts: […])` (intersection), `metered(…)`
+(charged along the derivation chain), `revoke()` (kills the subtree), and refusal of
+undeclared operations; a handler may answer a brokered operation.
+
+**Verified:** 125 tests, clippy/fmt clean; `examples/capability.wy` → two W2107s whose
+repairs converge in two rounds; `examples/broker.wy` → narrowed `Net` reaches
+api.weather.gov, is denied evil.example, and the output before the denial is kept.
+
+**Boundaries:** possession, not attenuation, is checked statically; capability values
+are not affine; no real I/O; the entry point gets unrestricted root grants (M8 replaces
+with operator grants); `grant … in` moved to M10. Publishing deferred — see ADR 0003.
 
 ## M5 — Holes & WyrdBench v0  ·  built 2026-08-03  ·  ✓ verified  ·  **completes Phase 0**
 

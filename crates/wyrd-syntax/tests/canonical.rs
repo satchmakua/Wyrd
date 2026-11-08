@@ -91,6 +91,45 @@ fn fmt_round_trips_and_is_idempotent_across_constructs() {
     }
 }
 
+/// Every M7 construct must survive `fmt` unchanged in meaning and be a fixed point
+/// of it: control flow, assignment, records, `var` bindings, unit, and the
+/// multi-arm `match` / `handle` layouts.
+#[test]
+fn fmt_round_trips_the_control_flow_and_data_constructs() {
+    let corpus = [
+        "module m\nfn f(n: Int) { if n > 0 { 1 } else if n < 0 { -1 } else { 0 } }",
+        "module m\nfn f() { if a && b || !c { g() } }",
+        "module m\nfn f() { var i = 0 while i < 10 { i += 1 if i == 3 { continue } if i == 7 { break } } i }",
+        "module m\nfn f(xs: List) { var total = 0 for x in xs { total += x } total }",
+        "module m\nfn f(var n: Int, xs: List) { for var x in xs { x -= 1 n = x } n }",
+        "module m\nfn f(n: Int) { if n == 0 { return } return n * 2 }",
+        "module m\nfn f() { let p = Point { x: 1, y: 2 } p.x = 3 p }",
+        "module m\nfn f() { if (Point { x: 1 }) == p { 1 } }",
+        "module m\nfn f() { let e = Empty {} e }",
+        "module m\nfn f() { let v = { let a = 1 a + 1 } v }",
+        "module m\nfn f() { Ok(()) }",
+        "module m\nfn f(r: R) { match r { Ok(()) -> true, Err(e) -> false } }",
+        "module m\nfn f(b: Bool) { match b { true -> 1, false -> 0 } }",
+        "module m\nfn f() { handle g() { clock.now() -> resume(1), random.next_int(n) -> 4 } }",
+        "module m\nfn f(xs: List) { for x in xs { match x { 0 -> break, _ -> continue } } }",
+        // A block-like expression that is only a left operand keeps its parentheses.
+        "module m
+fn f(c: Bool) { (if c { 1 } else { 2 }) - 1 }",
+        "module m
+fn f(x: Int) { g() (match x { _ -> [1] }) ++ [2] }",
+        "module m
+fn f(x: Int) { match x { _ -> 1 } + 1 }",
+    ];
+    for src in corpus {
+        let once = fmt(src);
+        let twice = fmt(&once);
+        assert_eq!(
+            once, twice,
+            "not idempotent for: {src}\n--- once ---\n{once}"
+        );
+    }
+}
+
 #[test]
 fn fmt_output_reparses_to_the_same_items() {
     let formatted = fmt(EXAMPLE);

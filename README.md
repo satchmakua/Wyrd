@@ -13,11 +13,14 @@ It makes machine-written code *trustworthy*: what a function can attempt is in i
 type, what an execution may actually do is bounded by explicit capabilities, and
 every external interaction lands in a replayable journal.
 
-**Status:** **Phase 0 complete** (M0–M5, all verified). Wyrd programs **run**: lexer,
-content-addressed hashing, parser/AST, canonical form + content-addressed definitions,
-effect inference, a tree-walking interpreter with one-shot effect handlers, and
-WyrdBench — which publishes **100% diagnostics-with-repair coverage**, gated in CI.
-Next up is Phase 1: capabilities and the broker, the project's wedge.
+**Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
+broker (M6) and a language you can write real programs in (M7) have shipped. Wyrd has
+control flow, records, enums, `Result`/`Option` with `?`, maps, and a standard library;
+effects are answered by one-shot handlers that resume or abort; authority arrives only
+as capability values the broker enforces; integer arithmetic is checked; and every
+compile-time rejection carries a machine-applicable repair — WyrdBench publishes **100%
+diagnostics-with-repair coverage**, gated in CI. Next: **M8**, operator-granted
+authority and real file and network I/O.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -35,9 +38,11 @@ cargo run -q --bin wyrd -- version                  # try it
 ```
 
 The `wyrd` toolchain is an API for agents first and a CLI for humans second, so every
-subcommand takes `--json`. What works today (Phase 0):
+subcommand takes `--json`. What works today:
 
 ```bash
+cargo run -q --bin wyrd -- run    examples/wordfreq.wy        # a complete program: loops, a map, sorting
+cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
 cargo run -q --bin wyrd -- fmt    examples/forecast.wy         # render the canonical form (§6.1)
@@ -67,13 +72,41 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
+| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (107 passing) |
+| `cargo test --all` | Run the tests (188 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
+
+### A taste of the language
+
+```wyrd
+fn count_words(text: Str) -> Map {
+    var counts = Map.new()
+    for raw in text.words() {
+        let word = clean(raw)
+        if word.is_empty() {
+            continue
+        }
+        counts.set(word, counts.get_or(word, 0) + 1)
+    }
+    counts
+}
+```
+
+From [`examples/wordfreq.wy`](examples/wordfreq.wy). Bindings are immutable unless
+declared `var` — `let counts = Map.new()` followed by `counts.set(…)` is rejected at
+compile time with a repair that changes `let` to `var`. Values have value semantics,
+so passing `counts` elsewhere never lets another name see this function's writes.
+
+**Known gaps, stated plainly:** there is no static type checker yet, so a type mismatch
+is a runtime error with a source location rather than a compile-time one; `wyrd fmt`
+drops comments, so print to stdout rather than overwriting a file; list methods such as
+`map` and `filter` take named functions, since the language has no closures yet; and
+capability operations do not perform real I/O until M8.
 
 ---
 

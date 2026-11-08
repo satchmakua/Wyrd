@@ -27,11 +27,17 @@
 //! - **Type inference/checking** proper is deferred for the same reason: it needs the
 //!   type environment a standard library provides. M3 delivers the *effect* half of
 //!   "types & effects", which is the mechanism that leads (§2.4).
+//! - **Body rules** (see `body`): assignment only to mutable bindings, `break` /
+//!   `continue` only inside a loop, and no `return` from inside a handler arm — each
+//!   decidable from the tree alone, each with a repair.
+
+mod body;
+pub mod prelude;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
-use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Stmt, Type};
+use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Type};
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 use wyrd_syntax::Span;
 
@@ -144,6 +150,7 @@ pub fn check_module(module: &Module) -> Checked {
     check_declared_rows(&fns, &by_name, &inferred, &mut diagnostics);
     check_continuation_affinity(module, &mut diagnostics);
     check_capability_grants(module, &fns, &inferred, &mut diagnostics);
+    body::check_bodies(module, &mut diagnostics);
     let functions = collect_effects(&fns, &inferred);
     Checked {
         functions,
@@ -166,7 +173,7 @@ pub fn check_module(module: &Module) -> Checked {
 
 /// Walk every handler arm in the module and enforce the one-shot discipline.
 fn check_continuation_affinity(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
-    let mut handlers = Vec::new();
+    let mut handlers: Vec<&HandlerArm> = Vec::new();
     for item in &module.items {
         if let Item::Fn { sig, body, .. } = item {
             if let FnBody::Block { block } = body {
@@ -209,29 +216,42 @@ fn check_arm_affinity(body: &Expr, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
+/// Whether a call's callee is the bare name `resume`.
+fn is_resume(callee: &Expr) -> bool {
+    matches!(callee, Expr::Name { ident, .. } if ident.text == "resume")
+}
+
 /// The span of a tail-position `resume(…)` call, if the expression ends in one.
-fn tail_resume_span(expr: &Expr) -> Option<wyrd_syntax::Span> {
+///
+/// Tail positions are the value positions an arm's result flows out of: each `match`
+/// arm, both branches of an `if`, a block's trailing expression, and the body of a
+/// nested `handle`.
+fn tail_resume_span(expr: &Expr) -> Option<Span> {
     match expr {
-        Expr::Call { callee, span, .. } => match callee.as_ref() {
-            Expr::Name { ident, .. } if ident.text == "resume" => Some(*span),
-            _ => None,
-        },
-        // A block's tail is its value position.
+        Expr::Call { callee, span, .. } if is_resume(callee) => Some(*span),
         Expr::Match { arms, .. } => arms.iter().find_map(|a| tail_resume_span(&a.body)),
         Expr::Handle { body, .. } => tail_resume_span(body),
+        Expr::If {
+            then_block,
+            else_branch,
+            ..
+        } => then_block
+            .tail
+            .as_deref()
+            .and_then(tail_resume_span)
+            .or_else(|| else_branch.as_deref().and_then(tail_resume_span)),
+        Expr::Block { block, .. } => block.tail.as_deref().and_then(tail_resume_span),
         _ => None,
     }
 }
 
 /// Collect the spans of every `resume` call that is *not* in tail position.
-fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<wyrd_syntax::Span>) {
+fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<Span>) {
     match expr {
         // In a call, the arguments are non-tail; the callee position is the tail only
         // when it is the `resume` itself (handled by `tail_resume_span`).
         Expr::Call { callee, args, .. } => {
-            let is_resume =
-                matches!(callee.as_ref(), Expr::Name { ident, .. } if ident.text == "resume");
-            if !is_resume {
+            if !is_resume(callee) {
                 collect_resumes_anywhere(callee, out);
             }
             for arg in args {
@@ -247,105 +267,66 @@ fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<wyrd_syntax::Span>) {
                 collect_non_tail_resumes(&arm.body, out);
             }
         }
-        Expr::Handle { body, arms, .. } => {
-            collect_non_tail_resumes(body, out);
-            // A nested handler's arms are checked in their own right.
-            let _ = arms;
+        // A nested handler's arms are checked in their own right.
+        Expr::Handle { body, .. } => collect_non_tail_resumes(body, out),
+        // Both branches are tail positions; the condition is not.
+        Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            collect_resumes_anywhere(cond, out);
+            collect_non_tail_block(then_block, out);
+            if let Some(other) = else_branch {
+                collect_non_tail_resumes(other, out);
+            }
         }
+        Expr::Block { block, .. } => collect_non_tail_block(block, out),
         // Anything else has no tail position of its own: a `resume` inside it is
-        // necessarily consumed as a value, which one-shot semantics cannot express.
+        // consumed as a value, or (in a loop body) could run more than once — neither
+        // of which one-shot semantics can express.
         other => collect_resumes_anywhere(other, out),
     }
 }
 
+/// A block's statements are never tail positions; its trailing expression is.
+fn collect_non_tail_block(block: &Block, out: &mut Vec<Span>) {
+    for stmt in &block.stmts {
+        stmt.for_each_expr(&mut |expr| collect_resumes_anywhere(expr, out));
+    }
+    if let Some(tail) = &block.tail {
+        collect_non_tail_resumes(tail, out);
+    }
+}
+
 /// Collect the spans of every `resume` call anywhere in an expression.
-fn collect_resumes_anywhere(expr: &Expr, out: &mut Vec<wyrd_syntax::Span>) {
+fn collect_resumes_anywhere(expr: &Expr, out: &mut Vec<Span>) {
     match expr {
-        Expr::Call { callee, args, span } => {
-            if matches!(callee.as_ref(), Expr::Name { ident, .. } if ident.text == "resume") {
-                out.push(*span);
-            } else {
-                collect_resumes_anywhere(callee, out);
-            }
+        Expr::Call { callee, args, span } if is_resume(callee) => {
+            out.push(*span);
             for arg in args {
                 collect_resumes_anywhere(&arg.value, out);
             }
         }
-        Expr::Field { base, .. } => collect_resumes_anywhere(base, out),
-        Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_resumes_anywhere(expr, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_resumes_anywhere(lhs, out);
-            collect_resumes_anywhere(rhs, out);
-        }
-        Expr::List { elems, .. } => {
-            for e in elems {
-                collect_resumes_anywhere(e, out);
-            }
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_resumes_anywhere(scrutinee, out);
-            for arm in arms {
-                collect_resumes_anywhere(&arm.body, out);
-            }
-        }
+        // Only a nested handler's body runs under this arm's continuation; its own
+        // arms resume a different one and are checked separately.
         Expr::Handle { body, .. } => collect_resumes_anywhere(body, out),
-        Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
+        other => other.for_each_child(&mut |child| collect_resumes_anywhere(child, out)),
     }
 }
 
 /// Gather every handler arm appearing in a block.
-fn collect_block_handlers(block: &Block, out: &mut Vec<HandlerArm>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
-                collect_handlers(value, out);
-            }
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_handlers(tail, out);
-    }
+fn collect_block_handlers<'a>(block: &'a Block, out: &mut Vec<&'a HandlerArm>) {
+    block.for_each_expr(&mut |expr| collect_handlers(expr, out));
 }
 
 /// Gather every handler arm appearing in an expression (including nested handlers).
-fn collect_handlers(expr: &Expr, out: &mut Vec<HandlerArm>) {
-    match expr {
-        Expr::Handle { body, arms, .. } => {
-            collect_handlers(body, out);
-            for arm in arms {
-                out.push(arm.clone());
-                collect_handlers(&arm.body, out);
-            }
-        }
-        Expr::Call { callee, args, .. } => {
-            collect_handlers(callee, out);
-            for arg in args {
-                collect_handlers(&arg.value, out);
-            }
-        }
-        Expr::Field { base, .. } => collect_handlers(base, out),
-        Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_handlers(expr, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_handlers(lhs, out);
-            collect_handlers(rhs, out);
-        }
-        Expr::List { elems, .. } => {
-            for e in elems {
-                collect_handlers(e, out);
-            }
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_handlers(scrutinee, out);
-            for arm in arms {
-                collect_handlers(&arm.body, out);
-            }
-        }
-        Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
+fn collect_handlers<'a>(expr: &'a Expr, out: &mut Vec<&'a HandlerArm>) {
+    if let Expr::Handle { arms, .. } = expr {
+        out.extend(arms.iter());
     }
+    expr.for_each_child(&mut |child| collect_handlers(child, out));
 }
 
 // --- Capabilities: authority as a value (§9.4) ------------------------------------
@@ -649,63 +630,25 @@ fn collect_effects(fns: &[FnInfo], inferred: &[EffectRow]) -> Vec<FnEffects> {
 // --- Call collection ------------------------------------------------------------
 
 fn collect_block_calls(block: &Block, out: &mut Vec<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { value, .. } => collect_calls(value, out),
-            Stmt::Expr { expr, .. } => collect_calls(expr, out),
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_calls(tail, out);
-    }
+    block.for_each_expr(&mut |expr| collect_calls(expr, out));
 }
 
 /// Collect the names of directly-called functions in an expression. A "direct call"
 /// is `name(args)` where the callee is a bare identifier; method calls (`x.get(…)`)
 /// have a field callee and are not resolved here.
+///
+/// A `handle` *discharges* the effects its arms answer, but the row does not yet
+/// subtract them: the arms' own bodies can perform effects, and deciding what is
+/// discharged needs the effect signatures a stdlib provides. Both sides are walked,
+/// which keeps the row an over-approximation — the safe direction for a check that
+/// rejects.
 fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
-    match expr {
-        Expr::Call { callee, args, .. } => {
-            if let Expr::Name { ident, .. } = callee.as_ref() {
-                out.push(ident.text.clone());
-            }
-            collect_calls(callee, out);
-            for arg in args {
-                collect_calls(&arg.value, out);
-            }
+    if let Expr::Call { callee, .. } = expr {
+        if let Expr::Name { ident, .. } = callee.as_ref() {
+            out.push(ident.text.clone());
         }
-        // A `handle` *discharges* the effects its arms answer, but M4 does not yet
-        // subtract them from the row: the arms' own bodies can perform effects, and
-        // deciding what is discharged needs the effect signatures a stdlib provides.
-        // Both sides are walked, which keeps the row an over-approximation here —
-        // the safe direction for a check that rejects.
-        Expr::Handle { body, arms, .. } => {
-            collect_calls(body, out);
-            for arm in arms {
-                collect_calls(&arm.body, out);
-            }
-        }
-        Expr::Field { base, .. } => collect_calls(base, out),
-        Expr::Unary { expr, .. } | Expr::Try { expr, .. } => collect_calls(expr, out),
-        Expr::Binary { lhs, rhs, .. } => {
-            collect_calls(lhs, out);
-            collect_calls(rhs, out);
-        }
-        Expr::List { elems, .. } => {
-            for e in elems {
-                collect_calls(e, out);
-            }
-        }
-        Expr::Match {
-            scrutinee, arms, ..
-        } => {
-            collect_calls(scrutinee, out);
-            for arm in arms {
-                collect_calls(&arm.body, out);
-            }
-        }
-        Expr::Lit { .. } | Expr::Name { .. } | Expr::Error { .. } => {}
     }
+    expr.for_each_child(&mut |child| collect_calls(child, out));
 }
 
 #[cfg(test)]

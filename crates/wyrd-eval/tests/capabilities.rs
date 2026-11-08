@@ -28,7 +28,7 @@ fn the_entry_point_receives_a_root_grant() {
     assert_eq!(
         out.value,
         Value::Str {
-            value: "<Net.get ok>".to_string()
+            value: "<Net.get ok>".into()
         }
     );
     assert_eq!(out.performances, 1, "the operation went through the broker");
@@ -145,7 +145,7 @@ fn a_handler_can_answer_a_brokered_operation() {
     assert_eq!(
         out.value,
         Value::Str {
-            value: "mocked".to_string()
+            value: "mocked".into()
         }
     );
 }

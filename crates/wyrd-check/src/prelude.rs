@@ -1,0 +1,354 @@
+//! The standard prelude's signatures, as data.
+//!
+//! Every built-in method and function is one row here: what it applies to, how many
+//! arguments it takes, and whether it writes through its receiver. The interpreter
+//! implements exactly these rows (a test in `wyrd-eval` fails the build if the two
+//! drift apart), and the checker reads them — today to reject a mutating method on an
+//! immutable binding, later to type-check calls once types exist.
+//!
+//! Everything here is **pure**: no row performs an effect, so none appears in an
+//! effect row and none needs a capability (§9.4). Reaching the outside world stays
+//! the business of effects and capabilities, never of a library function.
+
+/// What a method can be called on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum Receiver {
+    Str,
+    List,
+    Map,
+    Int,
+    Float,
+    Option,
+    Result,
+    /// Any value at all (`to_str`).
+    Any,
+}
+
+/// One built-in method.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Method {
+    pub receiver: Receiver,
+    pub name: &'static str,
+    /// The accepted argument counts, excluding the receiver.
+    pub arity: &'static [usize],
+    /// Whether the method modifies its receiver in place (`xs.push(x)`), which then
+    /// has to be a `var` binding or a field of one.
+    pub mutating: bool,
+    pub summary: &'static str,
+}
+
+/// One built-in function, called by a dotted path (`json.parse`) or a bare name
+/// (`range`).
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Function {
+    pub path: &'static str,
+    pub arity: &'static [usize],
+    pub summary: &'static str,
+}
+
+const fn pure(
+    receiver: Receiver,
+    name: &'static str,
+    arity: &'static [usize],
+    summary: &'static str,
+) -> Method {
+    Method {
+        receiver,
+        name,
+        arity,
+        mutating: false,
+        summary,
+    }
+}
+
+const fn mutating(
+    receiver: Receiver,
+    name: &'static str,
+    arity: &'static [usize],
+    summary: &'static str,
+) -> Method {
+    Method {
+        receiver,
+        name,
+        arity,
+        mutating: true,
+        summary,
+    }
+}
+
+use Receiver::{Any, Float, Int, List, Map, Str};
+
+/// Every built-in method.
+pub const METHODS: &[Method] = &[
+    // --- Str (indices and lengths count characters, not bytes) ---
+    pure(Str, "len", &[0], "number of characters"),
+    pure(
+        Str,
+        "is_empty",
+        &[0],
+        "whether the string has no characters",
+    ),
+    pure(Str, "upper", &[0], "upper-cased copy"),
+    pure(Str, "lower", &[0], "lower-cased copy"),
+    pure(
+        Str,
+        "trim",
+        &[0],
+        "copy without leading and trailing whitespace",
+    ),
+    pure(
+        Str,
+        "split",
+        &[1],
+        "pieces between occurrences of a separator",
+    ),
+    pure(Str, "lines", &[0], "the lines, without their line endings"),
+    pure(Str, "words", &[0], "the runs of non-whitespace characters"),
+    pure(
+        Str,
+        "chars",
+        &[0],
+        "the characters, each as a one-character string",
+    ),
+    pure(Str, "contains", &[1], "whether a substring occurs"),
+    pure(
+        Str,
+        "starts_with",
+        &[1],
+        "whether the string begins with a prefix",
+    ),
+    pure(
+        Str,
+        "ends_with",
+        &[1],
+        "whether the string ends with a suffix",
+    ),
+    pure(
+        Str,
+        "find",
+        &[1],
+        "Some(index) of the first occurrence, or None",
+    ),
+    pure(Str, "replace", &[2], "copy with every occurrence replaced"),
+    pure(Str, "repeat", &[1], "the string repeated n times"),
+    pure(Str, "slice", &[1, 2], "characters from start (to end)"),
+    pure(
+        Str,
+        "to_int",
+        &[0],
+        "Some(integer) if the text is one, else None",
+    ),
+    pure(
+        Str,
+        "to_float",
+        &[0],
+        "Some(float) if the text is one, else None",
+    ),
+    // --- List ---
+    pure(List, "len", &[0], "number of items"),
+    pure(List, "is_empty", &[0], "whether the list has no items"),
+    pure(List, "get", &[1], "Some(item) at an index, or None"),
+    pure(List, "first", &[0], "Some(first item), or None"),
+    pure(List, "last", &[0], "Some(last item), or None"),
+    pure(List, "contains", &[1], "whether an equal item occurs"),
+    pure(
+        List,
+        "index_of",
+        &[1],
+        "Some(index) of the first equal item, or None",
+    ),
+    pure(
+        List,
+        "join",
+        &[1],
+        "the items rendered and joined by a separator",
+    ),
+    pure(List, "slice", &[1, 2], "items from start (to end)"),
+    pure(List, "take", &[1], "the first n items"),
+    pure(List, "skip", &[1], "all but the first n items"),
+    pure(List, "sorted", &[0], "a sorted copy"),
+    pure(List, "reversed", &[0], "a reversed copy"),
+    pure(List, "sum", &[0], "the sum of numeric items"),
+    pure(List, "min", &[0], "Some(smallest item), or None"),
+    pure(List, "max", &[0], "Some(largest item), or None"),
+    pure(List, "map", &[1], "each item passed through a function"),
+    pure(
+        List,
+        "filter",
+        &[1],
+        "the items a predicate function accepts",
+    ),
+    pure(List, "any", &[1], "whether a predicate accepts some item"),
+    pure(List, "all", &[1], "whether a predicate accepts every item"),
+    pure(List, "sorted_by", &[1], "a copy sorted by a key function"),
+    mutating(List, "push", &[1], "append an item"),
+    mutating(
+        List,
+        "pop",
+        &[0],
+        "remove and return Some(last item), or None",
+    ),
+    mutating(List, "insert", &[2], "insert an item at an index"),
+    mutating(
+        List,
+        "remove",
+        &[1],
+        "remove and return the item at an index",
+    ),
+    mutating(List, "set", &[2], "replace the item at an index"),
+    mutating(List, "extend", &[1], "append every item of another list"),
+    mutating(List, "sort", &[0], "sort in place"),
+    mutating(List, "reverse", &[0], "reverse in place"),
+    mutating(List, "clear", &[0], "remove every item"),
+    // --- Map (keys are Bool, Int, or Str; iteration is in key order) ---
+    pure(Map, "len", &[0], "number of entries"),
+    pure(Map, "is_empty", &[0], "whether the map has no entries"),
+    pure(Map, "get", &[1], "Some(value) for a key, or None"),
+    pure(Map, "get_or", &[2], "the value for a key, or a default"),
+    pure(Map, "contains", &[1], "whether a key is present"),
+    pure(Map, "keys", &[0], "the keys, in order"),
+    pure(Map, "values", &[0], "the values, in key order"),
+    pure(Map, "entries", &[0], "[key, value] pairs, in key order"),
+    mutating(Map, "set", &[2], "insert or replace the value for a key"),
+    mutating(
+        Map,
+        "remove",
+        &[1],
+        "remove a key, returning Some(its value) or None",
+    ),
+    mutating(Map, "clear", &[0], "remove every entry"),
+    // --- Numbers ---
+    pure(Int, "abs", &[0], "absolute value (checked)"),
+    pure(Int, "min", &[1], "the smaller of two integers"),
+    pure(Int, "max", &[1], "the larger of two integers"),
+    pure(Int, "pow", &[1], "raised to a non-negative power (checked)"),
+    pure(Int, "to_float", &[0], "the same number as a float"),
+    pure(Float, "abs", &[0], "absolute value"),
+    pure(Float, "floor", &[0], "largest integer not above, as an Int"),
+    pure(Float, "ceil", &[0], "smallest integer not below, as an Int"),
+    pure(Float, "round", &[0], "nearest integer, as an Int"),
+    pure(Float, "sqrt", &[0], "square root"),
+    pure(Float, "min", &[1], "the smaller of two floats"),
+    pure(Float, "max", &[1], "the larger of two floats"),
+    // --- Option / Result ---
+    pure(
+        Receiver::Option,
+        "is_some",
+        &[0],
+        "whether a value is present",
+    ),
+    pure(
+        Receiver::Option,
+        "is_none",
+        &[0],
+        "whether no value is present",
+    ),
+    pure(
+        Receiver::Option,
+        "unwrap_or",
+        &[1],
+        "the value, or a default",
+    ),
+    pure(
+        Receiver::Option,
+        "unwrap",
+        &[0],
+        "the value; a runtime error on None",
+    ),
+    pure(Receiver::Result, "is_ok", &[0], "whether this is Ok"),
+    pure(Receiver::Result, "is_err", &[0], "whether this is Err"),
+    pure(
+        Receiver::Result,
+        "unwrap_or",
+        &[1],
+        "the Ok value, or a default",
+    ),
+    pure(
+        Receiver::Result,
+        "unwrap",
+        &[0],
+        "the Ok value; a runtime error on Err",
+    ),
+    pure(Receiver::Result, "ok", &[0], "Some(Ok value), or None"),
+    pure(Receiver::Result, "err", &[0], "Some(Err value), or None"),
+    // --- Anything ---
+    pure(Any, "to_str", &[0], "the value rendered as text"),
+];
+
+/// Every built-in function.
+pub const FUNCTIONS: &[Function] = &[
+    Function {
+        path: "range",
+        arity: &[1, 2],
+        summary: "the integers [0, n) or [start, end) as a list",
+    },
+    Function {
+        path: "Map.new",
+        arity: &[0],
+        summary: "an empty map",
+    },
+    Function {
+        path: "Map.from",
+        arity: &[1],
+        summary: "a map from a list of [key, value] pairs",
+    },
+    Function {
+        path: "json.parse",
+        arity: &[1],
+        summary: "Ok(value) for JSON text, or Err(message)",
+    },
+    Function {
+        path: "json.stringify",
+        arity: &[1],
+        summary: "compact JSON text for a value",
+    },
+    Function {
+        path: "json.pretty",
+        arity: &[1],
+        summary: "indented JSON text for a value",
+    },
+];
+
+/// The built-in function at a dotted path, if there is one.
+#[must_use]
+pub fn function(path: &str) -> Option<&'static Function> {
+    FUNCTIONS.iter().find(|f| f.path == path)
+}
+
+/// Whether some built-in method by this name modifies its receiver.
+#[must_use]
+pub fn is_mutating_method(name: &str) -> bool {
+    METHODS.iter().any(|m| m.mutating && m.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_unique_per_receiver() {
+        for (i, a) in METHODS.iter().enumerate() {
+            for b in &METHODS[i + 1..] {
+                assert!(
+                    !(a.receiver == b.receiver && a.name == b.name),
+                    "duplicate method {:?}.{}",
+                    a.receiver,
+                    a.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_mutating_on_every_receiver_or_on_none() {
+        // The checker decides mutation from the method name alone (it has no types
+        // yet), so a name must not mutate on one receiver and not on another.
+        for a in METHODS {
+            for b in METHODS {
+                if a.name == b.name {
+                    assert_eq!(a.mutating, b.mutating, "`{}` is ambiguous", a.name);
+                }
+            }
+        }
+    }
+}

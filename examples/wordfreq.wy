@@ -1,0 +1,66 @@
+// wordfreq: count the words in a text and print the most frequent.
+//
+//     wyrd run examples/wordfreq.wy
+//
+// A loop, a map, a record, sorting by a computed key, and output through the
+// `io.print` effect. The text is embedded; reading it from a file needs a granted
+// `Fs` capability, which arrives with operator grants (M8).
+
+module wordfreq
+
+struct Entry { word: Str, count: Int }
+
+fn text() -> Str {
+    "The program asks for authority. The runtime decides what the program may " ++
+    "touch, and the journal records what the program did. A program that asks " ++
+    "for more than it was granted is refused before it runs; a program that " ++
+    "asks for less still runs. The journal is the record of the run, and the " ++
+    "record is what an auditor reads."
+}
+
+// Strip punctuation from both ends of a word, and lower-case it.
+fn clean(word: Str) -> Str {
+    let punctuation = ",.;:!?\"'()[]"
+    var start = 0
+    var end = word.len()
+    while start < end && punctuation.contains(word.slice(start, start + 1)) {
+        start += 1
+    }
+    while end > start && punctuation.contains(word.slice(end - 1, end)) {
+        end -= 1
+    }
+    word.slice(start, end).lower()
+}
+
+fn count_words(text: Str) -> Map {
+    var counts = Map.new()
+    for raw in text.words() {
+        let word = clean(raw)
+        if word.is_empty() {
+            continue
+        }
+        counts.set(word, counts.get_or(word, 0) + 1)
+    }
+    counts
+}
+
+// Most frequent first; ties in alphabetical order.
+fn rank(entry: Entry) -> List {
+    [-entry.count, entry.word]
+}
+
+fn top(counts: Map, n: Int) -> List {
+    var entries = []
+    for word in counts {
+        entries.push(Entry { word: word, count: counts.get_or(word, 0) })
+    }
+    entries.sorted_by(rank).take(n)
+}
+
+fn main() uses { io.print } {
+    let counts = count_words(text())
+    io.print("distinct words: " ++ counts.len())
+    for entry in top(counts, 5) {
+        io.print(entry.count ++ "  " ++ entry.word)
+    }
+}

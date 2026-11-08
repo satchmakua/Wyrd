@@ -61,3 +61,10 @@ module_name_repetitions = "allow"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The interpreter is the hot path of every `wyrd run`, and in a tree-walker the native
+# frame size of `eval` bounds how deep a Wyrd program can recurse. Unoptimized frames
+# are many times larger, so the interpreter is built optimized even in dev and test
+# builds — which is where most programs are actually run during development.
+[profile.dev.package.wyrd-eval]
+opt-level = 2

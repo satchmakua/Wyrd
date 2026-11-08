@@ -51,6 +51,16 @@ pub mod codes {
     /// A handler arm calls `resume` somewhere other than tail position, so the work
     /// after it could never run.
     pub const RESUME_NOT_IN_TAIL_POSITION: &str = "W0203";
+    /// An assignment to a binding that is not mutable: a `let`, a parameter, a loop
+    /// variable, or a pattern binding (§9.2). The repair makes the binding `var`.
+    pub const ASSIGN_TO_IMMUTABLE: &str = "W0204";
+    /// `break` or `continue` with no enclosing loop — including a loop outside the
+    /// `handle` whose arm it appears in (the repair removes it).
+    pub const LOOP_CONTROL_OUTSIDE_LOOP: &str = "W0205";
+    /// `return` — or `?`, which returns on `Err` / `None` — inside a handler arm.
+    /// Leaving the enclosing function from an arm would unwind through the computation
+    /// the arm is answering; an arm's value is what the `handle` evaluates to instead.
+    pub const RETURN_IN_HANDLER_ARM: &str = "W0206";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is

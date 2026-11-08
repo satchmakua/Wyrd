@@ -1,7 +1,7 @@
 //! A tree-walking interpreter with **one-shot** algebraic effect handlers (§9.3).
 //!
-//! The point of this milestone is not speed — native codegen arrives in Phase 2 — it
-//! is to make the effect semantics real and observable:
+//! The point is not speed — native codegen arrives in Phase 2 — it is to make the
+//! language's semantics real and observable:
 //!
 //! - **No ambient authority (§9.4).** The interpreter never reads a global clock or
 //!   RNG. `clock.now()` and `random.next_u64()` are *performances* that travel out to
@@ -9,37 +9,37 @@
 //!   the ones user code does not catch (§9.3).
 //! - **Handlers give effects their meaning.** Seeding, mocking, tracing, and the
 //!   journal's own record/replay are the same mechanism — swap the handler, keep the
-//!   code. `with_seed` in the tests is exactly the design's example.
-//! - **Continuations are one-shot.** A handler resumes at most once. `wyrd-check`
-//!   enforces that statically (`W0202`/`W0203`), which lets the interpreter implement
-//!   resumption without capturing a continuation at all: a tail `resume(v)` *is* "the
-//!   performance evaluates to `v`".
-//!
-//! ## Honest boundaries (M4)
-//!
-//! - **Handler arms must resume.** Abortive handlers — answering a performance by
-//!   discarding the rest of the computation — need unwinding machinery this milestone
-//!   does not build. Arms are tail-resumptive, which covers seeding, mocking, and
-//!   virtualized clocks; `wyrd-check` rejects the rest rather than mis-running it.
-//! - **Values are scalars, strings, and lists.** Structs, enums, and closures need the
-//!   type checker that can describe them.
-//! - **Evaluation is bounded** by a step limit and a call-depth limit, so a
-//!   non-terminating program yields a diagnostic instead of hanging the toolchain.
+//!   code.
+//! - **Continuations are one-shot.** An arm either resumes the performance once —
+//!   `resume(v)` in tail position, which `wyrd-check` enforces (`W0202`/`W0203`) — or
+//!   finishes without resuming, which **aborts** the handled computation: the `handle`
+//!   expression evaluates to the arm's value. Neither needs a captured continuation,
+//!   which is why a tree-walker can implement both exactly.
+//! - **Values have value semantics** with copy-on-write sharing (see [`value`]).
+//! - **Integer arithmetic is checked**: overflow and division by zero are errors.
+//! - **Evaluation is bounded** by a step limit and a call-depth limit, and runs on a
+//!   dedicated thread whose stack is sized for that depth, so deep recursion works and
+//!   runaway recursion yields a diagnostic instead of crashing the toolchain.
 
 pub mod broker;
 pub mod effects;
+mod ops;
+mod stdlib;
 pub mod value;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
+use wyrd_check::prelude;
 use wyrd_syntax::ast::{
-    BinOp, Block, Expr, FnBody, HandlerArm, Item, Lit, Module, Stmt, Type, UnOp,
+    Arg, Arm, AssignOp, BinOp, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Item, Module,
+    Stmt, Type,
 };
 use wyrd_syntax::Span;
 
 pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
-pub use value::{EvalError, EvalResult, RuntimeError, Value};
+pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// How a run is configured. Determinism is a *configuration*, recorded once, from
 /// which draws are re-derived (§13.2) — not a per-draw recording.
@@ -52,14 +52,14 @@ pub struct RunConfig {
     pub clock_start_ms: i64,
     /// Maximum evaluation steps before giving up.
     pub step_limit: u64,
-    /// Maximum Wyrd call depth.
-    ///
-    /// Deliberately conservative: one Wyrd frame costs several native frames
-    /// (`call_named` → `eval_block` → `eval` → `eval_call` → …), and a native stack
-    /// overflow is a fatal, uncatchable abort — strictly worse than a diagnostic. The
-    /// bound is set to survive the smallest stack the toolchain runs on (a 2 MiB test
-    /// thread) with margin, and is raisable per run for programs that need it.
+    /// Maximum Wyrd call depth. The interpreter thread's stack is sized from this, so
+    /// raising it is safe: a tree-walker recurses natively, and a native stack
+    /// overflow would be a fatal abort rather than a diagnostic.
     pub depth_limit: usize,
+    /// The interpreter thread's stack size, overriding the size derived from
+    /// `depth_limit` — for hosts with tight memory limits. Whatever the size, running
+    /// out stops evaluation with a diagnostic, never a crash.
+    pub stack_bytes: Option<usize>,
 }
 
 impl Default for RunConfig {
@@ -68,9 +68,29 @@ impl Default for RunConfig {
             seed: 0,
             clock_start_ms: 0,
             step_limit: 10_000_000,
-            depth_limit: 64,
+            depth_limit: 20_000,
+            stack_bytes: None,
         }
     }
+}
+
+/// Native stack reserved per permitted Wyrd call. One Wyrd call is several native
+/// frames (`call_named` → `eval_block` → `eval` → `eval_call` → …): about 4–7 KiB in
+/// the optimized interpreter, measured, so this is roughly twice the worst case seen.
+/// The guard in [`Interpreter::tick`] covers shapes that need more.
+const STACK_PER_CALL: usize = 16 * 1024;
+/// The derived stack size stays within these bounds, whatever the depth limit. It is
+/// reserved address space; pages are committed only as deep recursion touches them.
+const MIN_STACK: usize = 64 * 1024 * 1024;
+const MAX_STACK: usize = 2 * 1024 * 1024 * 1024;
+/// Stack kept free below the guard: room for the frames between two guard checks and
+/// for the thread's own start-up frames.
+const STACK_MARGIN: usize = 4 * 1024 * 1024;
+
+/// An address on the current native stack. Only compared, never dereferenced.
+fn stack_position() -> usize {
+    let marker = 0u8;
+    std::ptr::addr_of!(marker).addr()
 }
 
 /// What a completed run produced.
@@ -91,42 +111,121 @@ pub struct Run {
 /// Returns a [`RuntimeError`] if the entry point is missing, evaluation fails, or a
 /// bound (steps, depth) is exceeded.
 pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run, RuntimeError> {
-    let mut interp = Interpreter::new(module, config);
-    let roots = interp.root_grants(entry);
-    let value = match interp.call_named(entry, roots, module.span) {
-        Ok(value) => value,
-        Err(mut failure) => {
-            failure.output = interp.output;
-            return Err(failure);
-        }
-    };
-    Ok(Run {
-        value,
-        output: interp.output,
-        performances: interp.performances,
+    let stack = config.stack_bytes.unwrap_or_else(|| {
+        config
+            .depth_limit
+            .saturating_mul(STACK_PER_CALL)
+            .clamp(MIN_STACK, MAX_STACK)
+    });
+    let internal = |message: String| RuntimeError::new(EvalError::Other(message), module.span);
+    std::thread::scope(|scope| {
+        let handle = std::thread::Builder::new()
+            .name("wyrd-eval".into())
+            .stack_size(stack)
+            .spawn_scoped(scope, || run_here(module, entry, config, stack))
+            .map_err(|e| internal(format!("could not start the interpreter thread: {e}")))?;
+        handle
+            .join()
+            .unwrap_or_else(|_| Err(internal("the interpreter panicked".to_string())))
     })
 }
 
-/// A handler installed by a `handle` expression.
-struct HandlerFrame {
-    arms: Vec<HandlerArm>,
-    /// The environment captured where the handler was installed, so an arm body sees
-    /// the bindings lexically around its `handle`.
-    env: Vec<HashMap<String, Value>>,
+/// The body of [`run_module`], on whatever thread calls it.
+fn run_here(
+    module: &Module,
+    entry: &str,
+    config: RunConfig,
+    stack: usize,
+) -> Result<Run, RuntimeError> {
+    let mut interp = Interpreter::new(module, config);
+    interp.stack_budget = stack.saturating_sub(STACK_MARGIN);
+    let roots = interp.root_grants(entry);
+    let outcome = interp.call_named(entry, roots, module.span);
+    let mut failure = match outcome {
+        Ok(value) => {
+            return Ok(Run {
+                value,
+                output: interp.output,
+                performances: interp.performances,
+            })
+        }
+        Err(Flow::Fail(failure)) => failure,
+        Err(Flow::Return(_) | Flow::Break | Flow::Continue | Flow::Abort { .. }) => {
+            RuntimeError::new(
+                EvalError::Other("control flow escaped the entry point".into()),
+                module.span,
+            )
+        }
+    };
+    failure.output = interp.output;
+    Err(failure)
 }
 
+/// Why evaluation stopped before producing a value. Everything but `Fail` is ordinary
+/// control flow, caught by the construct it belongs to.
+#[derive(Debug)]
+enum Flow {
+    /// A runtime failure; propagates to the top.
+    Fail(RuntimeError),
+    /// `return v` (or `?` on an `Err` / `None`), caught by the enclosing call.
+    Return(Value),
+    /// `break` / `continue`, caught by the innermost loop.
+    Break,
+    Continue,
+    /// A handler arm finished without resuming: unwind to the `handle` that installed
+    /// it, which then evaluates to `value`.
+    Abort {
+        handler: u64,
+        value: Value,
+    },
+}
+
+impl From<RuntimeError> for Flow {
+    fn from(error: RuntimeError) -> Self {
+        Flow::Fail(error)
+    }
+}
+
+type Flowing = Result<Value, Flow>;
+
+fn fail(error: EvalError, span: Span) -> Flow {
+    Flow::Fail(RuntimeError::new(error, span))
+}
+
+fn other(message: impl Into<String>, span: Span) -> Flow {
+    fail(EvalError::Other(message.into()), span)
+}
+
+/// A handler installed by a `handle` expression.
+struct HandlerFrame<'a> {
+    /// Distinguishes this installation from every other, so an aborting arm unwinds to
+    /// exactly the `handle` that installed it.
+    id: u64,
+    arms: &'a [HandlerArm],
+    /// The environment where the handler was installed, so an arm body sees the
+    /// bindings lexically around its `handle`.
+    env: Vec<Scope>,
+}
+
+type Scope = HashMap<String, Value>;
+
 struct Interpreter<'a> {
-    /// Top-level functions by name.
-    fns: HashMap<String, &'a Item>,
-    /// Lexical scopes; the last is innermost.
-    env: Vec<HashMap<String, Value>>,
-    handlers: Vec<HandlerFrame>,
-    /// One entry per handler arm currently being evaluated, counting how many times
-    /// its `resume` has been used — so a second resumption is caught even if the
-    /// static check was bypassed (defence in depth for the one-shot rule).
-    resume_stack: Vec<u32>,
-    /// Declared capabilities: name -> the operations it authorizes.
+    fns: HashMap<&'a str, (&'a FnSig, &'a FnBody)>,
+    /// Declared enums: name → (variant, payload arity).
+    enums: HashMap<&'a str, Vec<(&'a str, usize)>>,
+    /// Declared structs: name → field names, in declaration order.
+    structs: HashMap<&'a str, Vec<&'a str>>,
+    /// Declared capabilities: name → the operations it authorizes.
     capabilities: BTreeMap<String, BTreeSet<String>>,
+    /// Lexical scopes; the last is innermost.
+    env: Vec<Scope>,
+    handlers: Vec<HandlerFrame<'a>>,
+    next_handler: u64,
+    /// One entry per handler arm being evaluated, counting its `resume`s — so a second
+    /// resumption is caught even if the static check was bypassed (defence in depth
+    /// for the one-shot rule). Cleared across a call: a callee cannot resume its
+    /// caller's continuation.
+    resume_stack: Vec<u32>,
     /// Authority lives here, not in the values that reference it (§9.4).
     broker: Broker,
     rng: SplitMix64,
@@ -135,74 +234,120 @@ struct Interpreter<'a> {
     steps: u64,
     depth: usize,
     performances: u64,
+    /// Where the interpreter thread's stack began, and how much of it evaluation may
+    /// use before it stops with a diagnostic instead of overflowing.
+    stack_base: usize,
+    stack_budget: usize,
 }
 
 impl<'a> Interpreter<'a> {
     fn new(module: &'a Module, config: RunConfig) -> Self {
         let mut fns = HashMap::new();
-        for item in &module.items {
-            if let Item::Fn { sig, .. } = item {
-                fns.insert(sig.name.text.clone(), item);
-            }
-        }
+        let mut enums = HashMap::new();
+        let mut structs = HashMap::new();
         let mut capabilities = BTreeMap::new();
         for item in &module.items {
-            if let Item::Capability {
-                name, operations, ..
-            } = item
-            {
-                capabilities.insert(
-                    name.text.clone(),
-                    operations.iter().map(|op| op.name.text.clone()).collect(),
-                );
+            match item {
+                Item::Fn { sig, body, .. } => {
+                    fns.insert(sig.name.text.as_str(), (sig, body));
+                }
+                Item::Enum { name, variants, .. } => {
+                    let variants = variants
+                        .iter()
+                        .map(|v| (v.name.text.as_str(), v.payload.len()))
+                        .collect();
+                    enums.insert(name.text.as_str(), variants);
+                }
+                Item::Struct { name, fields, .. } => {
+                    let fields = fields.iter().map(|f| f.name.text.as_str()).collect();
+                    structs.insert(name.text.as_str(), fields);
+                }
+                Item::Capability {
+                    name, operations, ..
+                } => {
+                    capabilities.insert(
+                        name.text.clone(),
+                        operations.iter().map(|op| op.name.text.clone()).collect(),
+                    );
+                }
+                Item::Use { .. } | Item::Trait { .. } => {}
             }
         }
         Self {
             fns,
+            enums,
+            structs,
             capabilities,
-            broker: Broker::new(),
-            env: vec![HashMap::new()],
+            env: vec![Scope::new()],
             handlers: Vec::new(),
+            next_handler: 0,
             resume_stack: Vec::new(),
+            broker: Broker::new(),
             rng: SplitMix64::new(config.seed),
             config,
             output: Vec::new(),
             steps: 0,
             depth: 0,
             performances: 0,
+            stack_base: stack_position(),
+            stack_budget: usize::MAX,
         }
     }
 
-    fn tick(&mut self, span: Span) -> Result<(), RuntimeError> {
+    /// Charge one evaluation step, and stop cleanly if the step limit is spent or the
+    /// native stack is nearly exhausted. A tree-walker recurses natively, so without
+    /// the second check a deep enough program would abort the whole process.
+    fn tick(&mut self, span: Span) -> Result<(), Flow> {
         self.steps += 1;
         if self.steps > self.config.step_limit {
-            return Err(err(EvalError::StepLimit(self.config.step_limit), span));
+            return Err(fail(EvalError::StepLimit(self.config.step_limit), span));
+        }
+        if self.stack_base.abs_diff(stack_position()) > self.stack_budget {
+            return Err(fail(EvalError::StackExhausted(self.depth), span));
         }
         Ok(())
     }
 
-    fn lookup(&self, name: &str) -> Option<Value> {
-        self.env.iter().rev().find_map(|s| s.get(name).cloned())
+    // --- Environment ------------------------------------------------------------
+
+    fn lookup(&self, name: &str) -> Option<&Value> {
+        self.env.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    /// Assign to the innermost scope that already binds `name`, else bind it here.
+    fn lookup_mut(&mut self, name: &str) -> Option<&mut Value> {
+        self.env
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(name))
+    }
+
     fn bind(&mut self, name: &str, value: Value) {
         if let Some(scope) = self.env.last_mut() {
             scope.insert(name.to_string(), value);
         }
     }
 
+    /// The declared enum a bare name refers to, unless a local shadows it.
+    fn enum_named(&self, expr: &Expr) -> Option<&'a str> {
+        let Expr::Name { ident, .. } = expr else {
+            return None;
+        };
+        if self.lookup(&ident.text).is_some() {
+            return None;
+        }
+        self.enums
+            .get_key_value(ident.text.as_str())
+            .map(|(name, _)| *name)
+    }
+
     // --- Calls ------------------------------------------------------------------
 
-    fn call_named(&mut self, name: &str, args: Vec<Value>, span: Span) -> EvalResult {
-        let Some(item) = self.fns.get(name).copied() else {
-            return Err(err(EvalError::Unbound(name.to_string()), span));
-        };
-        let Item::Fn { sig, body, .. } = item else {
-            return Err(err(EvalError::Unbound(name.to_string()), span));
+    fn call_named(&mut self, name: &str, args: Vec<Value>, span: Span) -> Flowing {
+        let Some(&(sig, body)) = self.fns.get(name) else {
+            return Err(fail(EvalError::Unbound(name.to_string()), span));
         };
         if sig.params.len() != args.len() {
-            return Err(err(
+            return Err(fail(
                 EvalError::Arity {
                     name: name.to_string(),
                     expected: sig.params.len(),
@@ -212,8 +357,8 @@ impl<'a> Interpreter<'a> {
             ));
         }
         let FnBody::Block { block } = body else {
-            return Err(err(
-                EvalError::Other(format!("`{name}` has no body to run")),
+            return Err(other(
+                format!("`{name}` is a hole (`= ???`) with no body to run"),
                 span,
             ));
         };
@@ -221,19 +366,54 @@ impl<'a> Interpreter<'a> {
         self.depth += 1;
         if self.depth > self.config.depth_limit {
             self.depth -= 1;
-            return Err(err(EvalError::StackOverflow(self.config.depth_limit), span));
+            return Err(fail(
+                EvalError::StackOverflow(self.config.depth_limit),
+                span,
+            ));
         }
         // A function body sees its parameters and the globals, never the caller's
         // locals: swap in a fresh environment for the duration of the call.
-        let mut frame = HashMap::new();
-        for (param, value) in sig.params.iter().zip(args) {
-            frame.insert(param.name.text.clone(), value);
-        }
-        let saved = std::mem::replace(&mut self.env, vec![frame]);
+        let frame: Scope = sig
+            .params
+            .iter()
+            .map(|p| p.name.text.clone())
+            .zip(args)
+            .collect();
+        let saved_env = std::mem::replace(&mut self.env, vec![frame]);
+        let saved_resumes = std::mem::take(&mut self.resume_stack);
         let result = self.eval_block(block);
-        self.env = saved;
+        self.resume_stack = saved_resumes;
+        self.env = saved_env;
         self.depth -= 1;
-        result
+        match result {
+            Ok(value) | Err(Flow::Return(value)) => Ok(value),
+            Err(Flow::Break | Flow::Continue) => Err(other(
+                "`break` / `continue` escaped the function it appears in",
+                span,
+            )),
+            Err(flow) => Err(flow),
+        }
+    }
+
+    fn call_value(&mut self, callee: &Value, args: Vec<Value>, span: Span) -> Flowing {
+        match callee {
+            Value::Fn { name } => {
+                let name = name.clone();
+                self.call_named(&name, args, span)
+            }
+            other_value => Err(other(
+                format!("a {} is not callable", other_value.type_name()),
+                span,
+            )),
+        }
+    }
+
+    fn eval_args(&mut self, args: &'a [Arg]) -> Result<Vec<Value>, Flow> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.eval(&arg.value)?);
+        }
+        Ok(values)
     }
 
     /// The entry point receives root grants; everything downstream receives authority
@@ -242,14 +422,14 @@ impl<'a> Interpreter<'a> {
     /// Only the runtime can mint a root capability — there is no surface syntax for
     /// forging one, which is what makes authority unforgeable rather than conventional.
     fn root_grants(&mut self, entry: &str) -> Vec<Value> {
-        let Some(Item::Fn { sig, .. }) = self.fns.get(entry).copied() else {
+        let Some(&(sig, _)) = self.fns.get(entry) else {
             return Vec::new();
         };
-        let params: Vec<_> = sig.params.iter().map(|p| p.ty.clone()).collect();
-        params
+        sig.params
             .iter()
-            .map(|ty| {
-                let cap = ty
+            .map(|param| {
+                let cap = param
+                    .ty
                     .as_ref()
                     .and_then(|t| capability_name(t, &self.capabilities));
                 match cap {
@@ -265,6 +445,298 @@ impl<'a> Interpreter<'a> {
             .collect()
     }
 
+    fn eval_call(&mut self, callee: &'a Expr, args: &'a [Arg], span: Span) -> Flowing {
+        match callee {
+            Expr::Name { ident, .. } => self.call_by_name(&ident.text, args, span),
+            Expr::Field { base, field, .. } => {
+                self.call_dotted(callee, base, &field.text, args, span)
+            }
+            _ => {
+                let target = self.eval(callee)?;
+                let values = self.eval_args(args)?;
+                self.call_value(&target, values, span)
+            }
+        }
+    }
+
+    fn call_by_name(&mut self, name: &str, args: &'a [Arg], span: Span) -> Flowing {
+        if self.lookup(name).is_none() {
+            match name {
+                "resume" => return self.resume(args, span),
+                "Ok" | "Err" | "Some" => {
+                    let mut values = self.eval_args(args)?;
+                    if values.len() != 1 {
+                        return Err(fail(
+                            EvalError::Arity {
+                                name: name.to_string(),
+                                expected: 1,
+                                got: values.len(),
+                            },
+                            span,
+                        ));
+                    }
+                    let value = values.remove(0);
+                    return Ok(match name {
+                        "Ok" => Value::ok(value),
+                        "Err" => Value::err(value),
+                        _ => Value::some(value),
+                    });
+                }
+                _ => {}
+            }
+        }
+        let values = self.eval_args(args)?;
+        match self.lookup(name).cloned() {
+            Some(target) => self.call_value(&target, values, span),
+            // A module's own function of the same name wins over the prelude's.
+            None if !self.fns.contains_key(name) && prelude::function(name).is_some() => {
+                Self::call_builtin(name, &values, span)
+            }
+            None => self.call_named(name, values, span),
+        }
+    }
+
+    /// A prelude function. A wrong argument count is reported against the prelude's
+    /// own signature.
+    fn call_builtin(path: &str, args: &[Value], span: Span) -> Flowing {
+        match stdlib::call_function(path, args) {
+            Some(result) => result.map_err(|e| fail(e, span)),
+            None => Err(fail(
+                EvalError::Arity {
+                    name: path.to_string(),
+                    expected: prelude::function(path)
+                        .and_then(|f| f.arity.first().copied())
+                        .unwrap_or(0),
+                    got: args.len(),
+                },
+                span,
+            )),
+        }
+    }
+
+    /// `a.b(args)`: an effect operation, a variant constructor, a capability
+    /// operation, or a method on a value — tried in that order.
+    fn call_dotted(
+        &mut self,
+        callee: &'a Expr,
+        base: &'a Expr,
+        field: &str,
+        args: &'a [Arg],
+        span: Span,
+    ) -> Flowing {
+        // An ambient effect operation: `random.next_u64()`, `io.print(x)`, … — unless a
+        // local of the same name as the effect shadows it.
+        if let Some(path) = dotted_path(callee) {
+            let root = path.split('.').next().unwrap_or_default();
+            if effects::is_operation(&path) && self.lookup(root).is_none() {
+                let values = self.eval_args(args)?;
+                return self.perform(&path, values, span);
+            }
+        }
+        // `Shape.Circle(2.0)`: a variant with a payload.
+        if let Some(owner) = self.enum_named(base) {
+            let values = self.eval_args(args)?;
+            return self.variant(owner, field, values, span);
+        }
+        // `json.parse(s)`, `Map.new()`: a prelude function, unless a local shadows
+        // the namespace.
+        if let Some(path) = dotted_path(callee) {
+            let root = path.split('.').next().unwrap_or_default();
+            if prelude::function(&path).is_some() && self.lookup(root).is_none() {
+                let values = self.eval_args(args)?;
+                return Self::call_builtin(&path, &values, span);
+            }
+        }
+        // `xs.push(x)`: a mutating method writes through the variable it is called on.
+        if self.mutable_receiver(base, field) {
+            let values = self.eval_args(args)?;
+            return self.mutate_in_place(base, field, &values, span);
+        }
+        let receiver = self.eval(base)?;
+        if let Value::Capability { name, id } = &receiver {
+            return self.capability_op(name, *id, field, args, span);
+        }
+        let values = self.eval_args(args)?;
+        self.call_method(&receiver, field, &values, span)
+    }
+
+    /// Whether `base` is a variable (or a field of one) currently holding a value with
+    /// a mutating prelude method called `name`.
+    fn mutable_receiver(&self, base: &Expr, name: &str) -> bool {
+        if !prelude::is_mutating_method(name) {
+            return false;
+        }
+        let mut fields = Vec::new();
+        let Some(root) = place_path(base, &mut fields) else {
+            return false;
+        };
+        self.lookup(root)
+            .and_then(|value| field_ref(value, &fields))
+            .and_then(|value| stdlib::method(value, name))
+            .is_some_and(|m| m.mutating)
+    }
+
+    /// Run a mutating method on the slot `base` names. The arguments are evaluated
+    /// first, and nothing else holds the collection while it is written, so an
+    /// unshared list or map is updated in place rather than copied.
+    fn mutate_in_place(&mut self, base: &Expr, name: &str, args: &[Value], span: Span) -> Flowing {
+        let mut fields = Vec::new();
+        let Some(root) = place_path(base, &mut fields) else {
+            return Err(other("a mutating method needs a variable to write", span));
+        };
+        let Some(slot) = self.lookup_mut(root) else {
+            return Err(fail(EvalError::Unbound(root.to_string()), span));
+        };
+        let slot = field_slot(slot, &fields).map_err(|e| other(e, span))?;
+        let expected = stdlib::method(slot, name).map(|m| m.arity);
+        if let Some(arities) = expected {
+            if !arities.contains(&args.len()) {
+                return Err(fail(
+                    EvalError::Arity {
+                        name: name.to_string(),
+                        expected: arities.first().copied().unwrap_or(0),
+                        got: args.len(),
+                    },
+                    span,
+                ));
+            }
+        }
+        let type_name = slot.type_name().to_string();
+        match stdlib::call_mutating(slot, name, args) {
+            Some(result) => result.map_err(|e| fail(e, span)),
+            None => Err(other(
+                format!("`.{name}` is not a method of {type_name}"),
+                span,
+            )),
+        }
+    }
+
+    /// A non-mutating prelude method on a value.
+    fn call_method(&mut self, receiver: &Value, name: &str, args: &[Value], span: Span) -> Flowing {
+        let Some(sig) = stdlib::method(receiver, name) else {
+            return Err(other(
+                format!("`.{name}` is not a method of {}", receiver.type_name()),
+                span,
+            ));
+        };
+        if !sig.arity.contains(&args.len()) {
+            return Err(fail(
+                EvalError::Arity {
+                    name: name.to_string(),
+                    expected: sig.arity.first().copied().unwrap_or(0),
+                    got: args.len(),
+                },
+                span,
+            ));
+        }
+        if sig.mutating {
+            return Err(other(
+                format!(
+                    "`{name}` modifies its receiver, so it must be called on a variable or a \
+                     field of one"
+                ),
+                span,
+            ));
+        }
+        if stdlib::is_higher_order(name) {
+            return self.higher_order(receiver, name, &args[0], span);
+        }
+        match stdlib::call_pure(receiver, name, args) {
+            Some(result) => result.map_err(|e| fail(e, span)),
+            None => Err(other(
+                format!("`.{name}` is not a method of {}", receiver.type_name()),
+                span,
+            )),
+        }
+    }
+
+    /// `map`, `filter`, `any`, `all`, `sorted_by`: list methods that call a function
+    /// for each item.
+    fn higher_order(&mut self, receiver: &Value, name: &str, f: &Value, span: Span) -> Flowing {
+        let Value::List { items } = receiver else {
+            return Err(other(
+                format!("`.{name}` is not a method of {}", receiver.type_name()),
+                span,
+            ));
+        };
+        if !matches!(f, Value::Fn { .. }) {
+            return Err(other(
+                format!("`{name}` needs a function, got {}", f.type_name()),
+                span,
+            ));
+        }
+        match name {
+            "map" => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    out.push(self.call_value(f, vec![item.clone()], span)?);
+                }
+                Ok(Value::list(out))
+            }
+            "filter" => {
+                let mut out = Vec::new();
+                for item in items.iter() {
+                    if self.predicate(f, item, name, span)? {
+                        out.push(item.clone());
+                    }
+                }
+                Ok(Value::list(out))
+            }
+            "any" | "all" => {
+                let want = name == "any";
+                for item in items.iter() {
+                    if self.predicate(f, item, name, span)? == want {
+                        return Ok(Value::bool(want));
+                    }
+                }
+                Ok(Value::bool(!want))
+            }
+            _ => {
+                let mut keyed = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    keyed.push((self.call_value(f, vec![item.clone()], span)?, item.clone()));
+                }
+                stdlib::sort_keyed(&mut keyed, |(key, _)| key).map_err(|e| fail(e, span))?;
+                Ok(Value::list(
+                    keyed.into_iter().map(|(_, item)| item).collect(),
+                ))
+            }
+        }
+    }
+
+    fn predicate(&mut self, f: &Value, item: &Value, name: &str, span: Span) -> Result<bool, Flow> {
+        match self.call_value(f, vec![item.clone()], span)? {
+            Value::Bool { value } => Ok(value),
+            other_value => Err(other(
+                format!(
+                    "the function given to `{name}` must return a Bool, got {}",
+                    other_value.type_name()
+                ),
+                span,
+            )),
+        }
+    }
+
+    fn variant(&self, owner: &str, name: &str, payload: Vec<Value>, span: Span) -> Flowing {
+        let Some(variants) = self.enums.get(owner) else {
+            return Err(fail(EvalError::Unbound(owner.to_string()), span));
+        };
+        let Some(&(_, arity)) = variants.iter().find(|(v, _)| *v == name) else {
+            return Err(other(format!("`{owner}` has no variant `{name}`"), span));
+        };
+        if arity != payload.len() {
+            return Err(fail(
+                EvalError::Arity {
+                    name: format!("{owner}.{name}"),
+                    expected: arity,
+                    got: payload.len(),
+                },
+                span,
+            ));
+        }
+        Ok(Value::variant(owner, name, payload))
+    }
+
     /// Dispatch an operation on a capability value through the broker.
     ///
     /// `narrow` / `metered` / `revoke` are the three governing operations (§9.4);
@@ -275,17 +747,15 @@ impl<'a> Interpreter<'a> {
         cap_name: &str,
         id: usize,
         op: &str,
-        args: &[wyrd_syntax::ast::Arg],
+        args: &'a [Arg],
         span: Span,
-    ) -> EvalResult {
+    ) -> Flowing {
         match op {
             "narrow" => {
                 let mut hosts = Vec::new();
-                for arg in args {
-                    if let Value::List { items } = self.eval(&arg.value)? {
-                        for item in items {
-                            hosts.push(item.to_string());
-                        }
+                for value in self.eval_args(args)? {
+                    if let Value::List { items } = value {
+                        hosts.extend(items.iter().map(ToString::to_string));
                     }
                 }
                 let derived = self.broker.narrow(id, &hosts);
@@ -296,8 +766,8 @@ impl<'a> Interpreter<'a> {
             }
             "metered" => {
                 let mut budget = 0u64;
-                for arg in args {
-                    if let Value::Int { value } = self.eval(&arg.value)? {
+                for value in self.eval_args(args)? {
+                    if let Value::Int { value } = value {
                         budget = u64::try_from(value).unwrap_or(0);
                     }
                 }
@@ -321,35 +791,31 @@ impl<'a> Interpreter<'a> {
                         name: cap_name.to_string(),
                         operation: op.to_string(),
                     };
-                    return Err(err(EvalError::Denied(denial.to_string()), span));
+                    return Err(fail(EvalError::Denied(denial.to_string()), span));
                 }
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(self.eval(&arg.value)?);
-                }
+                let values = self.eval_args(args)?;
                 // The target host, where the operation names one — the point at which
                 // an attenuated capability actually bites.
-                let host = values.iter().find_map(|v| match v {
-                    Value::Str { value } => broker::host_of(value),
-                    _ => None,
-                });
+                let host = values
+                    .iter()
+                    .find_map(|v| v.as_str().and_then(broker::host_of));
                 if let Err(denial) = self.broker.authorize(id, host.as_deref()) {
-                    return Err(err(EvalError::Denied(denial.to_string()), span));
+                    return Err(fail(EvalError::Denied(denial.to_string()), span));
                 }
                 self.performances += 1;
                 // Authorized. A handler may answer the operation (mocking, recording);
-                // otherwise this bring-up interpreter reports success without doing
-                // real I/O — Weft performs it for real from Phase 1.
+                // otherwise report success without real I/O — real I/O arrives with
+                // the operator's grants (M8).
                 let path = format!("{cap_name}.{op}");
                 if self.has_handler(&path) {
                     return self.perform(&path, values, span);
                 }
-                Ok(Value::Str {
-                    value: format!("<{path} ok>"),
-                })
+                Ok(Value::str(format!("<{path} ok>")))
             }
         }
     }
+
+    // --- Effects and handlers ---------------------------------------------------
 
     /// Whether any installed handler answers `path`.
     fn has_handler(&self, path: &str) -> bool {
@@ -358,101 +824,137 @@ impl<'a> Interpreter<'a> {
             .any(|frame| frame.arms.iter().any(|a| a.operation.dotted() == path))
     }
 
-    // --- Effect performance -----------------------------------------------------
+    fn eval_handle(&mut self, body: &'a Expr, arms: &'a [HandlerArm]) -> Flowing {
+        let id = self.next_handler;
+        self.next_handler += 1;
+        self.handlers.push(HandlerFrame {
+            id,
+            arms,
+            env: self.env.clone(),
+        });
+        let result = self.eval(body);
+        self.handlers.pop();
+        match result {
+            Err(Flow::Abort { handler, value }) if handler == id => Ok(value),
+            other_result => other_result,
+        }
+    }
 
-    /// Perform an ambient effect operation: find the innermost matching handler, or
-    /// fall back to the interpreter's outermost (Weft-role) handler.
-    fn perform(&mut self, path: &str, args: Vec<Value>, span: Span) -> EvalResult {
+    /// Perform an effect operation: find the innermost matching handler, or fall back
+    /// to the interpreter's outermost (Weft-role) handler.
+    fn perform(&mut self, path: &str, args: Vec<Value>, span: Span) -> Flowing {
         self.performances += 1;
-
-        // Search installed handlers innermost-first.
-        if let Some(index) = self
+        let Some(index) = self
             .handlers
             .iter()
             .rposition(|frame| frame.arms.iter().any(|a| a.operation.dotted() == path))
-        {
-            let arm = self.handlers[index]
-                .arms
-                .iter()
-                .find(|a| a.operation.dotted() == path)
-                .expect("rposition matched this frame")
-                .clone();
-            let mut scope: HashMap<String, Value> = HashMap::new();
-            for (param, value) in arm.params.iter().zip(args) {
-                scope.insert(param.text.clone(), value);
-            }
+        else {
+            return self.default_handler(path, &args, span);
+        };
+        let handler = self.handlers[index].id;
+        let arms = self.handlers[index].arms;
+        let Some(arm) = arms.iter().find(|a| a.operation.dotted() == path) else {
+            return self.default_handler(path, &args, span);
+        };
+        let scope: Scope = arm
+            .params
+            .iter()
+            .map(|p| p.text.clone())
+            .zip(args)
+            .collect();
 
-            // The arm body runs in the handler's *defining* environment, and with the
-            // handler stack truncated below this frame so a handler does not answer
-            // its own performances.
-            let mut arm_env = self.handlers[index].env.clone();
-            arm_env.push(scope);
-            let saved_env = std::mem::replace(&mut self.env, arm_env);
-            let deeper = self.handlers.split_off(index);
+        // The arm body runs in the handler's *defining* environment, and with the
+        // handler stack truncated below this frame so a handler does not answer its
+        // own performances.
+        let mut arm_env = self.handlers[index].env.clone();
+        arm_env.push(scope);
+        let saved_env = std::mem::replace(&mut self.env, arm_env);
+        let deeper = self.handlers.split_off(index);
+        self.resume_stack.push(0);
+        let result = self.eval(&arm.body);
+        let resumed = self.resume_stack.pop().unwrap_or(0) > 0;
+        self.handlers.extend(deeper);
+        self.env = saved_env;
 
-            // `resume(v)` inside the arm evaluates to `v` — sound precisely because
-            // the static check guarantees it is tail-positioned and used once.
-            self.resume_stack.push(0);
-            let result = self.eval(&arm.body);
-            self.resume_stack.pop();
-
-            self.handlers.extend(deeper);
-            self.env = saved_env;
-            return result;
+        match result {
+            // A tail `resume(v)` is exactly "the performance evaluates to `v`" — sound
+            // because the static check guarantees it is tail-positioned and used once.
+            Ok(value) if resumed => Ok(value),
+            // No resume: the handled computation is abandoned, and the `handle`
+            // evaluates to the arm's value.
+            Ok(value) => Err(Flow::Abort { handler, value }),
+            Err(Flow::Return(_) | Flow::Break | Flow::Continue) => Err(other(
+                "control flow cannot leave a handler arm except by resuming or finishing",
+                span,
+            )),
+            Err(flow) => Err(flow),
         }
+    }
 
-        self.default_handler(path, &args, span)
+    fn resume(&mut self, args: &'a [Arg], span: Span) -> Flowing {
+        let Some(uses) = self.resume_stack.last().copied() else {
+            return Err(other("`resume` is only valid inside a handler arm", span));
+        };
+        if uses > 0 {
+            return Err(fail(EvalError::ContinuationReused, span));
+        }
+        if let Some(slot) = self.resume_stack.last_mut() {
+            *slot += 1;
+        }
+        match args.first() {
+            Some(arg) => self.eval(&arg.value),
+            None => Ok(Value::Unit),
+        }
     }
 
     /// Weft's role: the outermost handler for effects nothing else caught (§9.3).
-    fn default_handler(&mut self, path: &str, args: &[Value], span: Span) -> EvalResult {
+    fn default_handler(&mut self, path: &str, args: &[Value], span: Span) -> Flowing {
         match path {
             "random.next_u64" => {
                 let raw = self.rng.next_u64();
-                #[allow(clippy::cast_possible_wrap)]
-                Ok(Value::Int {
-                    value: (raw >> 1) as i64,
-                })
+                Ok(Value::int(i64::try_from(raw >> 1).unwrap_or(i64::MAX)))
             }
             "random.next_int" => {
-                let bound = match args.first() {
-                    Some(Value::Int { value }) => *value,
-                    _ => 0,
-                };
-                Ok(Value::Int {
-                    value: self.rng.next_int(bound),
-                })
+                let bound = args.first().and_then(Value::as_int).unwrap_or(0);
+                Ok(Value::int(self.rng.next_int(bound)))
             }
-            "clock.now" => Ok(Value::Int {
-                value: self.config.clock_start_ms,
-            }),
+            "clock.now" => Ok(Value::int(self.config.clock_start_ms)),
             "io.print" => {
                 let line = args.first().map_or(String::new(), ToString::to_string);
                 self.output.push(line);
                 Ok(Value::Unit)
             }
-            other => Err(err(EvalError::UnhandledEffect(other.to_string()), span)),
+            _ => Err(fail(EvalError::UnhandledEffect(path.to_string()), span)),
         }
     }
 
     // --- Statements and blocks --------------------------------------------------
 
-    fn eval_block(&mut self, block: &Block) -> EvalResult {
-        self.env.push(HashMap::new());
+    fn eval_block(&mut self, block: &'a Block) -> Flowing {
+        self.env.push(Scope::new());
         let result = self.eval_block_inner(block);
         self.env.pop();
         result
     }
 
-    fn eval_block_inner(&mut self, block: &Block) -> EvalResult {
+    fn eval_block_inner(&mut self, block: &'a Block) -> Flowing {
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let { name, value, .. } => {
-                    let v = self.eval(value)?;
-                    self.bind(&name.text, v);
+                    let value = self.eval(value)?;
+                    self.bind(&name.text, value);
                 }
                 Stmt::Expr { expr, .. } => {
                     self.eval(expr)?;
+                }
+                Stmt::Assign {
+                    target,
+                    op,
+                    value,
+                    span,
+                } => {
+                    let value = self.eval(value)?;
+                    self.assign(target, *op, value, *span)?;
                 }
             }
         }
@@ -462,288 +964,343 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// `x = v`, `x.a.b = v`, `x += v`. Writing a field of a shared record copies just
+    /// that record (copy-on-write); no other name sees the change.
+    fn assign(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: Value,
+        span: Span,
+    ) -> Result<(), Flow> {
+        let mut fields = Vec::new();
+        let Some(root) = place_path(target, &mut fields) else {
+            return Err(other(
+                "only a variable or one of its fields can be assigned",
+                span,
+            ));
+        };
+        let Some(slot) = self.lookup_mut(root) else {
+            return Err(fail(EvalError::Unbound(root.to_string()), span));
+        };
+        let slot = field_slot(slot, &fields).map_err(|e| other(e, span))?;
+        let updated = match op {
+            AssignOp::Set => value,
+            AssignOp::Add => ops::compound(BinOp::Add, slot, &value).map_err(|e| fail(e, span))?,
+            AssignOp::Sub => ops::compound(BinOp::Sub, slot, &value).map_err(|e| fail(e, span))?,
+        };
+        *slot = updated;
+        Ok(())
+    }
+
     // --- Expressions ------------------------------------------------------------
 
-    fn eval(&mut self, expr: &Expr) -> EvalResult {
-        self.tick(expr_span(expr))?;
+    fn eval(&mut self, expr: &'a Expr) -> Flowing {
+        self.tick(expr.span())?;
         match expr {
-            Expr::Lit { value, span } => Ok(literal(value, *span)),
-            Expr::Name { ident, span } => self
-                .lookup(&ident.text)
-                // A bare name that is not a local may still be a top-level function,
-                // which is how a function gets passed as a value.
-                .or_else(|| {
-                    self.fns.contains_key(&ident.text).then(|| Value::Fn {
-                        name: ident.text.clone(),
-                    })
-                })
-                .ok_or_else(|| err(EvalError::Unbound(ident.text.clone()), *span)),
+            Expr::Lit { value, span } => ops::literal(value).map_err(|e| fail(e, *span)),
+            Expr::Name { ident, span } => self.eval_name(&ident.text, *span),
+            Expr::Field { base, field, span } => self.eval_field(base, &field.text, *span),
+            Expr::Call { callee, args, span } => self.eval_call(callee, args, *span),
             Expr::Unary { op, expr, span } => {
-                let v = self.eval(expr)?;
-                Self::eval_unary(*op, v, *span)
+                let value = self.eval(expr)?;
+                ops::unary(*op, value).map_err(|e| fail(e, *span))
             }
-            Expr::Binary { op, lhs, rhs, span } => {
-                let l = self.eval(lhs)?;
-                let r = self.eval(rhs)?;
-                Self::eval_binary(*op, &l, &r, *span)
-            }
+            Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span),
+            Expr::Try { expr, span } => self.eval_try(expr, *span),
             Expr::List { elems, .. } => {
                 let mut items = Vec::with_capacity(elems.len());
-                for e in elems {
-                    items.push(self.eval(e)?);
+                for elem in elems {
+                    items.push(self.eval(elem)?);
                 }
-                Ok(Value::List { items })
+                Ok(Value::list(items))
             }
-            Expr::Call { callee, args, span } => self.eval_call(callee, args, *span),
-            Expr::Handle { body, arms, .. } => {
-                self.handlers.push(HandlerFrame {
-                    arms: arms.clone(),
-                    env: self.env.clone(),
-                });
-                let result = self.eval(body);
-                self.handlers.pop();
-                result
-            }
+            Expr::Record { name, fields, span } => self.eval_record(&name.text, fields, *span),
             Expr::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                arms,
+                span,
             } => {
                 let value = self.eval(scrutinee)?;
-                self.eval_match(&value, arms, expr_span(expr))
+                self.eval_match(&value, arms, *span)
             }
-            // `?` on a non-Result value is the identity until `Result` exists as a
-            // runtime value; the type checker is what will give it meaning.
-            Expr::Try { expr, .. } => self.eval(expr),
-            Expr::Field { base, field, span } => {
-                let _ = self.eval(base)?;
-                Err(err(
-                    EvalError::Other(format!(
-                        "field access `.{}` is not supported yet",
-                        field.text
-                    )),
-                    *span,
-                ))
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                if self.condition(cond)? {
+                    self.eval_block(then_block)
+                } else if let Some(other_branch) = else_branch {
+                    self.eval(other_branch)
+                } else {
+                    Ok(Value::Unit)
+                }
             }
-            Expr::Error { span } => Err(err(
-                EvalError::Other("cannot run a program with parse errors".into()),
-                *span,
-            )),
+            Expr::Block { block, .. } => self.eval_block(block),
+            Expr::While { cond, body, .. } => self.eval_while(cond, body),
+            Expr::For {
+                var,
+                iter,
+                body,
+                span,
+                ..
+            } => self.eval_for(&var.text, iter, body, *span),
+            Expr::Return { value, .. } => {
+                let value = match value {
+                    Some(value) => self.eval(value)?,
+                    None => Value::Unit,
+                };
+                Err(Flow::Return(value))
+            }
+            Expr::Break { .. } => Err(Flow::Break),
+            Expr::Continue { .. } => Err(Flow::Continue),
+            Expr::Handle { body, arms, .. } => self.eval_handle(body, arms),
+            Expr::Error { span } => Err(other("cannot run a program with parse errors", *span)),
         }
     }
 
-    fn eval_call(
-        &mut self,
-        callee: &Expr,
-        args: &[wyrd_syntax::ast::Arg],
-        span: Span,
-    ) -> EvalResult {
-        // An ambient effect operation: `random.next_u64()`, `io.print(x)`, …
-        if let Some(path) = dotted_callee(callee) {
-            if effects::is_operation(&path) {
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(self.eval(&arg.value)?);
-                }
-                return self.perform(&path, values, span);
-            }
+    fn eval_name(&mut self, name: &str, span: Span) -> Flowing {
+        if let Some(value) = self.lookup(name) {
+            return Ok(value.clone());
         }
-
-        // An operation on a capability value goes through the broker.
-        if let Expr::Field { base, field, .. } = callee {
-            let receiver = self.eval(base)?;
-            if let Value::Capability { name, id } = receiver {
-                return self.capability_op(&name, id, &field.text, args, span);
-            }
-            return Err(err(
-                EvalError::Other(format!(
-                    "`.{}` is not supported on {}",
-                    field.text,
-                    receiver.type_name()
-                )),
-                span,
-            ));
+        if name == "None" {
+            return Ok(Value::none());
         }
-
-        if let Expr::Name { ident, .. } = callee {
-            // `resume(v)` — answer the suspended performance with `v`.
-            if ident.text == "resume" {
-                let Some(uses) = self.resume_stack.last().copied() else {
-                    return Err(err(
-                        EvalError::Other("`resume` is only valid inside a handler arm".into()),
-                        span,
-                    ));
-                };
-                if uses > 0 {
-                    return Err(err(EvalError::ContinuationReused, span));
-                }
-                if let Some(slot) = self.resume_stack.last_mut() {
-                    *slot += 1;
-                }
-                return match args.first() {
-                    Some(arg) => self.eval(&arg.value),
-                    None => Ok(Value::Unit),
-                };
-            }
-            let mut values = Vec::with_capacity(args.len());
-            for arg in args {
-                values.push(self.eval(&arg.value)?);
-            }
-            // A local holding a function reference is called through it.
-            let target = match self.lookup(&ident.text) {
-                Some(Value::Fn { name }) => name,
-                _ => ident.text.clone(),
-            };
-            return self.call_named(&target, values, span);
+        // A top-level function named bare is a function value.
+        if self.fns.contains_key(name) {
+            return Ok(Value::Fn {
+                name: name.to_string(),
+            });
         }
+        Err(fail(EvalError::Unbound(name.to_string()), span))
+    }
 
-        Err(err(
-            EvalError::Other("only direct calls and effect operations are supported".into()),
+    fn eval_field(&mut self, base: &'a Expr, field: &str, span: Span) -> Flowing {
+        // `Risk.Low`: a payload-free variant of a declared enum.
+        if let Some(owner) = self.enum_named(base) {
+            return self.variant(owner, field, Vec::new(), span);
+        }
+        let value = self.eval(base)?;
+        if let Value::Record { name, fields } = &value {
+            return fields
+                .iter()
+                .find(|(f, _)| &**f == field)
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| other(format!("`{name}` has no field `{field}`"), span));
+        }
+        Err(other(
+            format!("{} has no field `{field}`", value.type_name()),
             span,
         ))
     }
 
-    fn eval_match(
-        &mut self,
-        value: &Value,
-        arms: &[wyrd_syntax::ast::Arm],
-        span: Span,
-    ) -> EvalResult {
-        use wyrd_syntax::ast::Pattern;
-        for arm in arms {
-            match &arm.pattern {
-                Pattern::Wildcard { .. } => return self.eval(&arm.body),
-                Pattern::Lit { value: lit, span } => {
-                    if literal(lit, *span) == *value {
-                        return self.eval(&arm.body);
-                    }
-                }
-                // A bare identifier binds (nullary-variant resolution needs names).
-                Pattern::Ident { ident, .. } => {
-                    self.env.push(HashMap::new());
-                    self.bind(&ident.text, value.clone());
-                    let result = self.eval(&arm.body);
-                    self.env.pop();
-                    return result;
-                }
-                Pattern::Ctor { .. } => {}
+    fn eval_binary(&mut self, op: BinOp, lhs: &'a Expr, rhs: &'a Expr, span: Span) -> Flowing {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            // Short-circuit: the right side runs only when it decides the result.
+            let left = self.boolean(lhs, op)?;
+            if left == (op == BinOp::Or) {
+                return Ok(Value::bool(left));
             }
+            return Ok(Value::bool(self.boolean(rhs, op)?));
         }
-        Err(err(EvalError::NoMatchingArm, span))
+        let l = self.eval(lhs)?;
+        let r = self.eval(rhs)?;
+        ops::binary(op, &l, &r).map_err(|e| fail(e, span))
     }
 
-    fn eval_unary(op: UnOp, v: Value, span: Span) -> EvalResult {
-        match (op, &v) {
-            (UnOp::Neg, Value::Int { value }) => Ok(Value::Int { value: -value }),
-            (UnOp::Neg, Value::Float { value }) => Ok(Value::Float { value: -value }),
-            (UnOp::Not, Value::Bool { value }) => Ok(Value::Bool { value: !value }),
-            // References are transparent in the interpreter: there is no separate
-            // runtime representation for a borrow.
-            (UnOp::Ref | UnOp::RefMut, _) => Ok(v),
-            _ => Err(err(
-                EvalError::Other(format!("cannot apply this operator to {}", v.type_name())),
-                span,
+    fn boolean(&mut self, expr: &'a Expr, op: BinOp) -> Result<bool, Flow> {
+        match self.eval(expr)? {
+            Value::Bool { value } => Ok(value),
+            v => Err(other(
+                format!(
+                    "`{}` needs Bool operands, got {}",
+                    op.symbol(),
+                    v.type_name()
+                ),
+                expr.span(),
             )),
         }
     }
 
-    fn eval_binary(op: BinOp, l: &Value, r: &Value, span: Span) -> EvalResult {
-        use BinOp::{Add, Concat, Div, Eq, Ge, Gt, Le, Lt, Mul, Ne, Rem, Sub};
-        let bad = || {
-            err(
-                EvalError::BadOperands {
-                    op: op.symbol().to_string(),
-                    lhs: l.type_name(),
-                    rhs: r.type_name(),
-                },
-                span,
-            )
-        };
-        match op {
-            Eq => Ok(Value::Bool { value: l == r }),
-            Ne => Ok(Value::Bool { value: l != r }),
-            // `++` renders both sides, so `"n = " ++ 1` works without a cast.
-            Concat => Ok(Value::Str {
-                value: format!("{l}{r}"),
-            }),
-            Lt | Gt | Le | Ge => {
-                let ord = match (l, r) {
-                    (Value::Int { value: a }, Value::Int { value: b }) => a.partial_cmp(b),
-                    (Value::Float { value: a }, Value::Float { value: b }) => a.partial_cmp(b),
-                    (Value::Str { value: a }, Value::Str { value: b }) => a.partial_cmp(b),
-                    _ => return Err(bad()),
-                };
-                let Some(ord) = ord else {
-                    return Ok(Value::Bool { value: false }); // NaN compares false
-                };
-                Ok(Value::Bool {
-                    value: match op {
-                        Lt => ord.is_lt(),
-                        Gt => ord.is_gt(),
-                        Le => ord.is_le(),
-                        _ => ord.is_ge(),
-                    },
-                })
-            }
-            Add | Sub | Mul | Div | Rem => match (l, r) {
-                (Value::Int { value: a }, Value::Int { value: b }) => {
-                    let value = match op {
-                        Add => a.wrapping_add(*b),
-                        Sub => a.wrapping_sub(*b),
-                        Mul => a.wrapping_mul(*b),
-                        Div | Rem if *b == 0 => {
-                            return Err(err(EvalError::Other("division by zero".into()), span))
-                        }
-                        Div => a.wrapping_div(*b),
-                        _ => a.wrapping_rem(*b),
-                    };
-                    Ok(Value::Int { value })
-                }
-                (Value::Float { value: a }, Value::Float { value: b }) => {
-                    let value = match op {
-                        Add => a + b,
-                        Sub => a - b,
-                        Mul => a * b,
-                        Div => a / b,
-                        _ => a % b,
-                    };
-                    Ok(Value::Float { value })
-                }
-                _ => Err(bad()),
-            },
+    fn condition(&mut self, cond: &'a Expr) -> Result<bool, Flow> {
+        match self.eval(cond)? {
+            Value::Bool { value } => Ok(value),
+            v => Err(other(
+                format!("a condition must be a Bool, got {}", v.type_name()),
+                cond.span(),
+            )),
         }
+    }
+
+    /// `e?` — unwrap `Ok` / `Some`, or return the `Err` / `None` from the enclosing
+    /// function (§9.7). Propagation is a return, so it runs no further code here.
+    fn eval_try(&mut self, expr: &'a Expr, span: Span) -> Flowing {
+        let value = self.eval(expr)?;
+        if let Value::Variant {
+            owner,
+            name,
+            payload,
+        } = &value
+        {
+            match (&**owner, &**name) {
+                (value::RESULT, "Ok") | (value::OPTION, "Some") if payload.len() == 1 => {
+                    return Ok(payload[0].clone());
+                }
+                (value::RESULT, "Err") | (value::OPTION, "None") => {
+                    return Err(Flow::Return(value));
+                }
+                _ => {}
+            }
+        }
+        Err(other(
+            format!("`?` needs a Result or an Option, got {}", value.type_name()),
+            span,
+        ))
+    }
+
+    fn eval_record(&mut self, name: &str, inits: &'a [FieldInit], span: Span) -> Flowing {
+        let Some(declared) = self.structs.get(name).cloned() else {
+            return Err(fail(EvalError::Unbound(name.to_string()), span));
+        };
+        let mut given: Vec<(&str, Value)> = Vec::with_capacity(inits.len());
+        for init in inits {
+            if !declared.contains(&init.name.text.as_str()) {
+                return Err(other(
+                    format!("`{name}` has no field `{}`", init.name.text),
+                    init.span,
+                ));
+            }
+            if given.iter().any(|(f, _)| *f == init.name.text) {
+                return Err(other(
+                    format!("field `{}` is given twice", init.name.text),
+                    init.span,
+                ));
+            }
+            let value = self.eval(&init.value)?;
+            given.push((init.name.text.as_str(), value));
+        }
+        // Fields are stored in declaration order, so two literals that list the same
+        // fields differently build equal records.
+        let mut fields = Vec::with_capacity(declared.len());
+        for field in declared {
+            let Some(index) = given.iter().position(|(f, _)| *f == field) else {
+                return Err(other(format!("`{name}` is missing field `{field}`"), span));
+            };
+            let (_, value) = given.swap_remove(index);
+            fields.push((Arc::from(field), value));
+        }
+        Ok(Value::Record {
+            name: name.into(),
+            fields: Arc::new(fields),
+        })
+    }
+
+    fn eval_match(&mut self, value: &Value, arms: &'a [Arm], span: Span) -> Flowing {
+        for arm in arms {
+            let mut bindings = Vec::new();
+            if ops::matches(&arm.pattern, value, &mut bindings) {
+                self.env.push(bindings.into_iter().collect());
+                let result = self.eval(&arm.body);
+                self.env.pop();
+                return result;
+            }
+        }
+        Err(fail(EvalError::NoMatchingArm, span))
+    }
+
+    fn eval_while(&mut self, cond: &'a Expr, body: &'a Block) -> Flowing {
+        while self.condition(cond)? {
+            match self.eval_block(body) {
+                Ok(_) | Err(Flow::Continue) => {}
+                Err(Flow::Break) => break,
+                Err(flow) => return Err(flow),
+            }
+        }
+        Ok(Value::Unit)
+    }
+
+    fn eval_for(&mut self, var: &str, iter: &'a Expr, body: &'a Block, span: Span) -> Flowing {
+        let collection = self.eval(iter)?;
+        let Some(items) = ops::iteration_items(&collection) else {
+            return Err(other(
+                format!("cannot iterate over a {}", collection.type_name()),
+                span,
+            ));
+        };
+        for item in items.iter() {
+            self.env
+                .push(Scope::from([(var.to_string(), item.clone())]));
+            let result = self.eval_block(body);
+            self.env.pop();
+            match result {
+                Ok(_) | Err(Flow::Continue) => {}
+                Err(Flow::Break) => break,
+                Err(flow) => return Err(flow),
+            }
+        }
+        Ok(Value::Unit)
     }
 }
 
-/// The dotted path of a call's callee when it is a chain of field accesses over a
-/// name (`random.next_u64`), else `None`.
-fn dotted_callee(callee: &Expr) -> Option<String> {
-    match callee {
-        Expr::Name { ident, .. } => Some(ident.text.clone()),
+/// The variable an assignment writes and the field path beneath it: `x.a.b` is
+/// `x` with `[a, b]`.
+fn place_path<'e>(target: &'e Expr, fields: &mut Vec<&'e str>) -> Option<&'e str> {
+    match target {
+        Expr::Name { ident, .. } => Some(&ident.text),
         Expr::Field { base, field, .. } => {
-            let base = dotted_callee(base)?;
-            Some(format!("{base}.{}", field.text))
+            let root = place_path(base, fields)?;
+            fields.push(&field.text);
+            Some(root)
         }
         _ => None,
     }
 }
 
-fn literal(lit: &Lit, _span: Span) -> Value {
-    match lit {
-        Lit::Int { text } => Value::Int {
-            value: text.replace('_', "").parse().unwrap_or(0),
-        },
-        Lit::Float { text } => Value::Float {
-            value: text.replace('_', "").parse().unwrap_or(0.0),
-        },
-        Lit::Str { value } => Value::Str {
-            value: value.clone(),
-        },
-        Lit::Bool { value } => Value::Bool { value: *value },
+/// The value `fields` names beneath `value`, without writing anything.
+fn field_ref<'v>(mut value: &'v Value, fields: &[&str]) -> Option<&'v Value> {
+    for field in fields {
+        let Value::Record { fields, .. } = value else {
+            return None;
+        };
+        value = fields
+            .iter()
+            .find(|(f, _)| &**f == *field)
+            .map(|(_, v)| v)?;
     }
+    Some(value)
 }
 
-/// Attach a span to an evaluation error.
-fn err(error: EvalError, span: Span) -> RuntimeError {
-    RuntimeError::new(error, span)
+/// The slot `fields` names beneath `slot`, copying any shared record on the way down.
+fn field_slot<'v>(mut slot: &'v mut Value, fields: &[&str]) -> Result<&'v mut Value, String> {
+    for field in fields {
+        let Value::Record { name, fields } = slot else {
+            return Err(format!("{} has no field `{field}`", slot.type_name()));
+        };
+        let name = Arc::clone(name);
+        slot = match Arc::make_mut(fields)
+            .iter_mut()
+            .find(|(f, _)| &**f == *field)
+        {
+            Some((_, value)) => value,
+            None => return Err(format!("`{name}` has no field `{field}`")),
+        };
+    }
+    Ok(slot)
+}
+
+/// The dotted path of a call's callee when it is a chain of field accesses over a
+/// name (`random.next_u64`), else `None`.
+fn dotted_path(callee: &Expr) -> Option<String> {
+    match callee {
+        Expr::Name { ident, .. } => Some(ident.text.clone()),
+        Expr::Field { base, field, .. } => {
+            let base = dotted_path(base)?;
+            Some(format!("{base}.{}", field.text))
+        }
+        _ => None,
+    }
 }
 
 /// The capability a type names, looking through `&` / `&mut`.
@@ -754,21 +1311,5 @@ fn capability_name(ty: &Type, caps: &BTreeMap<String, BTreeSet<String>>) -> Opti
             caps.contains_key(&name).then_some(name)
         }
         Type::Ref { inner, .. } => capability_name(inner, caps),
-    }
-}
-
-fn expr_span(expr: &Expr) -> Span {
-    match expr {
-        Expr::Lit { span, .. }
-        | Expr::Name { span, .. }
-        | Expr::Field { span, .. }
-        | Expr::Call { span, .. }
-        | Expr::Unary { span, .. }
-        | Expr::Binary { span, .. }
-        | Expr::Try { span, .. }
-        | Expr::List { span, .. }
-        | Expr::Match { span, .. }
-        | Expr::Handle { span, .. }
-        | Expr::Error { span } => *span,
     }
 }

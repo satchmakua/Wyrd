@@ -1,17 +1,28 @@
 //! Runtime values and errors.
+//!
+//! Values have **value semantics** (§9.2): assigning or passing one never lets two
+//! names observe each other's writes. Strings and collections live behind an [`Arc`]
+//! and are copied only when written through a shared handle (copy-on-write), so
+//! passing a large list is O(1) and only the first write after sharing pays for a
+//! copy. `Arc` rather than `Rc` because a run executes on its own thread and hands its
+//! result back.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
-use serde::Serialize;
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Serialize, Serializer};
 use thiserror::Error;
 use wyrd_syntax::Span;
 
+/// The enum name carried by the built-in `Ok` / `Err` variants.
+pub const RESULT: &str = "Result";
+/// The enum name carried by the built-in `Some` / `None` variants.
+pub const OPTION: &str = "Option";
+
 /// A runtime value.
-///
-/// The subset the M4 interpreter evaluates: scalars, strings, and lists. Structs,
-/// enums, and closures arrive with the type checker that can describe them.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Unit,
     Bool {
@@ -24,10 +35,27 @@ pub enum Value {
         value: f64,
     },
     Str {
-        value: String,
+        value: Arc<str>,
     },
     List {
-        items: Vec<Value>,
+        items: Arc<Vec<Value>>,
+    },
+    /// An ordered map. Iteration follows key order, never insertion or hash order, so a
+    /// program that walks a map behaves the same on every run and machine (§16.1).
+    Map {
+        entries: Arc<BTreeMap<Key, Value>>,
+    },
+    /// A record — an instance of a declared `struct`, fields in declaration order.
+    Record {
+        name: Arc<str>,
+        fields: Arc<Vec<(Arc<str>, Value)>>,
+    },
+    /// A variant of an enum: a declared one (`Risk.Low`, `Shape.Circle(2.0)`) or the
+    /// built-in `Result` / `Option`.
+    Variant {
+        owner: Arc<str>,
+        name: Arc<str>,
+        payload: Arc<Vec<Value>>,
     },
     /// A reference to a top-level function, so a function can be passed as an
     /// argument (`with_seed(roll)`) — the shape §9.3's `with_seed` example needs.
@@ -43,10 +71,127 @@ pub enum Value {
     },
 }
 
-impl Value {
-    /// A short type name, for diagnostics.
+/// A map key: the values with a total order that is stable across runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Key {
+    Bool(bool),
+    Int(i64),
+    Str(Arc<str>),
+}
+
+impl Key {
+    /// The key for a value, if the value can be one.
     #[must_use]
-    pub fn type_name(&self) -> &'static str {
+    pub fn from_value(value: &Value) -> Option<Key> {
+        match value {
+            Value::Bool { value } => Some(Key::Bool(*value)),
+            Value::Int { value } => Some(Key::Int(*value)),
+            Value::Str { value } => Some(Key::Str(Arc::clone(value))),
+            _ => None,
+        }
+    }
+
+    /// The key as an ordinary value.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        match self {
+            Key::Bool(value) => Value::Bool { value: *value },
+            Key::Int(value) => Value::Int { value: *value },
+            Key::Str(value) => Value::Str {
+                value: Arc::clone(value),
+            },
+        }
+    }
+}
+
+impl Value {
+    #[must_use]
+    pub fn str(value: impl Into<Arc<str>>) -> Value {
+        Value::Str {
+            value: value.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn int(value: i64) -> Value {
+        Value::Int { value }
+    }
+
+    #[must_use]
+    pub fn bool(value: bool) -> Value {
+        Value::Bool { value }
+    }
+
+    #[must_use]
+    pub fn list(items: Vec<Value>) -> Value {
+        Value::List {
+            items: Arc::new(items),
+        }
+    }
+
+    #[must_use]
+    pub fn map(entries: BTreeMap<Key, Value>) -> Value {
+        Value::Map {
+            entries: Arc::new(entries),
+        }
+    }
+
+    /// A variant of `owner` with the given payload.
+    #[must_use]
+    pub fn variant(owner: &str, name: &str, payload: Vec<Value>) -> Value {
+        Value::Variant {
+            owner: owner.into(),
+            name: name.into(),
+            payload: Arc::new(payload),
+        }
+    }
+
+    #[must_use]
+    pub fn ok(value: Value) -> Value {
+        Value::variant(RESULT, "Ok", vec![value])
+    }
+
+    #[must_use]
+    pub fn err(value: Value) -> Value {
+        Value::variant(RESULT, "Err", vec![value])
+    }
+
+    #[must_use]
+    pub fn some(value: Value) -> Value {
+        Value::variant(OPTION, "Some", vec![value])
+    }
+
+    #[must_use]
+    pub fn none() -> Value {
+        Value::variant(OPTION, "None", Vec::new())
+    }
+
+    /// `Some(value)` when present, `None` otherwise.
+    #[must_use]
+    pub fn option(value: Option<Value>) -> Value {
+        value.map_or_else(Value::none, Value::some)
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::Str { value } => Some(value),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_int(&self) -> Option<i64> {
+        match self {
+            Value::Int { value } => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The type a diagnostic should name: the record or enum name for those, the
+    /// built-in kind otherwise.
+    #[must_use]
+    pub fn type_name(&self) -> &str {
         match self {
             Value::Unit => "Unit",
             Value::Bool { .. } => "Bool",
@@ -54,42 +199,215 @@ impl Value {
             Value::Float { .. } => "Float",
             Value::Str { .. } => "Str",
             Value::List { .. } => "List",
+            Value::Map { .. } => "Map",
+            Value::Record { name, .. } => name,
+            Value::Variant { owner, .. } => owner,
             Value::Fn { .. } => "Fn",
             Value::Capability { .. } => "Capability",
         }
     }
-}
 
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Render for display. A string is shown raw at the top level and quoted inside a
+    /// collection, so `[1, "1"]` stays unambiguous.
+    fn render(&self, f: &mut fmt::Formatter<'_>, nested: bool) -> fmt::Result {
         match self {
             Value::Unit => f.write_str("()"),
             Value::Bool { value } => write!(f, "{value}"),
             Value::Int { value } => write!(f, "{value}"),
-            // `{}` on f64 already round-trips shortest-form in Rust.
-            Value::Float { value } => write!(f, "{value}"),
+            Value::Float { value } => write_float(f, *value),
+            Value::Str { value } if nested => write_quoted(f, value),
             Value::Str { value } => f.write_str(value),
-            Value::Fn { name } => write!(f, "<fn {name}>"),
-            Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
             Value::List { items } => {
                 f.write_str("[")?;
                 for (i, item) in items.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    write!(f, "{item}")?;
+                    item.render(f, true)?;
                 }
                 f.write_str("]")
             }
+            Value::Map { entries } => {
+                f.write_str("{")?;
+                for (i, (key, value)) in entries.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    key.to_value().render(f, true)?;
+                    f.write_str(": ")?;
+                    value.render(f, true)?;
+                }
+                f.write_str("}")
+            }
+            Value::Record { name, fields } => {
+                write!(f, "{name} {{")?;
+                for (i, (field, value)) in fields.iter().enumerate() {
+                    f.write_str(if i == 0 { " " } else { ", " })?;
+                    write!(f, "{field}: ")?;
+                    value.render(f, true)?;
+                }
+                f.write_str(if fields.is_empty() { "}" } else { " }" })
+            }
+            Value::Variant {
+                owner,
+                name,
+                payload,
+            } => {
+                // The built-in variants are written bare in source; declared ones are
+                // qualified (`Risk.Low`), and display mirrors how each is written.
+                if &**owner != RESULT && &**owner != OPTION {
+                    write!(f, "{owner}.")?;
+                }
+                f.write_str(name)?;
+                if !payload.is_empty() {
+                    f.write_str("(")?;
+                    for (i, item) in payload.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        item.render(f, true)?;
+                    }
+                    f.write_str(")")?;
+                }
+                Ok(())
+            }
+            Value::Fn { name } => write!(f, "<fn {name}>"),
+            Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
         }
+    }
+}
+
+/// A float always shows that it is one: `2.0`, not `2`.
+fn write_float(f: &mut fmt::Formatter<'_>, value: f64) -> fmt::Result {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 1e16 {
+        write!(f, "{value:.1}")
+    } else {
+        write!(f, "{value}")
+    }
+}
+
+fn write_quoted(f: &mut fmt::Formatter<'_>, value: &str) -> fmt::Result {
+    f.write_str("\"")?;
+    for c in value.chars() {
+        match c {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\n' => f.write_str("\\n")?,
+            '\t' => f.write_str("\\t")?,
+            '\r' => f.write_str("\\r")?,
+            c => write!(f, "{c}")?,
+        }
+    }
+    f.write_str("\"")
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(f, false)
+    }
+}
+
+/// The `--json` shape of a value: every value is an object tagged with its `kind`,
+/// so a consumer never has to guess (`wyrd.run.v0`, §16.5). Written by hand rather
+/// than derived so the schema is explicit and survives refactors of this enum.
+impl Serialize for Value {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            Value::Unit => map.serialize_entry("kind", "unit")?,
+            Value::Bool { value } => {
+                map.serialize_entry("kind", "bool")?;
+                map.serialize_entry("value", value)?;
+            }
+            Value::Int { value } => {
+                map.serialize_entry("kind", "int")?;
+                map.serialize_entry("value", value)?;
+            }
+            Value::Float { value } => {
+                map.serialize_entry("kind", "float")?;
+                map.serialize_entry("value", value)?;
+            }
+            Value::Str { value } => {
+                map.serialize_entry("kind", "str")?;
+                map.serialize_entry("value", &**value)?;
+            }
+            Value::List { items } => {
+                map.serialize_entry("kind", "list")?;
+                map.serialize_entry("items", &**items)?;
+            }
+            Value::Map { entries } => {
+                map.serialize_entry("kind", "map")?;
+                map.serialize_entry("entries", &Entries(entries))?;
+            }
+            Value::Record { name, fields } => {
+                map.serialize_entry("kind", "record")?;
+                map.serialize_entry("name", &**name)?;
+                map.serialize_entry("fields", &Fields(fields))?;
+            }
+            Value::Variant {
+                owner,
+                name,
+                payload,
+            } => {
+                map.serialize_entry("kind", "variant")?;
+                map.serialize_entry("enum", &**owner)?;
+                map.serialize_entry("name", &**name)?;
+                map.serialize_entry("payload", &**payload)?;
+            }
+            Value::Fn { name } => {
+                map.serialize_entry("kind", "fn")?;
+                map.serialize_entry("name", name)?;
+            }
+            Value::Capability { name, id } => {
+                map.serialize_entry("kind", "capability")?;
+                map.serialize_entry("name", name)?;
+                map.serialize_entry("id", id)?;
+            }
+        }
+        map.end()
+    }
+}
+
+/// Map entries as `[{"key": …, "value": …}, …]` — keys are values, not just strings.
+struct Entries<'a>(&'a BTreeMap<Key, Value>);
+
+impl Serialize for Entries<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for (key, value) in self.0 {
+            seq.serialize_element(&Entry {
+                key: key.to_value(),
+                value,
+            })?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(Serialize)]
+struct Entry<'a> {
+    key: Value,
+    value: &'a Value,
+}
+
+/// Record fields as a JSON object, in declaration order.
+struct Fields<'a>(&'a [(Arc<str>, Value)]);
+
+impl Serialize for Fields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, value) in self.0 {
+            map.serialize_entry(&**name, value)?;
+        }
+        map.end()
     }
 }
 
 /// A runtime failure.
 ///
 /// Recoverable failure in Wyrd is a `Result` value (§9.7); these are the conditions
-/// under which the *interpreter* cannot proceed — the M4 stand-in for the `abort`
-/// effect, which terminates the task and surfaces to supervision (§13.6).
+/// under which the *interpreter* cannot proceed — the stand-in for the `abort` effect,
+/// which terminates the task and surfaces to supervision (§13.6).
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum EvalError {
     #[error("`{0}` is not defined")]
@@ -105,9 +423,13 @@ pub enum EvalError {
     #[error("cannot apply `{op}` to {lhs} and {rhs}")]
     BadOperands {
         op: String,
-        lhs: &'static str,
-        rhs: &'static str,
+        lhs: String,
+        rhs: String,
     },
+    #[error("integer overflow in `{0}`")]
+    Overflow(&'static str),
+    #[error("division by zero")]
+    DivisionByZero,
     #[error("no match arm applied")]
     NoMatchingArm,
     #[error("a continuation was resumed more than once (continuations are one-shot)")]
@@ -116,6 +438,8 @@ pub enum EvalError {
     StepLimit(u64),
     #[error("call stack deeper than {0} frames")]
     StackOverflow(usize),
+    #[error("evaluation nested too deeply for the interpreter's stack (at call depth {0})")]
+    StackExhausted(usize),
     #[error("capability denied: {0}")]
     Denied(String),
     #[error("{0}")]

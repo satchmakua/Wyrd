@@ -127,19 +127,40 @@ source (.wy)
 ```
 
 **Repository layout — a Cargo workspace split by component boundary** (see
-[ADR-0002](docs/adr/0002-rust-cargo-workspace.md)). M0 ships the front of the
-pipeline; later crates are added phase by phase, never empty-scaffolded ahead of
-time.
+[ADR-0002](docs/adr/0002-rust-cargo-workspace.md)). Crates are added phase by phase,
+never created empty ahead of their phase.
 
 ```
 crates/
-  wyrd-store/    content-addressed store primitive (BLAKE3)         → §6.2, §15.1
-  wyrd-syntax/   lexer, tokens, structured diagnostics (repair law) → §6.3, §9.9, §16.2
-  wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere  → §16.5
+  wyrd-store/    content-addressed store primitive (BLAKE3)              → §6.2, §15.1
+  wyrd-syntax/   lexer, parser, AST, canonical form, name erasure,
+                 structured diagnostics (repair law)                    → §6, §9.9, §16.2
+  wyrd-check/    resolution, effect inference, capability possession,
+                 body rules, and the prelude's signatures as data        → §9.3, §9.4
+  wyrd-eval/     tree-walking interpreter: one-shot handlers, the
+                 capability broker, the prelude's implementations        → §9.3, §9.4, §13
+  wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
+  wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere       → §16.5
 examples/
   forecast.wy    the canonical north-star program (§9.9)
+  wordfreq.wy    a complete program: loops, a map, records, sorting
 docs/            the foundational design suite + ADRs
 ```
+
+**Statement boundaries.** Statements need no terminator, so two rules settle where
+one ends, and both exist to stop a line from silently gluing onto the one above:
+
+1. A `(` that begins a line begins a new statement; it never calls the value on the
+   previous line.
+2. A block-like expression (`if`, `match`, `while`, `for`, `handle`, a block) that
+   begins a statement ends it — unless the next token can only continue an
+   expression (`.`, `?`, or an infix operator other than `-` and `&&`). So a loop
+   followed by a line `-1` is two statements, while `match x { … } + 1` is one.
+
+The canonical printer parenthesizes the one shape these rules would change
+(`(if c { 1 } else { 2 }) - 1` as a statement), so `fmt` never alters meaning. These
+rules also make every repair safe to splice: inserting or deleting a statement cannot
+merge its neighbours.
 
 ## 5. Tech stack & key decisions
 
@@ -173,8 +194,23 @@ The load-bearing data structures, all rooted in content addressing:
 - **`Diagnostic` / `Repair`** (`wyrd-syntax`) — diagnostics are **structured values
   first, prose second** (§6.3). Stable codes are a compatibility surface, versioned
   like an ABI (§19.1). Every rejection that has a mechanical fix carries a `Repair`.
-- Coming next: the canonical **AST** (name-erased, hashable), the **definition store**
-  (append-only, hash-keyed), effect **rows**, and **capability** values.
+- **The AST and canonical form** (`wyrd-syntax`) — one canonical rendering per tree
+  (§6.1); a definition's hash is taken over its tree with locals erased to `#N`
+  placeholders, so renaming a local never changes it (§6.2).
+- **Effect rows** (`wyrd-check`) — sorted sets of effect paths, inferred to a least
+  fixpoint and checked against declared `uses` rows (§9.3).
+- **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
+  the broker, which enforces attenuation, metering, and revocation (§9.4).
+- **Runtime values** (`wyrd-eval`) — value semantics throughout (§9.2): assigning or
+  passing a value never lets two names see each other's writes. Strings and
+  collections are shared behind reference counts and copied on first write, so passing
+  a large list is O(1) and an unshared list grows in place. Maps iterate in key order,
+  never hash order, so a run is reproducible (§16.1).
+- **The prelude** — every built-in method and function is a row of data in
+  `wyrd-check` (receiver, arity, whether it mutates); the interpreter implements
+  exactly those rows, and a test fails the build if the two drift apart. Nothing in
+  the prelude performs an effect: reaching the world stays the job of effects and
+  capabilities.
 
 **Design principle:** prefer data-driven representations — the effect vocabulary
 (Appendix B), the diagnostic-code registry, and later the policy language are *data*,
@@ -192,6 +228,10 @@ for adversarial review (§20.3). The ones that bear on early building:
   code — which the early milestones start doing.
 - **Second-class borrows (§9.2, G8).** May not survive contact with real programs; the
   region-scoped extension is designed but held until evidence demands it.
+- **`wyrd fmt` drops comments.** The canonical form is currently comment-free, so
+  `fmt` prints a file's code without its comments. Attaching comments to the tree as
+  trivia, so they survive formatting, is required before `fmt` can safely rewrite
+  files in place.
 - **Whether to build the Weft kernel at all (§20.2.8).** An open *strategic* decision
   at the start of Phase 2, not to be defaulted past. Phase 1 builds the kernel's four
   services behind interfaces an adapter could later satisfy — the cheap hedge.

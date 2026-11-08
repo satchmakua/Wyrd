@@ -39,10 +39,10 @@ use std::collections::HashMap;
 use wyrd_store::ContentHash;
 
 use crate::ast::{
-    Arg, Arm, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern,
-    Stmt,
+    Arg, Arm, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern, Stmt,
 };
 use crate::format::format_item;
+use crate::token::Span;
 
 /// The content hash of a definition: BLAKE3 of its canonical, locally-name-erased
 /// form. Two definitions with the same erased canonical form share this hash; a
@@ -171,6 +171,7 @@ impl Eraser {
                 Param {
                     name: renamed(&p.name, placeholder),
                     ty: p.ty.clone(),
+                    mutable: p.mutable,
                     span: p.span,
                 }
             })
@@ -285,51 +286,12 @@ impl Eraser {
                 span,
             } => Expr::Match {
                 scrutinee: Box::new(self.expr(scrutinee)),
-                // Patterns are kept verbatim (see module docs). An arm's body is erased
-                // in a scope where every name the pattern mentions **shadows** the
-                // enclosing locals — see `mask_pattern` for why that is load-bearing.
-                arms: arms
-                    .iter()
-                    .map(|arm| {
-                        self.push();
-                        self.mask_pattern(&arm.pattern);
-                        let body = self.expr(&arm.body);
-                        self.pop();
-                        Arm {
-                            pattern: arm.pattern.clone(),
-                            body,
-                            span: arm.span,
-                        }
-                    })
-                    .collect(),
+                arms: arms.iter().map(|arm| self.match_arm(arm)).collect(),
                 span: *span,
             },
             Expr::Handle { body, arms, span } => Expr::Handle {
                 body: Box::new(self.expr(body)),
-                // An arm's parameters are ordinary local bindings, so they erase like
-                // `fn` parameters; the operation path is a free name and stays.
-                arms: arms
-                    .iter()
-                    .map(|arm| {
-                        self.push();
-                        let params = arm
-                            .params
-                            .iter()
-                            .map(|p| {
-                                let placeholder = self.bind(&p.text);
-                                renamed(p, placeholder)
-                            })
-                            .collect();
-                        let arm_body = self.expr(&arm.body);
-                        self.pop();
-                        HandlerArm {
-                            operation: arm.operation.clone(),
-                            params,
-                            body: arm_body,
-                            span: arm.span,
-                        }
-                    })
-                    .collect(),
+                arms: arms.iter().map(|arm| self.handler_arm(arm)).collect(),
                 span: *span,
             },
             Expr::If {
@@ -352,26 +314,13 @@ impl Eraser {
                 body: self.block(body),
                 span: *span,
             },
-            // The loop variable is a local binding scoped to the body. The iterable is
-            // evaluated outside that scope, so it erases first.
             Expr::For {
                 var,
+                mutable,
                 iter,
                 body,
                 span,
-            } => {
-                let iter = Box::new(self.expr(iter));
-                self.push();
-                let placeholder = self.bind(&var.text);
-                let body = self.block(body);
-                self.pop();
-                Expr::For {
-                    var: renamed(var, placeholder),
-                    iter,
-                    body,
-                    span: *span,
-                }
-            }
+            } => self.for_loop(var, *mutable, iter, body, *span),
             Expr::Return { value, span } => Expr::Return {
                 value: value.as_ref().map(|v| Box::new(self.expr(v))),
                 span: *span,
@@ -389,10 +338,70 @@ impl Eraser {
                     .collect(),
                 span: *span,
             },
-            Expr::Lit { .. }
-            | Expr::Break { .. }
-            | Expr::Continue { .. }
-            | Expr::Error { .. } => expr.clone(),
+            Expr::Lit { .. } | Expr::Break { .. } | Expr::Continue { .. } | Expr::Error { .. } => {
+                expr.clone()
+            }
+        }
+    }
+
+    /// Patterns are kept verbatim (see module docs). An arm's body is erased in a scope
+    /// where every name the pattern mentions **shadows** the enclosing locals — see
+    /// `mask_pattern` for why that is load-bearing.
+    fn match_arm(&mut self, arm: &Arm) -> Arm {
+        self.push();
+        self.mask_pattern(&arm.pattern);
+        let body = self.expr(&arm.body);
+        self.pop();
+        Arm {
+            pattern: arm.pattern.clone(),
+            body,
+            span: arm.span,
+        }
+    }
+
+    /// A handler arm's parameters are ordinary local bindings, so they erase like `fn`
+    /// parameters; the operation path is a free name and stays.
+    fn handler_arm(&mut self, arm: &HandlerArm) -> HandlerArm {
+        self.push();
+        let params = arm
+            .params
+            .iter()
+            .map(|p| {
+                let placeholder = self.bind(&p.text);
+                renamed(p, placeholder)
+            })
+            .collect();
+        let body = self.expr(&arm.body);
+        self.pop();
+        HandlerArm {
+            operation: arm.operation.clone(),
+            params,
+            body,
+            span: arm.span,
+        }
+    }
+
+    /// The loop variable is a local binding scoped to the body. The iterable is
+    /// evaluated outside that scope, so it erases first.
+    fn for_loop(
+        &mut self,
+        var: &Ident,
+        mutable: bool,
+        iter: &Expr,
+        body: &Block,
+        span: Span,
+    ) -> Expr {
+        let iter = Box::new(self.expr(iter));
+        self.push();
+        let placeholder = self.bind(&var.text);
+        let body = self.block(body);
+        self.pop();
+        Expr::For {
+            var: renamed(var, placeholder),
+            mutable,
+            iter,
+            body,
+            span,
         }
     }
 
