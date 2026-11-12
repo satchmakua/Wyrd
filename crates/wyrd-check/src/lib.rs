@@ -5,33 +5,35 @@
 //! declared `uses` annotation. Per §9.3 effects are **inferred everywhere** and
 //! annotations are authoritative only where written (public boundaries, holes).
 //!
-//! ## What M3 does, and its honest boundaries
+//! ## What it does, and its honest boundaries
 //!
-//! - **Name resolution** is *top-level only*: a symbol table over the module's own
-//!   definitions, enough to resolve intra-module calls and to flag a duplicate
-//!   definition. Locals, imports, and cross-module resolution come later.
-//! - **Effect inference** propagates rows through **first-order intra-module calls**.
-//!   An annotated function's declared row is authoritative for its callers; an
-//!   unannotated function's row is the union of the rows of the module functions it
-//!   calls, computed to a least fixpoint (so mutual recursion converges).
-//! - **External / unresolved calls contribute no effects.** Without stdlib effect
-//!   signatures or name resolution for imports, the row of `api.get(…)` is unknown;
-//!   M3 treats it as empty. This is an **under-approximation**, stated plainly:
-//!   sound effect *checking* of code that calls the outside world needs those
-//!   signatures, which arrive with the standard library. What M3 checks soundly is
-//!   the intra-module effect flow — including the flagship's "body exceeds its
-//!   declared row" rejection, which is driven by a call to an annotated function.
-//! - **Higher-order effect polymorphism** (a row variable for a function-typed
-//!   parameter, §9.3) is not yet modelled — it needs types to identify which
-//!   parameters are functions. Deferred.
-//! - **Type inference/checking** proper is deferred for the same reason: it needs the
-//!   type environment a standard library provides. M3 delivers the *effect* half of
+//! - **Name resolution** covers the module's own definitions: a symbol table enough to
+//!   resolve intra-module calls and to flag a duplicate definition. Imports and
+//!   cross-module resolution come later.
+//! - **Effect inference** charges a body with three things (see `collect`): the effects
+//!   it performs directly — ambient operations such as `io.print(…)` and operations on
+//!   a capability such as `api.get(url)` — the rows of the module functions it calls,
+//!   and the rows of the module functions it refers to as values (`xs.map(f)`). An
+//!   annotated function's declared row is authoritative for its callers; an unannotated
+//!   function's row is computed to a least fixpoint, so mutual recursion converges.
+//! - **Function values are charged where they are made.** Every function value starts
+//!   as a reference to a named function, so charging the reference makes the entry
+//!   point's row an upper bound on everything a run performs, without row variables
+//!   (§9.3). The interpreter enforces that bound for ambient effects as a backstop.
+//! - **One blind spot remains**: an operation on a capability whose type the tree does
+//!   not reveal, when a built-in method shares the operation's name (`get`). The broker
+//!   still enforces that operation's authority at runtime (§9.4).
+//! - **Type inference/checking** proper is deferred: it needs a type environment the
+//!   prelude does not provide yet. This crate delivers the *effect* half of
 //!   "types & effects", which is the mechanism that leads (§2.4).
 //! - **Body rules** (see `body`): assignment only to mutable bindings, `break` /
 //!   `continue` only inside a loop, and no `return` from inside a handler arm — each
 //!   decidable from the tree alone, each with a repair.
 
 mod body;
+mod collect;
+pub mod habits;
+mod names;
 pub mod prelude;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -131,13 +133,16 @@ impl Checked {
     }
 }
 
-/// A function under analysis: its signature, declared row (if annotated), and the
-/// names it calls in its body.
+/// A function under analysis: its signature, declared row (if annotated), and what its
+/// body does that the row must cover.
 struct FnInfo<'a> {
     name: String,
     sig: &'a FnSig,
     declared: Option<EffectRow>,
-    calls: Vec<String>,
+    /// Module functions the body calls, or refers to as values (charged alike).
+    reaches: Vec<String>,
+    /// Effects the body performs itself.
+    direct: EffectRow,
 }
 
 /// Check a module: resolve top-level names, infer effect rows, and verify each
@@ -151,6 +156,7 @@ pub fn check_module(module: &Module) -> Checked {
     check_continuation_affinity(module, &mut diagnostics);
     check_capability_grants(module, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
+    names::check_names(module, &mut diagnostics);
     let functions = collect_effects(&fns, &inferred);
     Checked {
         functions,
@@ -473,6 +479,7 @@ fn build_symbols<'a>(
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut fns: Vec<FnInfo<'a>> = Vec::new();
     let mut by_name: HashMap<String, usize> = HashMap::new();
+    let decls = collect::Declarations::of(module);
 
     for item in &module.items {
         let Some(name) = item.name() else { continue };
@@ -495,24 +502,19 @@ fn build_symbols<'a>(
             let declared = sig
                 .is_effect_annotated()
                 .then(|| EffectRow::from_paths(&sig.uses));
-            let mut calls = Vec::new();
-            if let FnBody::Block { block } = body {
-                collect_block_calls(block, &mut calls);
-            }
-            // Contract clauses are part of the definition and are *evaluated* when
-            // checked, so a call in a `requires`/`ensures` performs its effects just as
-            // a call in the body does. Walking them keeps the row from under-reporting
-            // (§6.4) — an effect that escapes the row is exactly what W0201 exists to
-            // catch, and silence here would be a false "declared pure".
-            for contract in sig.requires.iter().chain(&sig.ensures) {
-                collect_calls(contract, &mut calls);
-            }
+            // Contract clauses are walked with the body: they are *evaluated* when
+            // checked, and an effect that escapes the row is exactly what W0201 exists
+            // to catch (§6.4).
+            let facts = collect::facts(sig, body, &decls);
+            let mut reaches = facts.calls;
+            reaches.extend(facts.references);
             by_name.insert(name.to_string(), fns.len());
             fns.push(FnInfo {
                 name: name.to_string(),
                 sig,
                 declared,
-                calls,
+                reaches,
+                direct: EffectRow(facts.direct),
             });
         }
     }
@@ -528,15 +530,16 @@ fn row_of(fns: &[FnInfo], inferred: &[EffectRow], idx: usize) -> EffectRow {
     }
 }
 
-/// The union of the rows of the module functions a body calls.
+/// What a body performs: its own effects, plus the rows of the module functions it
+/// calls or refers to as values.
 fn body_effects(
     fns: &[FnInfo],
     by_name: &HashMap<String, usize>,
     inferred: &[EffectRow],
     i: usize,
 ) -> EffectRow {
-    let mut row = EffectRow::new();
-    for callee in &fns[i].calls {
+    let mut row = fns[i].direct.clone();
+    for callee in &fns[i].reaches {
         if let Some(&j) = by_name.get(callee) {
             row.union_with(&row_of(fns, inferred, j));
         }
@@ -625,30 +628,6 @@ fn collect_effects(fns: &[FnInfo], inferred: &[EffectRow]) -> Vec<FnEffects> {
             }
         })
         .collect()
-}
-
-// --- Call collection ------------------------------------------------------------
-
-fn collect_block_calls(block: &Block, out: &mut Vec<String>) {
-    block.for_each_expr(&mut |expr| collect_calls(expr, out));
-}
-
-/// Collect the names of directly-called functions in an expression. A "direct call"
-/// is `name(args)` where the callee is a bare identifier; method calls (`x.get(…)`)
-/// have a field callee and are not resolved here.
-///
-/// A `handle` *discharges* the effects its arms answer, but the row does not yet
-/// subtract them: the arms' own bodies can perform effects, and deciding what is
-/// discharged needs the effect signatures a stdlib provides. Both sides are walked,
-/// which keeps the row an over-approximation — the safe direction for a check that
-/// rejects.
-fn collect_calls(expr: &Expr, out: &mut Vec<String>) {
-    if let Expr::Call { callee, .. } = expr {
-        if let Expr::Name { ident, .. } = callee.as_ref() {
-            out.push(ident.text.clone());
-        }
-    }
-    expr.for_each_child(&mut |child| collect_calls(child, out));
 }
 
 #[cfg(test)]
@@ -885,5 +864,166 @@ fn g() = ???",
         );
         assert!(checked.effects_of("ping").unwrap().is_empty());
         assert!(checked.effects_of("pong").unwrap().is_empty());
+    }
+
+    // --- Effects performed directly, and through function values ----------------
+
+    fn row(checked: &Checked, name: &str) -> Vec<String> {
+        checked.effects_of(name).expect("function exists").to_vec()
+    }
+
+    fn widen_repairs(checked: &Checked) -> Vec<String> {
+        checked
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == codes::EFFECT_NOT_IN_ROW)
+            .map(|d| d.repair.as_ref().expect("repair law").replacement.clone())
+            .collect()
+    }
+
+    #[test]
+    fn an_ambient_operation_is_charged_to_the_body_that_performs_it() {
+        let checked = check(
+            "module m\n\
+             fn shout() { io.print(\"hi\") }\n\
+             fn roll() { random.next_int(6) + clock.now() }",
+        );
+        assert_eq!(row(&checked, "shout"), ["io.print"]);
+        assert_eq!(row(&checked, "roll"), ["clock", "random"]);
+    }
+
+    #[test]
+    fn a_pure_annotation_cannot_hide_a_direct_performance() {
+        let checked = check("module m\nfn main() uses {} { io.print(\"x\") }");
+        assert_eq!(widen_repairs(&checked), ["uses { io.print }"]);
+    }
+
+    #[test]
+    fn an_inferred_row_flows_into_an_annotated_caller() {
+        let checked = check(
+            "module m\n\
+             fn helper() { io.print(\"x\") }\n\
+             fn main() uses {} { helper() }",
+        );
+        assert_eq!(widen_repairs(&checked), ["uses { io.print }"]);
+    }
+
+    #[test]
+    fn a_function_passed_as_a_value_is_charged_where_it_is_named() {
+        // `map` calls `shout`, but no call to `shout` is written: the reference is what
+        // makes the value, so the reference is what gets charged.
+        let checked = check(
+            "module m\n\
+             fn shout(x: Int) -> Int { io.print(\"x\") x }\n\
+             fn each(xs: List) -> List uses {} { xs.map(shout) }",
+        );
+        assert_eq!(widen_repairs(&checked), ["uses { io.print }"]);
+    }
+
+    #[test]
+    fn a_function_stored_in_a_local_is_charged_where_it_is_named() {
+        let checked = check(
+            "module m\n\
+             fn roll() -> Int { random.next_int(6) }\n\
+             fn main() uses {} { let f = roll\n f() }",
+        );
+        assert_eq!(widen_repairs(&checked), ["uses { random }"]);
+    }
+
+    #[test]
+    fn a_local_that_shadows_a_function_or_an_effect_is_the_local() {
+        let checked = check(
+            "module m\n\
+             fn roll() -> Int { random.next_int(6) }\n\
+             fn f(roll: Int) -> Int { roll + 1 }\n\
+             fn g(random: Map) { random.get(\"next_int\") }",
+        );
+        assert!(
+            row(&checked, "f").is_empty(),
+            "the parameter shadows `roll`"
+        );
+        assert!(
+            row(&checked, "g").is_empty(),
+            "the parameter shadows `random`"
+        );
+    }
+
+    #[test]
+    fn a_capability_operation_is_charged_with_the_effects_it_declares() {
+        let src = "module m\n\
+                   capability Net { fn get(self, url: Str) -> Str uses { io.net } }\n\
+                   struct Ctx { net: Net }\n\
+                   fn param(api: Net) { api.get(\"u\") }\n\
+                   fn by_ref(api: &Net) { api.get(\"u\") }\n\
+                   fn narrowed(api: Net) { let a = api.narrow(hosts: [\"h\"])\n a.get(\"u\") }\n\
+                   fn field(ctx: Ctx) { ctx.net.get(\"u\") }\n\
+                   fn list(xs: List) { xs.get(0) }";
+        let checked = check(src);
+        for name in ["param", "by_ref", "narrowed", "field"] {
+            assert_eq!(row(&checked, name), ["io.net"], "`{name}`");
+        }
+        assert!(
+            row(&checked, "list").is_empty(),
+            "a list's `get` is not `Net.get`"
+        );
+    }
+
+    #[test]
+    fn an_operation_only_a_capability_has_is_charged_whatever_the_receiver() {
+        // `fetch` is no built-in method's name, so whatever `x` is, only a capability
+        // can answer it. `get` is a built-in's name too, and an unknown receiver's
+        // `get` stays uncharged: the one blind spot, enforced by the broker instead.
+        let checked = check(
+            "module m\n\
+             capability Web { fn fetch(self, url: Str) -> Str uses { io.net } }\n\
+             fn a(x) { x.fetch(\"u\") }\n\
+             fn b(x) { x.get(\"u\") }",
+        );
+        assert_eq!(row(&checked, "a"), ["io.net"]);
+        assert!(row(&checked, "b").is_empty());
+    }
+
+    #[test]
+    fn a_handler_clause_names_an_operation_without_performing_it() {
+        let checked = check(
+            "module m\n\
+             fn roll() -> Int uses { random } { random.next_int(6) }\n\
+             fn fixed() -> Int { handle roll() { random.next_int(n) -> resume(4) } }",
+        );
+        // `fixed` still carries `random` through the call: a `handle` does not yet
+        // subtract what it discharges. What it must not do is add anything for the
+        // clause `random.next_int(n)` itself.
+        assert_eq!(row(&checked, "fixed"), ["random"]);
+        let only_clause =
+            check("module m\nfn f(g: Fn) { handle g() { clock.now() -> resume(0) } }");
+        assert!(row(&only_clause, "f").is_empty());
+    }
+    #[test]
+    fn a_function_literals_effects_are_charged_where_it_is_made() {
+        let checked = check(
+            "module m
+             fn each(xs: List) -> List uses {} { xs.map(fn(x) { io.print(\"x\")
+ x }) }",
+        );
+        assert_eq!(widen_repairs(&checked), ["uses { io.print }"]);
+    }
+
+    #[test]
+    fn resume_inside_a_function_literal_is_not_a_tail_resume() {
+        // A literal could be called after the arm is over, or more than once; resuming
+        // from inside one would break the one-shot discipline (§9.3).
+        let checked = check(
+            "module m
+             fn now() uses { clock } { clock.now() }
+             fn f() { handle now() { clock.now() -> [1].map(fn(x) { resume(1) }) } }",
+        );
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == codes::RESUME_NOT_IN_TAIL_POSITION),
+            "{:#?}",
+            checked.diagnostics
+        );
     }
 }

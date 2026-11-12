@@ -33,7 +33,7 @@ use std::sync::Arc;
 use wyrd_check::prelude;
 use wyrd_syntax::ast::{
     Arg, Arm, AssignOp, BinOp, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Item, Module,
-    Stmt, Type,
+    Param, Stmt, Type,
 };
 use wyrd_syntax::Span;
 
@@ -41,9 +41,12 @@ pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
+/// The default budget of evaluation steps for a run.
+pub const DEFAULT_STEP_LIMIT: u64 = 10_000_000;
+
 /// How a run is configured. Determinism is a *configuration*, recorded once, from
 /// which draws are re-derived (§13.2) — not a per-draw recording.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RunConfig {
     /// Seed for the default `random` handler.
     pub seed: u64,
@@ -60,6 +63,12 @@ pub struct RunConfig {
     /// `depth_limit` — for hosts with tight memory limits. Whatever the size, running
     /// out stops evaluation with a diagnostic, never a crash.
     pub stack_bytes: Option<usize>,
+    /// The ambient effects the run may perform: the entry point's effect row, as the
+    /// checker reports it. A performance outside it reaching the runtime stops the run,
+    /// so the row an auditor reads bounds what the run did even if inference ever
+    /// missed a path. `None` leaves ambient effects unbounded — each one is still
+    /// virtual (§13.8) — for a host running code it checks some other way.
+    pub effect_bound: Option<BTreeSet<String>>,
 }
 
 impl Default for RunConfig {
@@ -67,9 +76,10 @@ impl Default for RunConfig {
         Self {
             seed: 0,
             clock_start_ms: 0,
-            step_limit: 10_000_000,
+            step_limit: DEFAULT_STEP_LIMIT,
             depth_limit: 20_000,
             stack_bytes: None,
+            effect_bound: None,
         }
     }
 }
@@ -122,7 +132,7 @@ pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run
         let handle = std::thread::Builder::new()
             .name("wyrd-eval".into())
             .stack_size(stack)
-            .spawn_scoped(scope, || run_here(module, entry, config, stack))
+            .spawn_scoped(scope, move || run_here(module, entry, config, stack))
             .map_err(|e| internal(format!("could not start the interpreter thread: {e}")))?;
         handle
             .join()
@@ -219,6 +229,10 @@ struct Interpreter<'a> {
     capabilities: BTreeMap<String, BTreeSet<String>>,
     /// Lexical scopes; the last is innermost.
     env: Vec<Scope>,
+    /// The function literals made so far this run — parameters and body — indexed by
+    /// a closure value's `def`, and keyed by source span so each literal has one entry.
+    closure_defs: Vec<(&'a [Param], &'a Block)>,
+    closure_ids: HashMap<(u32, u32), usize>,
     handlers: Vec<HandlerFrame<'a>>,
     next_handler: u64,
     /// One entry per handler arm being evaluated, counting its `resume`s — so a second
@@ -279,6 +293,8 @@ impl<'a> Interpreter<'a> {
             structs,
             capabilities,
             env: vec![Scope::new()],
+            closure_defs: Vec::new(),
+            closure_ids: HashMap::new(),
             handlers: Vec::new(),
             next_handler: 0,
             resume_stack: Vec::new(),
@@ -395,11 +411,93 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// Make a function literal's value: which literal it is, and a snapshot of every
+    /// local visible here — the values it closes over (§9.2). Later writes to those
+    /// locals are not seen by it, and it cannot write to them.
+    fn make_closure(&mut self, params: &'a [Param], body: &'a Block, span: Span) -> Value {
+        let defs = &mut self.closure_defs;
+        let def = *self
+            .closure_ids
+            .entry((span.start, span.end))
+            .or_insert_with(|| {
+                defs.push((params, body));
+                defs.len() - 1
+            });
+        // Inner scopes shadow outer ones; a sorted snapshot keeps equality and display
+        // independent of hash order.
+        let mut visible: BTreeMap<String, Value> = BTreeMap::new();
+        for scope in &self.env {
+            for (name, value) in scope {
+                visible.insert(name.clone(), value.clone());
+            }
+        }
+        Value::Closure {
+            def,
+            captured: Arc::new(visible.into_iter().collect()),
+        }
+    }
+
+    /// Call a function literal: its body sees what it captured and its parameters,
+    /// never the caller's locals — the same isolation a named function has.
+    fn call_closure(
+        &mut self,
+        def: usize,
+        captured: &[(String, Value)],
+        args: Vec<Value>,
+        span: Span,
+    ) -> Flowing {
+        let Some(&(params, body)) = self.closure_defs.get(def) else {
+            return Err(other("a function value outlived its run", span));
+        };
+        if params.len() != args.len() {
+            return Err(fail(
+                EvalError::Arity {
+                    name: "fn(…)".to_string(),
+                    expected: params.len(),
+                    got: args.len(),
+                },
+                span,
+            ));
+        }
+        self.depth += 1;
+        if self.depth > self.config.depth_limit {
+            self.depth -= 1;
+            return Err(fail(
+                EvalError::StackOverflow(self.config.depth_limit),
+                span,
+            ));
+        }
+        let closed_over: Scope = captured.iter().cloned().collect();
+        let frame: Scope = params
+            .iter()
+            .map(|p| p.name.text.clone())
+            .zip(args)
+            .collect();
+        let saved_env = std::mem::replace(&mut self.env, vec![closed_over, frame]);
+        let saved_resumes = std::mem::take(&mut self.resume_stack);
+        let result = self.eval_block(body);
+        self.resume_stack = saved_resumes;
+        self.env = saved_env;
+        self.depth -= 1;
+        match result {
+            Ok(value) | Err(Flow::Return(value)) => Ok(value),
+            Err(Flow::Break | Flow::Continue) => Err(other(
+                "`break` / `continue` escaped the function literal it appears in",
+                span,
+            )),
+            Err(flow) => Err(flow),
+        }
+    }
+
     fn call_value(&mut self, callee: &Value, args: Vec<Value>, span: Span) -> Flowing {
         match callee {
             Value::Fn { name } => {
                 let name = name.clone();
                 self.call_named(&name, args, span)
+            }
+            Value::Closure { def, captured } => {
+                let captured = Arc::clone(captured);
+                self.call_closure(*def, &captured, args, span)
             }
             other_value => Err(other(
                 format!("a {} is not callable", other_value.type_name()),
@@ -659,7 +757,7 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         };
-        if !matches!(f, Value::Fn { .. }) {
+        if !matches!(f, Value::Fn { .. } | Value::Closure { .. }) {
             return Err(other(
                 format!("`{name}` needs a function, got {}", f.type_name()),
                 span,
@@ -909,6 +1007,18 @@ impl<'a> Interpreter<'a> {
 
     /// Weft's role: the outermost handler for effects nothing else caught (§9.3).
     fn default_handler(&mut self, path: &str, args: &[Value], span: Span) -> Flowing {
+        if let (Some(bound), Some(op)) = (&self.config.effect_bound, effects::lookup(path)) {
+            if !bound.contains(op.effect) {
+                let row: Vec<&str> = bound.iter().map(String::as_str).collect();
+                return Err(fail(
+                    EvalError::EffectOutsideRow {
+                        effect: op.effect.to_string(),
+                        row: row.join(", "),
+                    },
+                    span,
+                ));
+            }
+        }
         match path {
             "random.next_u64" => {
                 let raw = self.rng.next_u64();
@@ -1016,6 +1126,9 @@ impl<'a> Interpreter<'a> {
                 Ok(Value::list(items))
             }
             Expr::Record { name, fields, span } => self.eval_record(&name.text, fields, *span),
+            Expr::Closure {
+                params, body, span, ..
+            } => Ok(self.make_closure(params, body, *span)),
             Expr::Match {
                 scrutinee,
                 arms,

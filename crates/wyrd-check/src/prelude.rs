@@ -321,6 +321,66 @@ pub fn is_mutating_method(name: &str) -> bool {
     METHODS.iter().any(|m| m.mutating && m.name == name)
 }
 
+/// Whether some built-in method, on any receiver, has this name.
+#[must_use]
+pub fn is_method(name: &str) -> bool {
+    METHODS.iter().any(|m| m.name == name)
+}
+
+/// One ambient effect operation, written `<effect>.<op>(args)`: `random.next_int(6)`,
+/// `io.print(line)`.
+///
+/// Unlike everything above, these *do* perform effects, and the effect is the point.
+/// The checker reads this table to infer which effects a body performs; the
+/// interpreter's outermost handler answers exactly these operations (§9.3). None of
+/// them is ambient authority (§9.4): `clock` and `random` are virtual unless a handler
+/// says otherwise, and `io.print` writes to the run's captured output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Operation {
+    /// The dotted call path, e.g. `random.next_u64`.
+    pub path: &'static str,
+    /// The effect it belongs to, as it appears in a `uses` row.
+    pub effect: &'static str,
+    pub arity: usize,
+    pub summary: &'static str,
+}
+
+/// The ambient operations. `clock` and `random` are the ambient observations of the
+/// core vocabulary, virtualizable by handler (§13.8), which is what makes seeded replay
+/// work; `io.print` is console output, an effect like any other external interaction.
+pub const OPERATIONS: &[Operation] = &[
+    Operation {
+        path: "random.next_u64",
+        effect: "random",
+        arity: 0,
+        summary: "a uniformly random non-negative integer",
+    },
+    Operation {
+        path: "random.next_int",
+        effect: "random",
+        arity: 1,
+        summary: "a uniformly random integer in [0, bound)",
+    },
+    Operation {
+        path: "clock.now",
+        effect: "clock",
+        arity: 0,
+        summary: "the current time in milliseconds",
+    },
+    Operation {
+        path: "io.print",
+        effect: "io.print",
+        arity: 1,
+        summary: "write one line of output",
+    },
+];
+
+/// The ambient operation at a dotted path, if there is one.
+#[must_use]
+pub fn operation(path: &str) -> Option<&'static Operation> {
+    OPERATIONS.iter().find(|op| op.path == path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

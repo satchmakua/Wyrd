@@ -372,3 +372,128 @@ fn main() uses { io.print } {
         ]
     );
 }
+
+/// The interpreter's backstop: an ambient effect outside the entry point's row stops
+/// the run. The checker rejects such a program first, so this drives the interpreter
+/// directly, as a host that skipped checking would.
+#[test]
+fn an_ambient_effect_outside_the_entry_row_stops_the_run() {
+    let src = "module m\nfn main() { io.print(\"before\")\n random.next_int(6) }";
+    let parsed = parse(src);
+    let bound = |effects: &[&str]| RunConfig {
+        effect_bound: Some(effects.iter().map(ToString::to_string).collect()),
+        ..RunConfig::default()
+    };
+
+    let err = run_module(&parsed.module, "main", bound(&["io.print"]))
+        .expect_err("`random` is outside the bound");
+    assert_eq!(
+        err.error,
+        EvalError::EffectOutsideRow {
+            effect: "random".into(),
+            row: "io.print".into(),
+        }
+    );
+    assert_eq!(
+        err.output,
+        ["before"],
+        "what ran before the stop is reported"
+    );
+
+    let ok = run_module(&parsed.module, "main", bound(&["io.print", "random"]));
+    assert!(
+        ok.is_ok(),
+        "a bound covering the run lets it finish: {ok:?}"
+    );
+}
+
+/// A handler that answers an effect keeps it inside the program, so the bound, which
+/// is about what reaches the runtime, does not apply to it.
+#[test]
+fn a_handled_effect_never_reaches_the_bound() {
+    let src =
+        "module m\nfn main() { handle random.next_int(6) { random.next_int(n) -> resume(4) } }";
+    let parsed = parse(src);
+    let config = RunConfig {
+        effect_bound: Some(std::collections::BTreeSet::new()),
+        ..RunConfig::default()
+    };
+    let run = run_module(&parsed.module, "main", config).expect("handled inside the program");
+    assert_eq!(run.value, Value::int(4));
+}
+
+// --- Function literals --------------------------------------------------------------
+
+#[test]
+fn a_function_literal_can_be_passed_where_a_function_is_expected() {
+    let src = "module m
+fn main() {
+    let xs = [3, 1, 2]
+    let k = 10
+    [xs.map(fn(x) { x * k }), xs.filter(fn(x) { x > 1 }), xs.any(fn(x) { x == 2 }),
+     xs.sorted_by(fn(x) { -x })]
+}";
+    let ints = |v: &[i64]| Value::list(v.iter().map(|&i| Value::int(i)).collect());
+    assert_eq!(
+        value(src),
+        Value::list(vec![
+            ints(&[30, 10, 20]),
+            ints(&[3, 2]),
+            Value::bool(true),
+            ints(&[3, 2, 1]),
+        ])
+    );
+}
+
+#[test]
+fn a_function_literal_closes_over_values_as_they_were_when_it_was_made() {
+    // Value semantics (§9.2): the literal holds a snapshot, so a later write to `n`
+    // is not seen by it.
+    let src = "module m
+fn main() {
+    var n = 1
+    let f = fn() { n }
+    n = 2
+    [f(), n]
+}";
+    assert_eq!(value(src), Value::list(vec![Value::int(1), Value::int(2)]));
+}
+
+#[test]
+fn a_function_literal_can_be_stored_returned_and_called() {
+    let src = "module m
+fn adder(k: Int) -> Fn { fn(x) { x + k } }
+fn main() {
+    let add = fn(a, b) { a + b }
+    let ten_more = adder(10)
+    [add(2, 3), ten_more(5), adder(1)(1)]
+}";
+    assert_eq!(
+        value(src),
+        Value::list(vec![Value::int(5), Value::int(15), Value::int(2)])
+    );
+}
+
+#[test]
+fn return_inside_a_function_literal_returns_from_the_literal() {
+    let src = "module m
+fn main() {
+    let sign = fn(x) {
+        if x < 0 {
+            return -1
+        }
+        1
+    }
+    [-5, 5].map(sign)
+}";
+    assert_eq!(value(src), Value::list(vec![Value::int(-1), Value::int(1)]));
+}
+
+#[test]
+fn a_function_literal_performs_effects_through_the_handlers_in_force() {
+    let src = "module m
+fn main() uses { random } {
+    handle [1, 2].map(fn(x) { random.next_int(100) }) { random.next_int(n) -> resume(7) }
+}";
+    assert_eq!(value(src), Value::list(vec![Value::int(7), Value::int(7)]));
+}

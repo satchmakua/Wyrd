@@ -1,14 +1,17 @@
 // forecast.core — the canonical example from the foundational design (§9.9).
 //
-// It does not run yet: M0 ships the lexer, so `wyrd tokens examples/forecast.wy`
-// and `wyrd hash examples/forecast.wy` are what work today. The parser, checker,
-// and interpreter arrive over the rest of Phase 0. This file is the north-star
-// surface syntax the front-end is built to accept.
+// This is the north-star surface syntax the front-end is built to accept: `wyrd
+// parse`, `fmt`, `defs`, `effects`, and `check` all run on it. It does not run,
+// because what it imports has no implementation until there is a module system; the
+// `use` lines say where each outside name comes from, so that every name resolves.
 
 module forecast.core
 
 use std.net.{Net, Url}
 use std.labels.{declassify}
+use std.log.{log}
+use std.time.{Hour}
+use forecast.obs.{Observation, report}
 
 struct Site { id: SiteId, name: String @ {internal} }
 

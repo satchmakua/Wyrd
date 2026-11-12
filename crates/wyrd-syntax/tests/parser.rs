@@ -42,7 +42,10 @@ fn parses_the_canonical_example_cleanly() {
     assert_eq!(m.name.dotted(), "forecast.core");
 
     let kinds: Vec<_> = m.items.iter().map(Item::kind).collect();
-    assert_eq!(kinds, ["use", "use", "struct", "enum", "trait", "fn", "fn"]);
+    assert_eq!(
+        kinds,
+        ["use", "use", "use", "use", "use", "struct", "enum", "trait", "fn", "fn"]
+    );
     let names: Vec<_> = m.items.iter().filter_map(Item::name).collect();
     assert_eq!(names, ["Site", "Risk", "Assess", "fetch_obs", "main"]);
 }
@@ -309,4 +312,121 @@ fn a_block_like_expression_ends_the_statement_it_begins() {
     // In operand position the same tokens still combine.
     let tail = body_tail("module m\nfn f(c: Bool) { let x = if c { 1 } else { 2 } - 1  x }");
     assert!(matches!(tail, Expr::Name { .. }));
+}
+
+/// Parse `src`, expect exactly one foreign-syntax diagnostic, apply its repair, and
+/// require the result to parse with no diagnostics at all.
+fn repair_foreign(src: &str) -> String {
+    let parsed = parse(src);
+    assert_eq!(
+        parsed.diagnostics.len(),
+        1,
+        "one habit, one diagnostic — no cascade: {:#?}",
+        parsed.diagnostics
+    );
+    let diag = &parsed.diagnostics[0];
+    assert_eq!(diag.code, "W0104", "{diag:#?}");
+    let repair = diag.repair.as_ref().expect("repair law");
+    let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+    let fixed = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+    let again = parse(&fixed);
+    assert!(
+        !again.has_errors(),
+        "the repaired source must parse cleanly:\n{fixed}\n{:#?}",
+        again.diagnostics
+    );
+    fixed
+}
+
+#[test]
+fn let_mut_is_read_as_var_and_repaired_to_it() {
+    let fixed = repair_foreign("module m\nfn f() { let mut x = 0\n x += 1\n x }");
+    assert!(fixed.contains("{ var x = 0"), "{fixed}");
+    let fixed = repair_foreign("module m\nfn f() { var mut x = 0\n x }");
+    assert!(fixed.contains("{ var x = 0"), "{fixed}");
+    // Read as `var`: the binding the parser builds is mutable.
+    let parsed = parse("module m\nfn f() { let mut x = 0\n x }");
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("expected a fn with a block body");
+    };
+    assert!(matches!(block.stmts[0], Stmt::Let { mutable: true, .. }));
+}
+
+#[test]
+fn a_fat_arrow_in_an_arm_is_read_as_the_wyrd_arrow() {
+    let fixed = repair_foreign("module m\nfn f(x) { match x { Some(v) => v, _ -> 0 } }");
+    assert!(fixed.contains("Some(v) -> v"), "{fixed}");
+    let fixed =
+        repair_foreign("module m\nfn f(g) { handle g() { random.next_int(n) => resume(4) } }");
+    assert!(fixed.contains("random.next_int(n) -> resume(4)"), "{fixed}");
+}
+
+#[test]
+fn a_double_colon_path_separator_is_read_as_a_dot() {
+    let fixed = repair_foreign("module m\nfn f() { Map::new() }");
+    assert!(fixed.contains("Map.new()"), "{fixed}");
+    let fixed = repair_foreign("module m\nfn f(r) { match r { Risk::Low -> 1, _ -> 2 } }");
+    assert!(fixed.contains("Risk.Low -> 1"), "{fixed}");
+    let fixed = repair_foreign("module m\nuse std::net\nfn f() { 1 }");
+    assert!(fixed.contains("use std.net"), "{fixed}");
+}
+
+#[test]
+fn a_map_literal_is_rewritten_as_map_from() {
+    let fixed = repair_foreign("module m\nfn f() { let m = {\"a\": 1, \"b\": 2}\n m }");
+    assert!(
+        fixed.contains(r#"let m = Map.from([["a", 1], ["b", 2]])"#),
+        "{fixed}"
+    );
+    let fixed = repair_foreign("module m\nfn f() { {a: 1} }");
+    assert!(fixed.contains(r#"Map.from([["a", 1]])"#), "{fixed}");
+    // An empty `{}` is still the empty block.
+    assert!(!parse("module m\nfn f() { {} }").has_errors());
+}
+
+#[test]
+fn import_is_deleted_for_the_prelude_and_read_as_use_otherwise() {
+    let fixed = repair_foreign("module m\nimport json\nfn f() { json.parse(\"1\") }");
+    assert!(!fixed.contains("import"), "{fixed}");
+    let fixed = repair_foreign("module m\nfrom std.net import Net, Url\nfn f() { 1 }");
+    assert!(fixed.contains("use std.net.{Net, Url}"), "{fixed}");
+    let fixed = repair_foreign("module m\nimport std.net\nfn f() { 1 }");
+    assert!(fixed.contains("use std.net\n"), "{fixed}");
+}
+
+#[test]
+fn other_languages_function_literals_are_read_as_wyrds() {
+    let cases = [
+        ("xs.map(|x| x * 2)", "xs.map(fn(x) { x * 2 })"),
+        ("xs.map(|a, b| a + b)", "xs.map(fn(a, b) { a + b })"),
+        ("f(|| 0)", "f(fn() { 0 })"),
+        ("xs.map(x => x * 2)", "xs.map(fn(x) { x * 2 })"),
+        ("xs.map((a, b) => a + b)", "xs.map(fn(a, b) { a + b })"),
+        ("f(() => 1)", "f(fn() { 1 })"),
+        ("xs.map(lambda x: x + 1)", "xs.map(fn(x) { x + 1 })"),
+    ];
+    for (written, meant) in cases {
+        let src = format!("module m\nfn f(xs) {{ {written} }}");
+        let fixed = repair_foreign(&src);
+        assert!(fixed.contains(meant), "{written}:\n{fixed}");
+    }
+}
+
+#[test]
+fn a_nested_named_function_is_read_as_a_bound_literal() {
+    let fixed = repair_foreign("module m\nfn f() {\n    fn double(x) { x * 2 }\n    double(4)\n}");
+    assert!(fixed.contains("let double = fn(x) { x * 2 }"), "{fixed}");
+}
+
+#[test]
+fn a_function_literal_is_an_ordinary_value_in_any_position() {
+    let tail = body_tail("module m\nfn f() { fn(x: Int) -> Int { x + 1 }(2) }");
+    let Expr::Call { callee, .. } = tail else {
+        panic!("expected a call, got {tail:#?}");
+    };
+    assert!(matches!(*callee, Expr::Closure { .. }), "{callee:#?}");
 }

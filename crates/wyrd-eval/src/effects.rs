@@ -1,56 +1,20 @@
-//! The ambient effect vocabulary the interpreter can perform, kept as **data** so
-//! adding an operation is a table entry rather than a new branch.
+//! The ambient effect vocabulary the interpreter can perform, and the seeded PRNG that
+//! answers `random`.
 //!
 //! An effect operation is written `<effect>.<op>(args)` in source, e.g.
-//! `random.next_u64()`. There is no ambient authority (§9.4): the interpreter never
-//! reaches for a global clock or RNG — every performance is answered by a handler,
-//! and Weft is semantically the outermost handler for the ones nothing else catches
-//! (§9.3).
+//! `random.next_u64()`. The vocabulary itself is data in the checker's prelude
+//! ([`wyrd_check::prelude::OPERATIONS`]), so the operations the checker charges to an
+//! effect row and the operations the interpreter performs are one table, not two that
+//! must agree. There is no ambient authority (§9.4): the interpreter never reaches for
+//! a global clock or RNG. Every performance is answered by a handler, and Weft is
+//! semantically the outermost handler for the ones nothing else catches (§9.3).
 
-/// One operation in the ambient vocabulary: the dotted path written in source, the
-/// effect it belongs to (what lands in a `uses` row), and its arity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Operation {
-    /// The dotted call path, e.g. `random.next_u64`.
-    pub path: &'static str,
-    /// The effect this operation belongs to, as it appears in a `uses` row.
-    pub effect: &'static str,
-    pub arity: usize,
-}
-
-/// The operations M4 can perform.
-///
-/// `clock` and `random` are the ambient observations of Appendix B, virtualizable by
-/// handler (§13.8) — which is exactly what makes seeded replay work. `io.print` is a
-/// draft addition for console output: with no ambient stdout, printing has to be an
-/// effect like any other external interaction.
-pub const OPERATIONS: &[Operation] = &[
-    Operation {
-        path: "random.next_u64",
-        effect: "random",
-        arity: 0,
-    },
-    Operation {
-        path: "random.next_int",
-        effect: "random",
-        arity: 1,
-    },
-    Operation {
-        path: "clock.now",
-        effect: "clock",
-        arity: 0,
-    },
-    Operation {
-        path: "io.print",
-        effect: "io.print",
-        arity: 1,
-    },
-];
+pub use wyrd_check::prelude::{Operation, OPERATIONS};
 
 /// Look up an operation by its dotted call path.
 #[must_use]
 pub fn lookup(path: &str) -> Option<&'static Operation> {
-    OPERATIONS.iter().find(|op| op.path == path)
+    wyrd_check::prelude::operation(path)
 }
 
 /// Whether a dotted path names an ambient effect operation.

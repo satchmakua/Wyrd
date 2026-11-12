@@ -191,6 +191,58 @@ genuine work to attribute.
   over-approximates; and maps are built with `Map.new()` / `Map.from(…)` — there is no
   map literal.)_
 
+- [x] **M7.5 — Honest effect rows, and a compiler that answers other languages'
+  habits.** Effect inference charges a body with everything it performs: ambient
+  operations (`io.print(…)`), capability operations (`api.get(url)`, with the effects the
+  capability declares), the rows of the functions it calls, and the rows of the
+  functions it refers to as values (`xs.map(f)`). So the entry point's row bounds a whole
+  run, and the interpreter stops a run whose ambient effects go beyond it. Every name a
+  body uses must resolve (`W0207`); an unknown member of a namespace or enum is `W0209`;
+  a misnamed method is `W0208` when the method meant can be named. Other languages'
+  syntax — `let mut`, `=>`, `::`, map literals, `import` — is one diagnostic (`W0104`)
+  whose repair rewrites it, and the parser reads it as the Wyrd form, so nothing after
+  it cascades. `wyrd run --max-steps` sets the run's step budget.
+  **Test:** a function declared `uses {}` that prints — directly, through an
+  unannotated helper, through `xs.map(f)`, or through `let g = f` — is rejected with a
+  widen-the-row repair; an ambient effect outside the entry point's row stops the run;
+  `print`, `null`, `xs.length()`, `len(xs)`, `json.loads`, `let mut`, `=>`,
+  `Map::new()`, `{"a": 1}`, and `import json` each yield exactly one diagnostic whose
+  repair converges; a 3,000,000-iteration loop completes under a raised `--max-steps`.
+  _(Verified 2026-11-11: 219 tests, clippy/fmt clean; WyrdBench 29/29 tasks converge
+  and 39/39 diagnostics carry a repair. **Found while evaluating the language:** until
+  this milestone, inference charged a body only with the rows of the *annotated*
+  functions it called, so a function could print, or call an unannotated helper that
+  printed, and still be reported pure; the declared-row check held only for effects that
+  arrived through an annotated callee. **Boundaries, stated plainly:** a capability
+  operation whose receiver's type the tree does not reveal goes uncharged when a
+  built-in method shares its name (`get`), though the broker still enforces its
+  authority; an unknown method with no likely meaning is left to the runtime; a function
+  that only refers to an effectful function is charged with its effects, an
+  over-approximation; and lambdas, `for (i, x) in …`, and string interpolation are not
+  yet recognized habits.)_
+
+- [x] **M7.6 — Function literals.** `fn(x) { x * 2 }` — a function with no name,
+  written the way its type is (§9.3) — passes to `map` / `filter` / `sorted_by`, binds
+  to a name, and returns from a function. It closes over the *values* of the locals it
+  mentions, as they are when it is made (§9.2), so it cannot change them: a write to a
+  captured binding is `W0204`, repaired by a copy local to the literal. Its effects are
+  charged where it is made, so the entry point's row still bounds the run, and
+  `break` / `continue` / the handler-arm rules stop at its edge. Other languages'
+  literals — `|x| …`, `|| …`, `x => …`, `(a, b) => …`, `lambda x: …` — and a nested
+  `fn helper(…) { … }` are one `W0104` each, repaired to the Wyrd form.
+  **Test:** a literal passed to `map` closes over a local; a literal sees a local's
+  value as of its making, not later writes; a literal is stored, returned, and called
+  (`adder(1)(1)`); `return` inside a literal returns from the literal; a literal's
+  effect is charged to the function that makes it and is answered by the handler in
+  force; each foreign form converges to `fn(x) { … }` in one round; `fmt` keeps a
+  one-expression body on its line and is idempotent; renaming a literal's parameter
+  keeps the definition's hash.
+  _(Verified 2026-11-11: 236 tests, clippy/fmt clean; WyrdBench 34/34 tasks converge
+  and 44/44 diagnostics carry a repair. **Boundaries, stated plainly:** a literal cannot
+  call itself, since a `let` is not in scope in its own initializer — recursion belongs
+  in a named function; and a literal captures every visible local, not only the ones it
+  mentions.)_
+
 - [ ] **M8 — Authority at the boundary & real I/O.** The operator — not the program —
   decides what a run may touch: `wyrd run job.wy --grant net=api.github.com
   --grant fs=./out`. **Default deny:** an entry point that asks for a capability the

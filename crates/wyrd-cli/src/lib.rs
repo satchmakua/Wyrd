@@ -38,7 +38,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M7 shipped; next: M8, operator grants and real I/O)";
+    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M7.6 shipped; next: M8, operator grants and real I/O)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -101,6 +101,10 @@ pub enum Command {
         /// Seed for the default `random` handler, so runs are reproducible (§13.2).
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// The run's budget of evaluation steps. A run that uses it all is stopped
+        /// with a diagnostic rather than left to spin.
+        #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
+        max_steps: u64,
     },
     /// Run `WyrdBench` and report repair coverage and convergence (§7.1, G9).
     Bench,
@@ -152,10 +156,20 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let (report, had_errors) = defs_report(file, &source, cli.json);
             Ok((report, i32::from(had_errors)))
         }
-        Command::Run { file, entry, seed } => {
+        Command::Run {
+            file,
+            entry,
+            seed,
+            max_steps,
+        } => {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, failed) = run_report(file, &source, entry, *seed, cli.json);
+            let options = RunOptions {
+                entry,
+                seed: *seed,
+                max_steps: *max_steps,
+            };
+            let (report, failed) = run_report(file, &source, &options, cli.json);
             Ok((report, i32::from(failed)))
         }
         Command::Bench => Ok(bench_report(cli.json)),
@@ -712,6 +726,20 @@ pub fn effects_report(path: &str, source: &str, json: bool) -> (String, bool) {
     (out, had_errors)
 }
 
+/// The default step budget for `wyrd run`: the interpreter's own.
+pub const DEFAULT_MAX_STEPS: u64 = wyrd_eval::DEFAULT_STEP_LIMIT;
+
+/// How `wyrd run` runs a program.
+#[derive(Clone, Copy, Debug)]
+pub struct RunOptions<'a> {
+    /// The function to call.
+    pub entry: &'a str,
+    /// Seed for the default `random` handler, so a run is reproducible (§13.2).
+    pub seed: u64,
+    /// The run's budget of evaluation steps.
+    pub max_steps: u64,
+}
+
 /// Run a program: parse, **check**, then evaluate (§9.3).
 ///
 /// Checking first is not a convenience — the interpreter's one-shot resumption is only
@@ -720,7 +748,12 @@ pub fn effects_report(path: &str, source: &str, json: bool) -> (String, bool) {
 ///
 /// Returns the report and whether the run failed.
 #[must_use]
-pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) -> (String, bool) {
+pub fn run_report(path: &str, source: &str, options: &RunOptions, json: bool) -> (String, bool) {
+    let RunOptions {
+        entry,
+        seed,
+        max_steps,
+    } = *options;
     let parsed = parse(source);
     let checked = wyrd_check::check_module(&parsed.module);
     let mut diagnostics = parsed.diagnostics.clone();
@@ -745,8 +778,15 @@ pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) 
         return (out, true);
     }
 
+    // The entry point's row bounds the run: the interpreter refuses an ambient effect
+    // outside it, so what `wyrd effects` reports is what the run may do.
+    let effect_bound = checked
+        .effects_of(entry)
+        .map(|row| row.to_vec().into_iter().collect());
     let config = wyrd_eval::RunConfig {
         seed,
+        step_limit: max_steps,
+        effect_bound,
         ..wyrd_eval::RunConfig::default()
     };
     match wyrd_eval::run_module(&parsed.module, entry, config) {
@@ -758,6 +798,7 @@ pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) 
                     "entry": entry,
                     "status": "ok",
                     "seed": seed,
+                    "max_steps": max_steps,
                     "value": run.value,
                     "output": run.output,
                     "performances": run.performances,
@@ -780,39 +821,58 @@ pub fn run_report(path: &str, source: &str, entry: &str, seed: u64, json: bool) 
             );
             (out, false)
         }
-        Err(err) => {
-            let at = err.span.locate(source);
-            if json {
-                let value = serde_json::json!({
-                    "schema": "wyrd.run.v0",
-                    "file": path,
-                    "entry": entry,
-                    "status": "error",
-                    "seed": seed,
-                    "error": err.error.to_string(),
-                    "output": err.output,
-                    "line": at.line,
-                    "column": at.col,
-                    "diagnostics": [],
-                });
-                return (value.to_string(), true);
-            }
-            // Show what the program managed to emit before it failed: it really did
-            // print those lines, and discarding them would misreport the run.
-            let mut out = String::new();
-            for line in &err.output {
-                let _ = writeln!(out, "{line}");
-            }
-            let _ = writeln!(
-                out,
-                "
-runtime error: {}
-  --> {}:{}",
-                err.error, at.line, at.col
-            );
-            (out, true)
-        }
+        Err(err) => (
+            runtime_error_report(path, source, options, &err, json),
+            true,
+        ),
     }
+}
+
+/// The report for a run that failed at runtime.
+fn runtime_error_report(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    err: &wyrd_eval::RuntimeError,
+    json: bool,
+) -> String {
+    let at = err.span.locate(source);
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.run.v0",
+            "file": path,
+            "entry": options.entry,
+            "status": "error",
+            "seed": options.seed,
+            "max_steps": options.max_steps,
+            "error": err.error.to_string(),
+            "output": err.output,
+            "line": at.line,
+            "column": at.col,
+            "diagnostics": [],
+        });
+        return value.to_string();
+    }
+    // Show what the program managed to emit before it failed: it really did print
+    // those lines, and discarding them would misreport the run.
+    let mut out = String::new();
+    for line in &err.output {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(
+        out,
+        "\nruntime error: {}\n  --> {}:{}",
+        err.error, at.line, at.col
+    );
+    if matches!(err.error, wyrd_eval::EvalError::StepLimit(_)) {
+        let _ = writeln!(
+            out,
+            "  hint: a long run needs a larger budget (`--max-steps {}`); a loop that \
+             never ends needs a fix",
+            options.max_steps.saturating_mul(10)
+        );
+    }
+    out
 }
 
 /// A one-line outline of a top-level item, for the `parse` command's readable view.

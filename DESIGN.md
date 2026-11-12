@@ -135,8 +135,9 @@ crates/
   wyrd-store/    content-addressed store primitive (BLAKE3)              → §6.2, §15.1
   wyrd-syntax/   lexer, parser, AST, canonical form, name erasure,
                  structured diagnostics (repair law)                    → §6, §9.9, §16.2
-  wyrd-check/    resolution, effect inference, capability possession,
-                 body rules, and the prelude's signatures as data        → §9.3, §9.4
+  wyrd-check/    name resolution, effect inference, capability possession,
+                 body rules; the prelude's signatures and other
+                 languages' habits as data                               → §6.3, §9.3, §9.4
   wyrd-eval/     tree-walking interpreter: one-shot handlers, the
                  capability broker, the prelude's implementations        → §9.3, §9.4, §13
   wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
@@ -198,7 +199,36 @@ The load-bearing data structures, all rooted in content addressing:
   (§6.1); a definition's hash is taken over its tree with locals erased to `#N`
   placeholders, so renaming a local never changes it (§6.2).
 - **Effect rows** (`wyrd-check`) — sorted sets of effect paths, inferred to a least
-  fixpoint and checked against declared `uses` rows (§9.3).
+  fixpoint and checked against declared `uses` rows (§9.3). A body is charged with
+  what it performs itself — ambient operations such as `io.print(…)`, and capability
+  operations, whose effects are the ones the capability declares — plus the rows of the
+  functions it calls *and of the functions it refers to as values*. Every function
+  value starts as a reference to a named function, so charging the reference charges
+  the value wherever it is later called; that is what makes the entry point's row an
+  upper bound on everything a run does, without row variables. The interpreter holds a
+  run to that bound for ambient effects, stopping it rather than letting the row
+  understate it. One blind spot remains: a capability operation whose receiver's type
+  the tree does not reveal, when a built-in method shares its name (`get`). The broker
+  still enforces that operation's authority at runtime (§9.4).
+- **Function literals** — `fn(x) { x * 2 }`, written the way a function's type is.
+  A literal closes over the *values* of the locals it mentions, taken when it is made
+  (value semantics, §9.2), so later writes are not seen by it and it cannot write to
+  them; a write to a captured binding is rejected with a repair that makes a copy
+  local to the literal. Its effects are charged where it is made, the same rule as a
+  reference to a named function. `break`, `continue`, and the handler-arm rules stop
+  at its edge, since it is a function of its own, and `return` inside it returns from
+  it. At runtime a literal is a value naming its definition plus the snapshot.
+- **Name resolution** (`wyrd-check`) — every name a body uses resolves to a local, a
+  module item, a name a `use` imports, a built-in, or a prelude namespace; otherwise it
+  is `W0207`, and an unknown member of a namespace or enum is `W0209`. A method depends
+  on its receiver's type, which is unknown until there is a type checker, and a value
+  from outside the module may have methods this module cannot see; so an unknown
+  method is rejected (`W0208`) only when the method meant can be named.
+- **Other languages' habits** — data, like the prelude: a table of names other
+  languages use for Wyrd's (`print` → `io.print`, `null` → `None`, `len(xs)` →
+  `xs.len()`, `.length()` → `.len()`) drives the resolver's repairs, and the parser
+  reads `let mut`, `=>`, `::`, map literals, and `import` as the Wyrd form they mean
+  (`W0104`), so each habit is one diagnostic with one exact repair rather than a cascade.
 - **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
   the broker, which enforces attenuation, metering, and revocation (§9.4).
 - **Runtime values** (`wyrd-eval`) — value semantics throughout (§9.2): assigning or
@@ -208,9 +238,11 @@ The load-bearing data structures, all rooted in content addressing:
   never hash order, so a run is reproducible (§16.1).
 - **The prelude** — every built-in method and function is a row of data in
   `wyrd-check` (receiver, arity, whether it mutates); the interpreter implements
-  exactly those rows, and a test fails the build if the two drift apart. Nothing in
-  the prelude performs an effect: reaching the world stays the job of effects and
-  capabilities.
+  exactly those rows, and a test fails the build if the two drift apart. The ambient
+  effect operations (`io.print`, `random.next_int`, `clock.now`) are rows in the same
+  place, each with the effect it performs, so the operations the checker charges and
+  the ones the interpreter performs are one table. Nothing else in the prelude performs
+  an effect: reaching the world stays the job of effects and capabilities.
 
 **Design principle:** prefer data-driven representations — the effect vocabulary
 (Appendix B), the diagnostic-code registry, and later the policy language are *data*,
@@ -228,6 +260,9 @@ for adversarial review (§20.3). The ones that bear on early building:
   code — which the early milestones start doing.
 - **Second-class borrows (§9.2, G8).** May not survive contact with real programs; the
   region-scoped extension is designed but held until evidence demands it.
+- **Methods without types.** An unknown method is rejected at compile time only when
+  the method meant can be named; any other is a runtime error until a type checker can
+  say what the receiver is. The same gap leaves the effect row's one blind spot.
 - **`wyrd fmt` drops comments.** The canonical form is currently comment-free, so
   `fmt` prints a file's code without its comments. Attaching comments to the tree as
   trivia, so they survive formatting, is required before `fmt` can safely rewrite

@@ -78,9 +78,9 @@ fn parse_of_example_is_clean_json() {
     assert_eq!(v["module"]["name"]["segments"][0]["text"], "forecast");
     assert_eq!(v["diagnostics"].as_array().unwrap().len(), 0);
     let items = v["module"]["items"].as_array().unwrap();
-    assert_eq!(items.len(), 7, "2 use + struct + enum + trait + 2 fn");
-    assert_eq!(items[2]["kind"], "struct");
-    assert_eq!(items[2]["name"]["text"], "Site");
+    assert_eq!(items.len(), 10, "5 use + struct + enum + trait + 2 fn");
+    assert_eq!(items[5]["kind"], "struct");
+    assert_eq!(items[5]["name"]["text"], "Site");
 }
 
 #[test]

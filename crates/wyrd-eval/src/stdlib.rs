@@ -650,7 +650,7 @@ fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
                 .collect(),
             ),
         },
-        Value::Fn { .. } | Value::Capability { .. } => {
+        Value::Fn { .. } | Value::Closure { .. } | Value::Capability { .. } => {
             return Err(error(format!("a {} has no JSON form", value.type_name())))
         }
     })

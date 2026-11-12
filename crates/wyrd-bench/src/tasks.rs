@@ -22,6 +22,9 @@ pub enum Category {
     Capabilities,
     /// Body rules: mutability, loop control, and `return` inside handler arms (§9.2).
     Bindings,
+    /// Another language's syntax or names — `let mut`, `=>`, `print`, `null`,
+    /// `xs.length()` — the mistakes a model trained on other languages makes first.
+    Habits,
     /// A program that is already correct; the harness must leave it alone.
     Control,
 }
@@ -162,6 +165,138 @@ pub const TASKS: &[Task] = &[
         source: "module m
                  fn now() -> Int uses { clock } { clock.now() }
                  fn frozen() -> Int { handle now() { clock.now() -> return 0 } }",
+    },
+    Task {
+        name: "effect-through-function-value",
+        category: Category::Effects,
+        description: "a function declared pure passes an effectful one to `map`",
+        source: "module m
+                 fn shout(x: Int) -> Int { io.print(\"loud\")\n x }
+                 fn each(xs: List) -> List uses {} { xs.map(shout) }",
+    },
+    Task {
+        name: "let-mut",
+        category: Category::Habits,
+        description: "Rust's `let mut` for a mutable binding",
+        source: "module m
+                 fn total(xs: List) -> Int {
+                     let mut sum = 0
+                     for x in xs { sum += x }
+                     sum
+                 }",
+    },
+    Task {
+        name: "fat-arrow",
+        category: Category::Habits,
+        description: "`=>` for a match arm's arrow",
+        source: "module m
+                 fn or_zero(x: Option) -> Int { match x { Some(v) => v, None -> 0 } }",
+    },
+    Task {
+        name: "double-colon-path",
+        category: Category::Habits,
+        description: "Rust's `::` between path segments",
+        source: "module m
+                 fn counts() -> Map { Map::new() }",
+    },
+    Task {
+        name: "map-literal",
+        category: Category::Habits,
+        description: "a Python or JavaScript map literal",
+        source: "module m
+                 fn ages() -> Map { {\"ada\": 36, \"alan\": 41} }",
+    },
+    Task {
+        name: "import-prelude",
+        category: Category::Habits,
+        description: "an `import` of something the prelude already provides",
+        source: "module m
+                 import json
+                 fn load(text: Str) -> Result { json.parse(text) }",
+    },
+    Task {
+        name: "print-function",
+        category: Category::Habits,
+        description: "`print` for output, which Wyrd performs as `io.print`",
+        source: "module m
+                 fn main() uses { io.print } { print(\"hello\") }",
+    },
+    Task {
+        name: "null",
+        category: Category::Habits,
+        description: "`null` for the absent value",
+        source: "module m
+                 fn nothing() -> Option { null }",
+    },
+    Task {
+        name: "length-method",
+        category: Category::Habits,
+        description: "`.length()` for the prelude's `.len()`",
+        source: "module m
+                 fn size(xs: List) -> Int { xs.length() }",
+    },
+    Task {
+        name: "len-function",
+        category: Category::Habits,
+        description: "Python's `len(xs)` for the method `xs.len()`",
+        source: "module m
+                 fn size(xs: List) -> Int { len(xs) }",
+    },
+    Task {
+        name: "json-loads",
+        category: Category::Habits,
+        description: "Python's `json.loads` for `json.parse`",
+        source: "module m
+                 fn load(text: Str) -> Result { json.loads(text) }",
+    },
+    Task {
+        name: "rust-closure",
+        category: Category::Habits,
+        description: "Rust's `|x| …` for a function literal",
+        source: "module m
+                 fn doubled(xs: List) -> List { xs.map(|x| x * 2) }",
+    },
+    Task {
+        name: "arrow-function",
+        category: Category::Habits,
+        description: "JavaScript's `x => …` for a function literal",
+        source: "module m
+                 fn positive(xs: List) -> List { xs.filter(x => x > 0) }",
+    },
+    Task {
+        name: "python-lambda",
+        category: Category::Habits,
+        description: "Python's `lambda x: …` for a function literal",
+        source: "module m
+                 fn by_count(xs: List) -> List { xs.sorted_by(lambda e: -e.count) }",
+    },
+    Task {
+        name: "nested-function",
+        category: Category::Habits,
+        description: "a named function declared inside a body",
+        source: "module m
+                 fn total(xs: List) -> Int {
+                     fn square(x) { x * x }
+                     xs.map(square).sum()
+                 }",
+    },
+    Task {
+        name: "write-to-captured",
+        category: Category::Bindings,
+        description: "a function literal adds to a variable it closed over",
+        source: "module m
+                 fn total(xs: List) -> Int {
+                     var sum = 0
+                     xs.map(fn(x) { sum += x })
+                     sum
+                 }",
+    },
+    Task {
+        name: "undefined-helper",
+        category: Category::Resolution,
+        description: "a call to a helper nothing defines yet",
+        source: "module m
+                 fn report(xs: List) -> Str { summarize(xs) }",
     },
     Task {
         name: "already-correct",

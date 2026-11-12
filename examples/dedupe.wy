@@ -10,6 +10,6 @@ fn dedupe(batch: List, store: Store) -> Report
     ensures result.merged() >= 0
     = ???
 
-fn run() uses { io.fs.read, io.print } {
-    io.print("dedupe report: " ++ dedupe(load_batch(), open_store()))
+fn run(store: Store) uses { io.fs.read, io.print } {
+    io.print("dedupe report: " ++ dedupe(load_batch(), store))
 }

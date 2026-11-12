@@ -14,13 +14,17 @@ type, what an execution may actually do is bounded by explicit capabilities, and
 every external interaction lands in a replayable journal.
 
 **Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
-broker (M6) and a language you can write real programs in (M7) have shipped. Wyrd has
-control flow, records, enums, `Result`/`Option` with `?`, maps, and a standard library;
-effects are answered by one-shot handlers that resume or abort; authority arrives only
-as capability values the broker enforces; integer arithmetic is checked; and every
-compile-time rejection carries a machine-applicable repair — WyrdBench publishes **100%
-diagnostics-with-repair coverage**, gated in CI. Next: **M8**, operator-granted
-authority and real file and network I/O.
+broker (M6), a language you can write real programs in (M7), honest effect rows with
+a compiler that answers other languages' habits (M7.5), and function literals (M7.6)
+have shipped. Wyrd has control flow, records, enums, `Result`/`Option` with `?`, maps,
+function literals (`xs.map(fn(x) { x * 2 })`), and a standard library;
+effects are answered by one-shot handlers that resume or abort; a function's effect row
+counts everything it performs, including through function values, and the runtime
+holds a run to its entry point's row; authority arrives only as capability values the
+broker enforces; integer arithmetic is checked; and every compile-time rejection carries
+a machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
+coverage** over 34 tasks, gated in CI. Next: **M8**, operator-granted authority and real
+file and network I/O.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -73,11 +77,11 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`) |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`, `--max-steps`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (188 passing) |
+| `cargo test --all` | Run the tests (236 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -102,11 +106,20 @@ declared `var` — `let counts = Map.new()` followed by `counts.set(…)` is rej
 compile time with a repair that changes `let` to `var`. Values have value semantics,
 so passing `counts` elsewhere never lets another name see this function's writes.
 
+Code is mostly going to be written by models that learned other languages first, so
+the compiler recognises their habits and answers each with one exact repair rather than
+a cascade of parse errors: `let mut x` becomes `var x`, `=>` in a match arm becomes
+`->`, `Map::new()` becomes `Map.new()`, `{"a": 1}` becomes `Map.from([["a", 1]])`,
+`|x| x * 2`, `x => x * 2`, and `lambda x: x * 2` become `fn(x) { x * 2 }`, `print(…)`
+becomes `io.print(…)`, `null` becomes `None`, `len(xs)` becomes `xs.len()`, and
+`xs.length()` becomes `xs.len()`. Every name a body uses must resolve; a call to a
+helper nothing defines is repaired by declaring it as a hole to implement.
+
 **Known gaps, stated plainly:** there is no static type checker yet, so a type mismatch
 is a runtime error with a source location rather than a compile-time one; `wyrd fmt`
-drops comments, so print to stdout rather than overwriting a file; list methods such as
-`map` and `filter` take named functions, since the language has no closures yet; and
-capability operations do not perform real I/O until M8.
+drops comments, so print to stdout rather than overwriting a file; strings have no
+interpolation, so build them with `++`; and capability operations do not perform real
+I/O until M8.
 
 ---
 

@@ -460,8 +460,31 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             scrutinee, arms, ..
         } => (format_match(scrutinee, arms, ctx), PREC_ATOM),
         Expr::Handle { body, arms, .. } => (format_handle(body, arms, ctx), PREC_ATOM),
+        Expr::Closure {
+            params, ret, body, ..
+        } => (format_closure(params, ret.as_ref(), body, ctx), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
+}
+
+/// `fn(x, y) -> T { body }`. A body that is one expression fitting on a line stays on
+/// the line — `xs.map(fn(x) { x * 2 })` — and anything longer is a block like any
+/// other, so the choice depends only on the tree and `fmt` stays idempotent.
+fn format_closure(params: &[Param], ret: Option<&Type>, body: &Block, ctx: Ctx) -> String {
+    let params: Vec<String> = params.iter().map(format_param).collect();
+    let ret = ret.map_or(String::new(), |ty| format!(" -> {}", format_type(ty)));
+    let rendered = match (body.stmts.as_slice(), &body.tail) {
+        ([], Some(tail)) => {
+            let line = format_statement_expr(tail, Ctx::at(ctx.indent + 1));
+            if line.contains('\n') {
+                format_block(body, ctx.indent)
+            } else {
+                format!("{{ {line} }}")
+            }
+        }
+        _ => format_block(body, ctx.indent),
+    };
+    format!("fn({}){ret} {rendered}", params.join(", "))
 }
 
 /// `callee(arg, name: arg, …)`.

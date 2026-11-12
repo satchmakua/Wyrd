@@ -5,9 +5,9 @@ this is the working memory between build sessions. The forward-looking plan and
 acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
-**Current phase:** **Phase 0 complete (M0–M5); Phase 1 in progress — M6 and M7
-verified.** Next: **M8 — authority at the boundary & real I/O** (operator `--grant`
-flags, default deny, prelude `Fs`/`Net` doing real I/O).
+**Current phase:** **Phase 0 complete (M0–M5); Phase 1 in progress — M6, M7, M7.5,
+and M7.6 verified.** Next: **M8 — authority at the boundary & real I/O** (operator
+`--grant` flags, default deny, prelude `Fs`/`Net` doing real I/O).
 
 ## State of the tree
 
@@ -20,7 +20,8 @@ flags, default deny, prelude `Fs`/`Net` doing real I/O).
 | Parser + AST | `crates/wyrd-syntax` (`parser.rs`, `ast.rs`) | ✓ M1 — recursive-descent + Pratt, recovery, depth guard |
 | Canonical form (`fmt`) | `crates/wyrd-syntax/format.rs` | ✓ M2 — deterministic, idempotent, precedence-aware |
 | Name-erasure + def hashing | `crates/wyrd-syntax/erase.rs` | ✓ M2 — local erasure, `definition_hash` (arm-shadowing fixed M3) |
-| Name resolution + effects | `crates/wyrd-check` | ✓ M3 — symbol table, fixpoint inference, `W0200`/`W0201` |
+| Name resolution + effects | `crates/wyrd-check` | ✓ M3; M7.5 — every performance charged (`collect.rs`), names resolved (`names.rs`, `W0207`–`W0209`), runtime backstop on the entry row |
+| Other languages' habits | `wyrd-check/habits.rs` + parser | ✓ M7.5 — alias tables; parser `W0104` for `let mut`, `=>`, `::`, map literal, `import` |
 | `wyrd` CLI | `crates/wyrd-cli` | ✓ M3 — +`effects`, `--json` faces |
 | Interpreter + handlers | `crates/wyrd-eval` | ✓ M4; M7 rewrite — control flow, records/enums, `?`, aborting arms, checked math, sized thread + stack guard |
 | Prelude (stdlib) | `wyrd-check/prelude.rs` (signatures) + `wyrd-eval/stdlib.rs` | ✓ M7 — ~85 methods/functions, JSON via serde_json, drift test |
@@ -33,6 +34,99 @@ flags, default deny, prelude `Fs`/`Net` doing real I/O).
 | Operator grants + real I/O | (M8) | ◻ next |
 
 ---
+
+## M7.6 — Function literals  ·  built 2026-11-11  ·  ✓ verified
+
+**What shipped.** `Expr::Closure { params, ret, body }`; canonical `fn(x) { … }` (an
+unnamed function, matching §9.3's `fn(T) -> U` type syntax). Parser reads `|x| …`,
+`|| …`, `x => …`, `(a, b) => …`, `() => …`, `lambda x: …`, and a nested
+`fn helper(…) { … }` (→ `let helper = fn(…) { … }`) as the Wyrd form with one `W0104`
+each (`foreign_closure` builds the node and renders the repair via the formatter).
+Formatter keeps a one-expression body inline. Erasure binds closure params in their
+own scope (hash-stable under rename). Interpreter: `Value::Closure { def, captured }` —
+`def` indexes a per-run table of `(&[Param], &Block)` keyed by span, so `Value` stays
+lifetime-free; `captured` is a sorted snapshot of every visible local; calls get a fresh
+env `[captured, params]`, the depth check, and the resume barrier. Checker: `collect.rs`
+charges a literal's body to the enclosing function (creation-site rule); `names.rs`
+binds params; `body.rs` treats a literal as a function boundary (loops/arms reset) and
+rejects writes to captured bindings (`W0204`, repair `var x = x` at the top of the
+literal's body). WyrdBench +5 tasks (34).
+
+**Decisions.** Capture by value (snapshot), not by reference: value semantics already
+rules out shared mutable state, and a literal that could write its captures would only
+ever change its own copy, so the write is rejected rather than silently local. One
+canonical literal form; every other language's form is a habit with a repair.
+
+**Verification (2026-11-11).** 236 tests; clippy `-D warnings` and fmt clean; WyrdBench
+34/34 converge, 44/44 with a repair; probe `n_lambda_rust` → one exact repair,
+`n_lambda_fn` (`fn(x) { … }`) now valid.
+
+**Boundaries.** A literal cannot call itself (`let` is not in scope in its own
+initializer). A literal captures every visible local, not just the free ones.
+
+## M7.5 — Honest effect rows, and a compiler that answers other languages' habits  ·  built 2026-11-11  ·  ✓ verified
+
+**Why it came before M8.** An evaluation of the language (probing it with the programs a
+model trained on Python/Rust/TypeScript would write) found two things the roadmap had
+not: the effect rows were not honest, and the compiler's feedback on the most likely
+mistakes was generic token surgery. Both undercut the thesis directly — G1 is about
+convergence from diagnostics, and §11.1 forbids a static promise the checker does not
+keep — so they were fixed before building more on top.
+
+**The effect-row hole, stated plainly.** Since M3, inference charged a body only with
+the rows of *annotated* functions it called. A direct `io.print(…)` in a function
+declared `uses {}` passed; an unannotated helper that printed inferred `uses {}`; a
+function value passed to `map` was invisible. The M3 crate docs had said external calls
+contribute nothing, but by M4/M6 the ambient vocabulary and capability declarations
+existed, so the gap was no longer forced. Authority was never at risk (the broker
+enforces capabilities at every operation), but `wyrd effects` could report "pure" for
+code that printed.
+
+**What shipped.**
+- `wyrd-check/collect.rs`: a scope-aware collector — direct performances (ambient ops
+  via the prelude's `OPERATIONS` table; capability ops via a small receiver-type
+  resolver over param/field/record/return types and `narrow`/`metered`), calls, and
+  *references* to functions as values. Function values are charged where they are made.
+- Runtime backstop: `RunConfig.effect_bound` (the entry row, passed by `wyrd run`); the
+  outermost handler refuses an ambient effect outside it (`EvalError::EffectOutsideRow`).
+  `RunConfig` lost `Copy` for this.
+- The ambient vocabulary moved from `wyrd-eval/effects.rs` into `wyrd-check::prelude`
+  (one table for checker and interpreter).
+- `wyrd-check/names.rs`: every name resolves (`W0207`), namespace/enum members
+  (`W0209`), misnamed methods only with a nameable fix (`W0208`). Fallback repairs:
+  unknown call → declare a hole at module end; unknown value → add a parameter;
+  `x = 0` with no `x` → insert `var `. Edit distance is OSA, case-insensitive, limit
+  len/3.
+- `wyrd-check/habits.rs`: data tables — NAMES, FUNCTIONS_AS_METHODS, METHODS, with
+  consistency tests.
+- Parser `W0104` (FOREIGN_SYNTAX): `let mut`/`var mut`, `=>` in match/handle arms, `::`
+  in paths and postfix, `{k: v}` map literal (rewritten via the formatter to
+  `Map.from([[k, v]])`), `import x` (deleted) / `import a.b` / `from a import b` (`use`).
+- `wyrd run --max-steps`; `EvalError::StepLimit` no longer claims non-termination; the
+  CLI adds a hint. `RunOptions` struct for `run_report`.
+- WyrdBench: `Category::Habits` + 12 tasks (29 total). Examples: `forecast.wy` gained
+  three `use` lines (body verbatim §9.9) and a current header; `dedupe.wy`'s undefined
+  `open_store()` became a `store` parameter (hole count stays 3).
+
+**Decisions.**
+- Unknown methods are rejected only with a nameable fix: without types, a method of a
+  value from outside the module cannot be ruled out (`forecast.wy` calls `valid()`,
+  `text()`, `per()`), and the repair law forbids a rejection without a repair.
+- One code (`W0104`) for all foreign syntax; the message names the habit.
+- Map literals stay out of the language (a `{` opens a block; one canonical form).
+- A reference to a capability-using function makes the referrer need the capability
+  (W2107 runs on the full row) — simple and sound; refine if real code hits it.
+
+**Verification (2026-11-11).** `cargo test --all` → **219 passed**; clippy `-D warnings`
+clean; fmt clean; WyrdBench **29/29 converge, 39/39 diagnostics with a repair**; every
+subcommand exits 0 on `forecast.wy`; `wordfreq` output unchanged; the 13 probe programs:
+`print`, `null`, `.length()` now one exact repair each, `let mut`/`=>`/map literal/`import`
+one W0104 each (verified by parser tests); lambdas, `for (i, x)`, interpolation, and the
+`"abc" + 1` type error remain.
+
+**Gotchas.** `cargo test --all` stops at the first failing test binary — use
+`--no-fail-fast` to see everything. Clippy's `too_many_lines` (100) bit `run_report`
+again; split the runtime-error report out.
 
 ## M7 — A language you can write real programs in  ·  built 2026-11-07  ·  ✓ verified
 

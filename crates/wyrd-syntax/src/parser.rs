@@ -167,6 +167,9 @@ impl Parser {
                 | TokenKind::Break
                 | TokenKind::Continue
                 | TokenKind::Resume
+                | TokenKind::Fn
+                | TokenKind::Pipe
+                | TokenKind::OrOr
         )
     }
 
@@ -254,6 +257,46 @@ impl Parser {
         self.pos = self.tokens.len() - 1; // jump to the EOF token
     }
 
+    /// Consume a `.` — or Rust's `::`, reported once and read as the `.` Wyrd writes.
+    fn path_separator(&mut self) {
+        if self.at(&TokenKind::ColonColon) {
+            let span = self.cur_span();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    codes::FOREIGN_SYNTAX,
+                    "Wyrd separates path segments with `.`, not `::`",
+                    span,
+                )
+                .with_repair("write `.`", span, "."),
+            );
+        }
+        self.bump();
+    }
+
+    /// The arrow of a `match` or `handle` arm. Rust's and JavaScript's `=>` is reported
+    /// once and read as the `->` Wyrd writes, so the arm parses normally.
+    fn arm_arrow(&mut self) {
+        let next = self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].span;
+        if self.at(&TokenKind::Eq)
+            && matches!(self.peek2(), TokenKind::Gt)
+            && self.cur_span().end == next.start
+        {
+            let span = join(self.cur_span(), next);
+            self.bump();
+            self.bump();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    codes::FOREIGN_SYNTAX,
+                    "an arm's arrow is `->` in Wyrd, not `=>`",
+                    span,
+                )
+                .with_repair("write `->`", span, "->"),
+            );
+            return;
+        }
+        self.expect(&TokenKind::Arrow);
+    }
+
     /// Parse an identifier, or emit "expected identifier" and return a synthetic one.
     fn ident(&mut self) -> Ident {
         if let TokenKind::Ident(text) = self.peek() {
@@ -287,6 +330,10 @@ impl Parser {
         let mut items = Vec::new();
         while !self.at_eof() {
             let before = self.pos;
+            if matches!(self.peek(), TokenKind::Ident(word) if word == "import" || word == "from") {
+                items.extend(self.import_item());
+                continue; // the keyword was consumed, so this always progresses
+            }
             if let Some(item) = self.item() {
                 items.push(item);
             }
@@ -309,6 +356,57 @@ impl Parser {
             items,
             span: join(start, self.prev_span()),
         }
+    }
+
+    /// `import json`, `import a.b`, `from a.b import c, d` — Python's and JavaScript's
+    /// imports. Wyrd's prelude needs none, and other names arrive with `use`. A bare
+    /// `import x` is deleted; anything longer is read as the `use` it means.
+    fn import_item(&mut self) -> Option<Item> {
+        let start = self.cur_span();
+        let from = matches!(self.peek(), TokenKind::Ident(word) if word == "from");
+        self.bump(); // `import` / `from`
+        let path = self.dotted_path();
+        let mut group = Vec::new();
+        if from {
+            if matches!(self.peek(), TokenKind::Ident(word) if word == "import") {
+                self.bump();
+            }
+            while matches!(self.peek(), TokenKind::Ident(_)) && !self.at_line_start() {
+                group.push(self.ident());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
+        // The rest of the line (`as alias`, a trailing `;`) has no Wyrd meaning.
+        while !self.at_eof() && !self.at_line_start() {
+            self.bump();
+        }
+        let span = join(start, self.prev_span());
+        let (description, replacement, item) = if !from && path.segments.len() == 1 {
+            (
+                "delete it: the prelude (`json`, `io`, `Map`, …) needs no import".to_string(),
+                String::new(),
+                None,
+            )
+        } else {
+            let text = if group.is_empty() {
+                format!("use {}", path.dotted())
+            } else {
+                let names: Vec<&str> = group.iter().map(|i| i.text.as_str()).collect();
+                format!("use {}.{{{}}}", path.dotted(), names.join(", "))
+            };
+            let description = format!("write it as `{text}`");
+            (description, text, Some(Item::Use { path, group, span }))
+        };
+        self.diagnostics.push(
+            Diagnostic::error(codes::FOREIGN_SYNTAX, "Wyrd has no `import`", span).with_repair(
+                description,
+                span,
+                replacement,
+            ),
+        );
+        item
     }
 
     /// Skip tokens until the next item-start keyword or EOF, always making progress.
@@ -655,7 +753,12 @@ impl Parser {
         let mut tail = None;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
-            if matches!(self.peek(), TokenKind::Let | TokenKind::Var) {
+            if self.at(&TokenKind::Fn)
+                && matches!(self.peek2(), TokenKind::Ident(_))
+                && matches!(self.peek3(), TokenKind::LParen)
+            {
+                stmts.push(self.nested_fn());
+            } else if matches!(self.peek(), TokenKind::Let | TokenKind::Var) {
                 stmts.push(self.let_stmt());
             } else {
                 let stmt_start = self.cur_span();
@@ -716,8 +819,37 @@ impl Parser {
 
     fn let_stmt(&mut self) -> Stmt {
         let start = self.cur_span();
-        let mutable = matches!(self.peek(), TokenKind::Var);
+        let mut mutable = matches!(self.peek(), TokenKind::Var);
         self.bump(); // `let` or `var`
+        if self.at(&TokenKind::Mut) {
+            // Rust's `let mut x`, which Wyrd writes `var x`: reported once, and read as
+            // the `var` it means.
+            let mut_span = self.cur_span();
+            self.bump();
+            let (message, description, span, replacement) = if mutable {
+                (
+                    "`var` is already mutable; `mut` is not needed",
+                    "delete `mut`",
+                    Span::new(mut_span.start as usize, self.cur_span().start as usize),
+                    "",
+                )
+            } else {
+                (
+                    "Wyrd writes a mutable binding as `var`, not `let mut`",
+                    "write `var`",
+                    join(start, mut_span),
+                    "var",
+                )
+            };
+            self.diagnostics.push(
+                Diagnostic::error(codes::FOREIGN_SYNTAX, message, span).with_repair(
+                    description,
+                    span,
+                    replacement,
+                ),
+            );
+            mutable = true;
+        }
         let name = self.ident();
         self.expect(&TokenKind::Eq);
         let value = self.expr();
@@ -759,8 +891,8 @@ impl Parser {
         loop {
             match self.peek() {
                 // Postfix operators bind tighter than any infix operator.
-                TokenKind::Dot => {
-                    self.bump();
+                TokenKind::Dot | TokenKind::ColonColon => {
+                    self.path_separator();
                     let field = self.ident();
                     lhs = Expr::Field {
                         base: Box::new(lhs),
@@ -859,7 +991,49 @@ impl Parser {
         }
     }
 
+    /// A function literal, in Wyrd's form or another language's, if one starts here.
+    fn function_literal(&mut self) -> Option<Expr> {
+        let span = self.cur_span();
+        let literal = match self.peek() {
+            TokenKind::Fn => {
+                self.bump();
+                self.closure_rest(span)
+            }
+            // Other languages' function literals, read as Wyrd's (see `foreign_closure`).
+            TokenKind::Pipe | TokenKind::OrOr => self.rust_closure(),
+            TokenKind::Ident(word)
+                if word == "lambda"
+                    && matches!(self.peek2(), TokenKind::Ident(_) | TokenKind::Colon) =>
+            {
+                self.python_lambda()
+            }
+            TokenKind::Ident(_) if self.fat_arrow_at(1) => {
+                let param = self.param();
+                self.bump_fat_arrow();
+                self.foreign_closure(span, vec![param], "an arrow function")
+            }
+            TokenKind::LParen if self.arrow_params_follow() => {
+                self.bump(); // `(`
+                let mut params = Vec::new();
+                while !self.at(&TokenKind::RParen) && !self.at_eof() {
+                    params.push(self.param());
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen);
+                self.bump_fat_arrow();
+                self.foreign_closure(span, params, "an arrow function")
+            }
+            _ => return None,
+        };
+        Some(literal)
+    }
+
     fn primary(&mut self) -> Expr {
+        if let Some(literal) = self.function_literal() {
+            return literal;
+        }
         let span = self.cur_span();
         match self.peek() {
             TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Str(_) => {
@@ -911,6 +1085,15 @@ impl Parser {
                 inner
             }
             TokenKind::LBracket => self.list_expr(),
+            // `{"a": 1}`: no block can begin `key :`, so this is a map literal.
+            TokenKind::LBrace
+                if matches!(
+                    self.peek2(),
+                    TokenKind::Str(_) | TokenKind::Ident(_) | TokenKind::Int(_)
+                ) && matches!(self.peek3(), TokenKind::Colon) =>
+            {
+                self.map_literal()
+            }
             TokenKind::LBrace => {
                 let block = self.block();
                 Expr::Block {
@@ -958,6 +1141,234 @@ impl Parser {
             TokenKind::Str(value) => Lit::Str { value },
             _ => unreachable!("literal() called on a non-literal token"),
         }
+    }
+
+    /// The rest of a function literal after `fn`: `(x, y) -> T { body }`.
+    fn closure_rest(&mut self, start: Span) -> Expr {
+        self.expect(&TokenKind::LParen);
+        let mut params = Vec::new();
+        while !self.at(&TokenKind::RParen) && !self.at_eof() {
+            params.push(self.param());
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RParen);
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.type_())
+        } else {
+            None
+        };
+        let body = self.block();
+        Expr::Closure {
+            params,
+            ret,
+            body,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// Whether the token `offset` places ahead begins `=>`: an `=` with a `>` right
+    /// against it.
+    fn fat_arrow_at(&self, offset: usize) -> bool {
+        let at = |k: usize| &self.tokens[(self.pos + k).min(self.tokens.len() - 1)];
+        matches!(at(offset).kind, TokenKind::Eq)
+            && matches!(at(offset + 1).kind, TokenKind::Gt)
+            && at(offset).span.end == at(offset + 1).span.start
+    }
+
+    fn bump_fat_arrow(&mut self) {
+        self.bump(); // `=`
+        self.bump(); // `>`
+    }
+
+    /// Whether `(` begins an arrow function's parameter list: `()`, `(x)`, or
+    /// `(x, y)`, then `=>`.
+    fn arrow_params_follow(&self) -> bool {
+        let kind = |k: usize| &self.tokens[(self.pos + k).min(self.tokens.len() - 1)].kind;
+        let mut k = 1;
+        if !matches!(kind(k), TokenKind::RParen) {
+            loop {
+                if !matches!(kind(k), TokenKind::Ident(_)) {
+                    return false;
+                }
+                k += 1;
+                match kind(k) {
+                    TokenKind::Comma => k += 1,
+                    TokenKind::RParen => break,
+                    _ => return false,
+                }
+            }
+        }
+        self.fat_arrow_at(k + 1)
+    }
+
+    /// Rust's `|x, y| body` and `|| body`.
+    fn rust_closure(&mut self) -> Expr {
+        let start = self.cur_span();
+        let mut params = Vec::new();
+        if self.eat(&TokenKind::Pipe) {
+            while !self.at(&TokenKind::Pipe) && !self.at_eof() {
+                params.push(self.param());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::Pipe);
+        } else {
+            self.bump(); // `||`: no parameters
+        }
+        self.foreign_closure(start, params, "a Rust closure")
+    }
+
+    /// Python's `lambda x, y: body`.
+    fn python_lambda(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `lambda`
+        let mut params = Vec::new();
+        while matches!(self.peek(), TokenKind::Ident(_)) {
+            let name = self.ident();
+            params.push(Param {
+                span: name.span,
+                name,
+                ty: None,
+                mutable: false,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::Colon);
+        self.foreign_closure(start, params, "a Python lambda")
+    }
+
+    /// Another language's function literal, its parameters already read: read its body
+    /// — a block, or a single expression — and build the Wyrd literal it means,
+    /// `fn(x) { … }`. Reported once, with that canonical text as the repair, so nothing
+    /// after it cascades.
+    fn foreign_closure(&mut self, start: Span, params: Vec<Param>, form: &str) -> Expr {
+        let body = if self.at(&TokenKind::LBrace) {
+            self.block()
+        } else {
+            let tail = self.expr();
+            Block {
+                stmts: Vec::new(),
+                span: tail.span(),
+                tail: Some(Box::new(tail)),
+            }
+        };
+        let span = join(start, self.prev_span());
+        let closure = Expr::Closure {
+            params,
+            ret: None,
+            body,
+            span,
+        };
+        let text = crate::format::format_expression(&closure, 0);
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                format!("{form}: Wyrd writes a function literal as `fn(x) {{ … }}`"),
+                span,
+            )
+            .with_repair(format!("write `{text}`"), span, text),
+        );
+        closure
+    }
+
+    /// `fn helper(x) { … }` inside a body. Wyrd has no nested named functions; the same
+    /// thing is a function literal bound to the name, so it is read as one and
+    /// repaired to `let helper = fn(x) { … }`.
+    fn nested_fn(&mut self) -> Stmt {
+        let start = self.cur_span();
+        self.bump(); // `fn`
+        let name = self.ident();
+        let head = join(start, name.span);
+        let value = self.closure_rest(start);
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                "Wyrd has no nested named functions: bind a function literal to the name",
+                head,
+            )
+            .with_repair(
+                format!("write `let {} = fn(…)`", name.text),
+                head,
+                format!("let {} = fn", name.text),
+            ),
+        );
+        Stmt::Let {
+            mutable: false,
+            name,
+            value,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `{"a": 1, "b": 2}` — Python's or JavaScript's map literal. Wyrd has none (a `{`
+    /// opens a block, and a map is built with `Map.from`), so the literal is reported
+    /// once and read as the `Map.from` call it means. A bare key is a string, as in a
+    /// JavaScript object literal.
+    fn map_literal(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `{`
+        let mut pairs = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let before = self.pos;
+            let key = match self.peek().clone() {
+                TokenKind::Ident(value) if matches!(self.peek2(), TokenKind::Colon) => {
+                    let span = self.cur_span();
+                    self.bump();
+                    Expr::Lit {
+                        value: Lit::Str { value },
+                        span,
+                    }
+                }
+                _ => self.expr_delimited(),
+            };
+            self.expect(&TokenKind::Colon);
+            let value = self.expr_delimited();
+            let span = join(key.span(), value.span());
+            pairs.push(Expr::List {
+                elems: vec![key, value],
+                span,
+            });
+            if !self.eat(&TokenKind::Comma) || self.pos == before {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        let span = join(start, self.prev_span());
+        let name = |text: &str| Ident {
+            text: text.to_string(),
+            span,
+        };
+        let call = Expr::Call {
+            callee: Box::new(Expr::Field {
+                base: Box::new(Expr::Name {
+                    ident: name("Map"),
+                    span,
+                }),
+                field: name("from"),
+                span,
+            }),
+            args: vec![Arg {
+                name: None,
+                value: Expr::List { elems: pairs, span },
+                span,
+            }],
+            span,
+        };
+        let text = crate::format::format_expression(&call, 0);
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                "Wyrd has no map literal: `{` opens a block",
+                span,
+            )
+            .with_repair(format!("build the map with `{text}`"), span, text),
+        );
+        call
     }
 
     fn list_expr(&mut self) -> Expr {
@@ -1016,7 +1427,7 @@ impl Parser {
             let before = self.pos;
             let a_start = self.cur_span();
             let pattern = self.pattern();
-            self.expect(&TokenKind::Arrow);
+            self.arm_arrow();
             let body = self.expr_delimited();
             arms.push(Arm {
                 pattern,
@@ -1052,7 +1463,7 @@ impl Parser {
                 params = self.ident_list(&TokenKind::RParen);
                 self.expect(&TokenKind::RParen);
             }
-            self.expect(&TokenKind::Arrow);
+            self.arm_arrow();
             let arm_body = self.expr_delimited();
             arms.push(HandlerArm {
                 operation,
@@ -1280,8 +1691,10 @@ impl Parser {
     fn dotted_path(&mut self) -> Path {
         let start = self.cur_span();
         let mut segments = vec![self.ident()];
-        while self.at(&TokenKind::Dot) && matches!(self.peek2(), TokenKind::Ident(_)) {
-            self.bump(); // `.`
+        while (self.at(&TokenKind::Dot) || self.at(&TokenKind::ColonColon))
+            && matches!(self.peek2(), TokenKind::Ident(_))
+        {
+            self.path_separator();
             segments.push(self.ident());
         }
         Path {

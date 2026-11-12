@@ -38,6 +38,12 @@ pub mod codes {
     pub const TOO_DEEP: &str = "W0102";
     /// An assignment whose left side is not a variable or a field of one.
     pub const INVALID_ASSIGN_TARGET: &str = "W0103";
+    /// Another language's syntax for something Wyrd writes differently: `let mut`
+    /// (`var`), `=>` in an arm (`->`), `::` in a path (`.`), a map literal
+    /// (`Map.from`), `import` (`use`, or nothing for the prelude). The parser reads it as
+    /// the Wyrd form, so it is reported once rather than as a cascade, and the repair
+    /// rewrites it.
+    pub const FOREIGN_SYNTAX: &str = "W0104";
 
     // --- Resolver & checker (W02xx) ---
     /// Two top-level definitions share a name (the repair deletes the duplicate).
@@ -61,6 +67,20 @@ pub mod codes {
     /// Leaving the enclosing function from an arm would unwind through the computation
     /// the arm is answering; an arm's value is what the `handle` evaluates to instead.
     pub const RETURN_IN_HANDLER_ARM: &str = "W0206";
+    /// A name nothing defines: not a local, a module item, an import, a built-in, or a
+    /// prelude namespace. The repair renames it to what was probably meant — another
+    /// language's name for a Wyrd one, or a close spelling — or makes it exist: a hole
+    /// for an unknown function, a parameter for an unknown value.
+    pub const UNDEFINED_NAME: &str = "W0207";
+    /// A method no type has, when the method meant can be named: another language's
+    /// name for a prelude method (`length`), or a close misspelling. The repair renames
+    /// the call. Other unknown methods are left to the runtime, since without types the
+    /// checker cannot rule out a method of a value from outside the module.
+    pub const UNKNOWN_METHOD: &str = "W0208";
+    /// A member a namespace does not have: a prelude namespace (`json.loads`), an
+    /// effect (`random.next_float`), or a declared enum (`Risk.Lw`). The repair names
+    /// the closest member.
+    pub const UNKNOWN_MEMBER: &str = "W0209";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is

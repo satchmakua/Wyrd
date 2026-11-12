@@ -341,6 +341,7 @@ impl Expr {
                     f(value);
                 }
             }
+            Expr::Closure { body, .. } => body.for_each_expr(f),
         }
     }
 
@@ -396,6 +397,7 @@ impl Expr {
             | Expr::Continue { span }
             | Expr::Record { span, .. }
             | Expr::Handle { span, .. }
+            | Expr::Closure { span, .. }
             | Expr::Error { span } => *span,
         }
     }
@@ -574,6 +576,16 @@ pub enum Expr {
     Handle {
         body: Box<Expr>,
         arms: Vec<HandlerArm>,
+        span: Span,
+    },
+    /// `fn(x) { x * 2 }` — a function literal: a function with no name, written the
+    /// way its type is (`fn(T) -> U`, §9.3). It closes over the *values* of the locals
+    /// it mentions, as they are when it is made (§9.2), and its effects are charged to
+    /// the function that makes it.
+    Closure {
+        params: Vec<Param>,
+        ret: Option<Type>,
+        body: Block,
         span: Span,
     },
     /// A subtree that failed to parse. The parser emitted a diagnostic and inserted

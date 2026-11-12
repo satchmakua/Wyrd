@@ -9,7 +9,9 @@
 
 use std::collections::BTreeSet;
 
-use wyrd_syntax::ast::{Block, Expr, FnBody, HandlerArm, Ident, Item, Module, Pattern, Stmt};
+use wyrd_syntax::ast::{
+    Block, Expr, FnBody, HandlerArm, Ident, Item, Module, Param, Pattern, Stmt,
+};
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 use wyrd_syntax::format::format_expression;
 use wyrd_syntax::Span;
@@ -53,6 +55,7 @@ pub(crate) fn check_bodies(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
             scopes: vec![Vec::new()],
             loops: 0,
             arms: 0,
+            closures: Vec::new(),
             capability_ops: &capability_ops,
             diagnostics,
         };
@@ -84,6 +87,9 @@ struct Walker<'a, 'd> {
     loops: usize,
     /// Handler arms enclosing the current point.
     arms: usize,
+    /// Function literals enclosing the current point, innermost last: the number of
+    /// scopes outside each (bindings there are what it closed over), and its body.
+    closures: Vec<(usize, &'a Block)>,
     capability_ops: &'d BTreeSet<&'a str>,
     diagnostics: &'d mut Vec<Diagnostic>,
 }
@@ -95,14 +101,45 @@ impl<'a> Walker<'a, '_> {
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<Binding<'a>> {
-        self.scopes.iter().rev().find_map(|scope| {
-            scope
-                .iter()
-                .rev()
-                .find(|(bound, _)| *bound == name)
-                .map(|(_, binding)| *binding)
-        })
+    /// The innermost binding of `name`, with the index of the scope that holds it.
+    fn lookup_at(&self, name: &str) -> Option<(usize, Binding<'a>)> {
+        self.scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(depth, scope)| {
+                scope
+                    .iter()
+                    .rev()
+                    .find(|(bound, _)| *bound == name)
+                    .map(|(_, binding)| (depth, *binding))
+            })
+    }
+
+    /// A function literal is a function of its own: its parameters bind like a
+    /// function's, and `break` / `continue` and the handler-arm rules stop at its edge.
+    fn closure(&mut self, params: &'a [Param], body: &'a Block) {
+        let outside = self.scopes.len();
+        self.scopes.push(Vec::new());
+        for param in params {
+            let binding = if param.mutable {
+                Binding::Mutable
+            } else {
+                Binding::Declared {
+                    name: param.name.span,
+                    what: "parameter",
+                }
+            };
+            self.bind(&param.name.text, binding);
+        }
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let arms = std::mem::replace(&mut self.arms, 0);
+        self.closures.push((outside, body));
+        self.block(body);
+        self.closures.pop();
+        self.arms = arms;
+        self.loops = loops;
+        self.scopes.pop();
     }
 
     /// The names a pattern binds: lowercase identifiers, at any depth. A capitalised
@@ -243,6 +280,7 @@ impl<'a> Walker<'a, '_> {
                     self.handler_arm(arm);
                 }
             }
+            Expr::Closure { params, body, .. } => self.closure(params, body),
             Expr::Call { callee, .. } => {
                 // `xs.push(x)` writes `xs`, so it needs a mutable binding as surely as
                 // `xs = …` does.
@@ -287,12 +325,17 @@ impl<'a> Walker<'a, '_> {
         let Some(root) = place_root(target) else {
             return;
         };
-        // An unknown name is the interpreter's to report; only a binding this walk can
-        // see is judged here.
-        let Some(binding) = self.lookup(&root.text) else {
+        // An unknown name is the resolver's to report; only a binding this walk can see
+        // is judged here.
+        let Some((depth, binding)) = self.lookup_at(&root.text) else {
             return;
         };
         let name = &root.text;
+        if let Some(&(outside, body)) = self.closures.last() {
+            if depth < outside {
+                return self.captured_write(target, name, via, body);
+            }
+        }
         let (message, description, span, replacement) = match binding {
             Binding::Mutable => return,
             Binding::Let { keyword } => (
@@ -342,6 +385,31 @@ impl<'a> Walker<'a, '_> {
         );
     }
 
+    /// A write, inside a function literal, to a binding it closed over. The literal
+    /// holds a snapshot of that value (§9.2), so the write could only ever change its
+    /// own copy; the repair makes that copy explicit, at the top of the literal's body.
+    fn captured_write(&mut self, target: &Expr, name: &str, via: Option<&str>, body: &Block) {
+        let rebind = format!("var {name} = {name}");
+        let after_brace = body.span.start as usize + 1;
+        let message = match via {
+            Some(method) => format!(
+                "`{name}` is closed over by this function literal, and `{method}` would modify \
+                 it; a function literal cannot change what it closes over"
+            ),
+            None => format!(
+                "`{name}` is closed over by this function literal, which cannot change what it \
+                 closes over"
+            ),
+        };
+        self.diagnostics.push(
+            Diagnostic::error(codes::ASSIGN_TO_IMMUTABLE, message, target.span()).with_repair(
+                format!("work on a copy local to the literal: `{rebind}`"),
+                Span::new(after_brace, after_brace),
+                format!("\n{rebind}\n"),
+            ),
+        );
+    }
+
     fn loop_control(&mut self, expr: &Expr, span: Span, replacement: &str) {
         let keyword = if matches!(expr, Expr::Break { .. }) {
             "break"
@@ -350,6 +418,8 @@ impl<'a> Walker<'a, '_> {
         };
         let why = if self.arms > 0 {
             "a handler arm cannot leave a loop outside its `handle`"
+        } else if !self.closures.is_empty() {
+            "a function literal cannot leave a loop outside it"
         } else {
             "there is no enclosing loop"
         };
@@ -403,7 +473,8 @@ impl Walker<'_, '_> {
         self.diagnostics.push(
             Diagnostic::error(
                 codes::RETURN_IN_HANDLER_ARM,
-                "`?` inside a handler arm: it would return from the function around its                  `handle`",
+                "`?` inside a handler arm: it would return from the function around its \
+                 `handle`",
                 span,
             )
             .with_repair(
@@ -417,7 +488,7 @@ impl Walker<'_, '_> {
 
 /// Whether a pattern identifier binds a name (lowercase or `_`-prefixed) rather than
 /// naming a variant.
-fn is_binding_name(name: &str) -> bool {
+pub(crate) fn is_binding_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
 }
 
@@ -584,5 +655,75 @@ fn f(r: R) {
     fn return_outside_handler_arms_is_ordinary() {
         let src = "module m\nfn f(n: Int) {\n    if n > 0 { return n }\n    while true { return 0 }\n    -1\n}";
         assert!(diagnose(src).is_empty(), "{:#?}", diagnose(src));
+    }
+    // --- Function literals --------------------------------------------------------
+
+    #[test]
+    fn a_function_literal_cannot_change_what_it_closes_over() {
+        let src = "module m
+fn main() {
+    var total = 0
+    [1, 2].map(fn(x) { total += x })
+    total
+}";
+        let diag = only(src, codes::ASSIGN_TO_IMMUTABLE);
+        assert!(diag.message.contains("closed over"), "{diag:#?}");
+        let fixed = repaired(src, &diag);
+        assert!(fixed.contains("var total = total"), "{fixed}");
+    }
+
+    #[test]
+    fn a_mutating_method_on_a_captured_binding_is_a_write_too() {
+        let src = "module m
+fn main() {
+    var seen = []
+    [1].map(fn(x) { seen.push(x) })
+    seen
+}";
+        let diag = only(src, codes::ASSIGN_TO_IMMUTABLE);
+        assert!(diag.message.contains("`push`"), "{diag:#?}");
+        repaired(src, &diag);
+    }
+
+    #[test]
+    fn a_function_literal_may_change_its_own_parameters_and_locals() {
+        let src = "module m
+fn main() {
+    [1].map(fn(var x) {
+        var y = x
+        y += 1
+        x += y
+        x
+    })
+}";
+        assert!(diagnose(src).is_empty(), "{:#?}", diagnose(src));
+    }
+
+    #[test]
+    fn break_cannot_leave_a_loop_from_inside_a_function_literal() {
+        let src = "module m
+fn main() {
+    for x in [1] {
+        [1].map(fn(y) { break })
+    }
+}";
+        let diag = only(src, codes::LOOP_CONTROL_OUTSIDE_LOOP);
+        assert!(diag.message.contains("function literal"), "{diag:#?}");
+    }
+
+    #[test]
+    fn return_inside_a_literal_inside_a_handler_arm_returns_from_the_literal() {
+        let src = "module m
+fn now() uses { clock } { clock.now() }
+fn main() {
+    handle now() { clock.now() -> [1].map(fn(x) { return x }) }
+}";
+        assert!(
+            !diagnose(src)
+                .iter()
+                .any(|d| d.code == codes::RETURN_IN_HANDLER_ARM),
+            "{:#?}",
+            diagnose(src)
+        );
     }
 }

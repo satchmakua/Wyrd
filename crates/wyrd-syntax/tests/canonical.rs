@@ -293,3 +293,35 @@ fn distinct_match_patterns_do_not_collide() {
     let b = def_hash("module m\nfn f(r: Risk) { match r { High -> 1, Low -> 2 } }");
     assert_ne!(a, b, "swapped pattern arms are a different definition");
 }
+
+/// Function literals: the one-expression body stays on its line, a longer body is a
+/// block, and the result is a fixed point of `fmt`.
+#[test]
+fn fmt_round_trips_function_literals() {
+    let corpus = [
+        "module m\nfn f(xs: List) { xs.map(fn(x) { x * 2 }) }",
+        "module m\nfn f() { let add = fn(a: Int, b: Int) -> Int { a + b } add(1, 2) }",
+        "module m\nfn f() { fn(var x) { x += 1 x } }",
+        "module m\nfn f() { fn() { 1 }() }",
+        "module m\nfn f(xs: List) { xs.map(fn(x) { let y = x * 2 y + 1 }) }",
+        "module m\nfn f(xs: List) { xs.filter(fn(x) { if x > 0 { true } else { false } }) }",
+    ];
+    for src in corpus {
+        let once = fmt(src);
+        let twice = fmt(&once);
+        assert_eq!(
+            once, twice,
+            "not idempotent for: {src}\n--- once ---\n{once}"
+        );
+    }
+    assert!(fmt(corpus[0]).contains("xs.map(fn(x) { x * 2 })"));
+}
+
+#[test]
+fn renaming_a_function_literals_parameter_keeps_the_hash() {
+    let a = def_hash("module m\nfn f(xs: List) { xs.map(fn(x) { x * 2 }) }");
+    let b = def_hash("module m\nfn f(xs: List) { xs.map(fn(item) { item * 2 }) }");
+    let c = def_hash("module m\nfn f(xs: List) { xs.map(fn(x) { x * 3 }) }");
+    assert_eq!(a, b, "a parameter's name is not part of the definition");
+    assert_ne!(a, c, "the body is");
+}

@@ -62,6 +62,13 @@ pub enum Value {
     Fn {
         name: String,
     },
+    /// A function literal, `fn(x) { x * 2 }`: which literal it is (`def`, an index the
+    /// interpreter assigns per run) and the values of the locals it closed over, taken
+    /// when it was made (§9.2) — later changes to those locals are not seen.
+    Closure {
+        def: usize,
+        captured: Arc<Vec<(String, Value)>>,
+    },
     /// A **capability**: authority as a value (§9.4). The value is only a handle; the
     /// authority itself lives in the broker, which is what makes attenuation,
     /// metering, and revocation enforceable rather than advisory.
@@ -202,7 +209,7 @@ impl Value {
             Value::Map { .. } => "Map",
             Value::Record { name, .. } => name,
             Value::Variant { owner, .. } => owner,
-            Value::Fn { .. } => "Fn",
+            Value::Fn { .. } | Value::Closure { .. } => "Fn",
             Value::Capability { .. } => "Capability",
         }
     }
@@ -272,6 +279,7 @@ impl Value {
                 Ok(())
             }
             Value::Fn { name } => write!(f, "<fn {name}>"),
+            Value::Closure { .. } => f.write_str("<fn>"),
             Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
         }
     }
@@ -358,6 +366,11 @@ impl Serialize for Value {
                 map.serialize_entry("kind", "fn")?;
                 map.serialize_entry("name", name)?;
             }
+            // A function literal has no name; `null` says so rather than inventing one.
+            Value::Closure { .. } => {
+                map.serialize_entry("kind", "fn")?;
+                map.serialize_entry("name", &None::<&str>)?;
+            }
             Value::Capability { name, id } => {
                 map.serialize_entry("kind", "capability")?;
                 map.serialize_entry("name", name)?;
@@ -414,6 +427,13 @@ pub enum EvalError {
     Unbound(String),
     #[error("no handler is installed for effect operation `{0}`")]
     UnhandledEffect(String),
+    /// An ambient effect reached the runtime outside the entry point's row. The checker
+    /// should have rejected the program; the run stops rather than let the row lie.
+    #[error(
+        "`{effect}` was performed, but the entry point's row is `uses {{ {row} }}`; the \
+         run was stopped so that its row stays an upper bound on what it does"
+    )]
+    EffectOutsideRow { effect: String, row: String },
     #[error("`{name}` expects {expected} argument(s), got {got}")]
     Arity {
         name: String,
@@ -434,7 +454,9 @@ pub enum EvalError {
     NoMatchingArm,
     #[error("a continuation was resumed more than once (continuations are one-shot)")]
     ContinuationReused,
-    #[error("evaluation exceeded the step limit ({0}); the program may not terminate")]
+    /// The run used its whole budget of evaluation steps. That is a long run or a loop
+    /// that never ends, and the budget alone cannot tell which.
+    #[error("the run used its whole budget of {0} evaluation steps")]
     StepLimit(u64),
     #[error("call stack deeper than {0} frames")]
     StackOverflow(usize),

@@ -40,6 +40,7 @@ use wyrd_store::ContentHash;
 
 use crate::ast::{
     Arg, Arm, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern, Stmt,
+    Type,
 };
 use crate::format::format_item;
 use crate::token::Span;
@@ -163,19 +164,7 @@ impl Eraser {
     /// Erase a signature: parameters bind first, then `requires`/`ensures` (which may
     /// reference them) are erased in that scope. Runs inside an already-pushed scope.
     fn sig(&mut self, sig: &FnSig) -> FnSig {
-        let params = sig
-            .params
-            .iter()
-            .map(|p| {
-                let placeholder = self.bind(&p.name.text);
-                Param {
-                    name: renamed(&p.name, placeholder),
-                    ty: p.ty.clone(),
-                    mutable: p.mutable,
-                    span: p.span,
-                }
-            })
-            .collect();
+        let params = sig.params.iter().map(|p| self.param(p)).collect();
         let requires = sig.requires.iter().map(|e| self.expr(e)).collect();
         let ensures = sig.ensures.iter().map(|e| self.expr(e)).collect();
         FnSig {
@@ -188,6 +177,49 @@ impl Eraser {
             requires,
             ensures,
             span: sig.span,
+        }
+    }
+
+    /// A record literal: its type name and field names are selectors, not locals, so
+    /// only the field values erase.
+    fn record(&mut self, name: &Ident, fields: &[FieldInit], span: Span) -> Expr {
+        Expr::Record {
+            name: name.clone(),
+            fields: fields
+                .iter()
+                .map(|f| FieldInit {
+                    name: f.name.clone(),
+                    value: self.expr(&f.value),
+                    span: f.span,
+                })
+                .collect(),
+            span,
+        }
+    }
+
+    /// Bind a parameter in the current scope, renamed to its placeholder.
+    fn param(&mut self, p: &Param) -> Param {
+        let placeholder = self.bind(&p.name.text);
+        Param {
+            name: renamed(&p.name, placeholder),
+            ty: p.ty.clone(),
+            mutable: p.mutable,
+            span: p.span,
+        }
+    }
+
+    /// A function literal's parameters bind in a scope of their own, so renaming one
+    /// never changes the hash of the definition around it.
+    fn closure(&mut self, params: &[Param], ret: Option<&Type>, body: &Block, span: Span) -> Expr {
+        self.push();
+        let params = params.iter().map(|p| self.param(p)).collect();
+        let body = self.block(body);
+        self.pop();
+        Expr::Closure {
+            params,
+            ret: ret.cloned(),
+            body,
+            span,
         }
     }
 
@@ -321,23 +353,17 @@ impl Eraser {
                 body,
                 span,
             } => self.for_loop(var, *mutable, iter, body, *span),
+            Expr::Closure {
+                params,
+                ret,
+                body,
+                span,
+            } => self.closure(params, ret.as_ref(), body, *span),
             Expr::Return { value, span } => Expr::Return {
                 value: value.as_ref().map(|v| Box::new(self.expr(v))),
                 span: *span,
             },
-            // The record's type name and field names are selectors, not locals.
-            Expr::Record { name, fields, span } => Expr::Record {
-                name: name.clone(),
-                fields: fields
-                    .iter()
-                    .map(|f| FieldInit {
-                        name: f.name.clone(),
-                        value: self.expr(&f.value),
-                        span: f.span,
-                    })
-                    .collect(),
-                span: *span,
-            },
+            Expr::Record { name, fields, span } => self.record(name, fields, *span),
             Expr::Lit { .. } | Expr::Break { .. } | Expr::Continue { .. } | Expr::Error { .. } => {
                 expr.clone()
             }
