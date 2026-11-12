@@ -23,13 +23,18 @@
 
 pub mod broker;
 pub mod effects;
+pub mod grants;
+pub mod host;
 mod ops;
 mod stdlib;
+pub mod url;
 pub mod value;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use crate::broker::{Access, Limit, Root};
+use crate::url::Url;
 use wyrd_check::prelude;
 use wyrd_syntax::ast::{
     Arg, Arm, AssignOp, BinOp, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Item, Module,
@@ -39,6 +44,8 @@ use wyrd_syntax::Span;
 
 pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
+pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
+pub use host::{Host, HttpRequest, HttpResponse, NoWorld};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
@@ -69,6 +76,15 @@ pub struct RunConfig {
     /// missed a path. `None` leaves ambient effects unbounded — each one is still
     /// virtual (§13.8) — for a host running code it checks some other way.
     pub effect_bound: Option<BTreeSet<String>>,
+    /// What the operator granted the run (§9.4): nothing, unless they say otherwise.
+    pub grants: Grants,
+    /// The environment the program sees: each variable the operator named, with the
+    /// value they gave it, or `None` to pass the host's real value through. A
+    /// variable not named here does not exist for the program (§13.8).
+    pub env: BTreeMap<String, Option<String>>,
+    /// Whether `clock.now()` reads the host's real clock rather than the virtual one
+    /// fixed at `clock_start_ms`.
+    pub real_clock: bool,
 }
 
 impl Default for RunConfig {
@@ -80,6 +96,9 @@ impl Default for RunConfig {
             depth_limit: 20_000,
             stack_bytes: None,
             effect_bound: None,
+            grants: Grants::default(),
+            env: BTreeMap::new(),
+            real_clock: false,
         }
     }
 }
@@ -114,13 +133,32 @@ pub struct Run {
     pub performances: u64,
 }
 
-/// Run `entry` in `module`.
+/// Run `entry` in `module` with no world behind it: the program can compute, print,
+/// and draw seeded random numbers, and every attempt to reach further fails.
 ///
 /// # Errors
 ///
 /// Returns a [`RuntimeError`] if the entry point is missing, evaluation fails, or a
 /// bound (steps, depth) is exceeded.
 pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run, RuntimeError> {
+    run_in_world(module, entry, config, &mut NoWorld)
+}
+
+/// Run `entry` in `module`, reaching the world through `host` — and only as far as
+/// `config.grants` allows: the entry point's capabilities are minted from the grants,
+/// and the broker checks every operation on them before the host is asked (§9.4).
+///
+/// # Errors
+///
+/// Returns a [`RuntimeError`] if the entry point is missing or asks for a capability
+/// that was not granted, evaluation fails, an operation is denied, or a bound (steps,
+/// depth) is exceeded.
+pub fn run_in_world(
+    module: &Module,
+    entry: &str,
+    config: RunConfig,
+    host: &mut (dyn Host + Send),
+) -> Result<Run, RuntimeError> {
     let stack = config.stack_bytes.unwrap_or_else(|| {
         config
             .depth_limit
@@ -132,7 +170,7 @@ pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run
         let handle = std::thread::Builder::new()
             .name("wyrd-eval".into())
             .stack_size(stack)
-            .spawn_scoped(scope, move || run_here(module, entry, config, stack))
+            .spawn_scoped(scope, move || run_here(module, entry, config, stack, host))
             .map_err(|e| internal(format!("could not start the interpreter thread: {e}")))?;
         handle
             .join()
@@ -140,17 +178,19 @@ pub fn run_module(module: &Module, entry: &str, config: RunConfig) -> Result<Run
     })
 }
 
-/// The body of [`run_module`], on whatever thread calls it.
+/// The body of [`run_in_world`], on whatever thread calls it.
 fn run_here(
     module: &Module,
     entry: &str,
     config: RunConfig,
     stack: usize,
+    host: &mut (dyn Host + Send),
 ) -> Result<Run, RuntimeError> {
-    let mut interp = Interpreter::new(module, config);
+    let mut interp = Interpreter::new(module, config, host);
     interp.stack_budget = stack.saturating_sub(STACK_MARGIN);
-    let roots = interp.root_grants(entry);
-    let outcome = interp.call_named(entry, roots, module.span);
+    let outcome = interp
+        .root_grants(entry)
+        .and_then(|roots| interp.call_named(entry, roots, module.span));
     let mut failure = match outcome {
         Ok(value) => {
             return Ok(Run {
@@ -227,6 +267,11 @@ struct Interpreter<'a> {
     structs: HashMap<&'a str, Vec<&'a str>>,
     /// Declared capabilities: name → the operations it authorizes.
     capabilities: BTreeMap<String, BTreeSet<String>>,
+    /// Every name the module defines. One that is also a prelude name means the
+    /// module's definition there, not the prelude's.
+    defined: BTreeSet<&'a str>,
+    /// The world, reached only through the broker.
+    host: &'a mut (dyn Host + Send),
     /// Lexical scopes; the last is innermost.
     env: Vec<Scope>,
     /// The function literals made so far this run — parameters and body — indexed by
@@ -255,7 +300,8 @@ struct Interpreter<'a> {
 }
 
 impl<'a> Interpreter<'a> {
-    fn new(module: &'a Module, config: RunConfig) -> Self {
+    fn new(module: &'a Module, config: RunConfig, host: &'a mut (dyn Host + Send)) -> Self {
+        let defined: BTreeSet<&str> = module.items.iter().filter_map(Item::name).collect();
         let mut fns = HashMap::new();
         let mut enums = HashMap::new();
         let mut structs = HashMap::new();
@@ -287,11 +333,19 @@ impl<'a> Interpreter<'a> {
                 Item::Use { .. } | Item::Trait { .. } => {}
             }
         }
+        for record in prelude::RECORDS {
+            if !defined.contains(record.name) {
+                let fields = record.fields.iter().map(|(field, _)| *field).collect();
+                structs.insert(record.name, fields);
+            }
+        }
         Self {
             fns,
             enums,
             structs,
             capabilities,
+            defined,
+            host,
             env: vec![Scope::new()],
             closure_defs: Vec::new(),
             closure_ids: HashMap::new(),
@@ -514,33 +568,128 @@ impl<'a> Interpreter<'a> {
         Ok(values)
     }
 
-    /// The entry point receives root grants; everything downstream receives authority
-    /// as arguments (§9.4).
-    ///
-    /// Only the runtime can mint a root capability — there is no surface syntax for
-    /// forging one, which is what makes authority unforgeable rather than conventional.
-    fn root_grants(&mut self, entry: &str) -> Vec<Value> {
-        let Some(&(sig, _)) = self.fns.get(entry) else {
-            return Vec::new();
+    /// The prelude capability `name` refers to here, unless the module defines
+    /// something else by that name.
+    fn prelude_capability(&self, name: &str) -> Option<&'static prelude::Capability> {
+        if self.defined.contains(name) {
+            None
+        } else {
+            prelude::capability(name)
+        }
+    }
+
+    /// Mint the capability the operator's grants supply, or `None` if they supply
+    /// none of its kind.
+    fn granted(
+        &mut self,
+        capability: &'static prelude::Capability,
+        span: Span,
+    ) -> Result<Option<Value>, Flow> {
+        let limit = if capability.name == "Net" {
+            match self.config.grants.net.clone() {
+                None => return Ok(None),
+                Some(NetGrant::Any) => None,
+                Some(NetGrant::Hosts(hosts)) => Some(Limit::Hosts(hosts)),
+            }
+        } else {
+            if self.config.grants.fs.is_empty() {
+                return Ok(None);
+            }
+            let mut roots = Vec::new();
+            for grant in self.config.grants.fs.clone() {
+                let real = self.host.fs_resolve(&grant.path).map_err(|why| {
+                    other(
+                        format!("the granted path `{}` cannot be used: {why}", grant.path),
+                        span,
+                    )
+                })?;
+                roots.push(Root {
+                    lexical: self.host.fs_locate(&grant.path),
+                    real,
+                    written: grant.path,
+                    read: grant.read,
+                    write: grant.write,
+                });
+            }
+            Some(Limit::Roots(roots))
         };
-        sig.params
-            .iter()
-            .map(|param| {
-                let cap = param
-                    .ty
-                    .as_ref()
-                    .and_then(|t| capability_name(t, &self.capabilities));
-                match cap {
-                    Some(name) => {
-                        let id = self.broker.root(&name);
-                        Value::Capability { name, id }
+        Ok(Some(Value::Capability {
+            name: capability.name.to_string(),
+            id: self.broker.grant(capability.name, limit),
+        }))
+    }
+
+    /// A capability of this kind that reaches nothing: what an ungranted field of
+    /// `RootCaps` holds. Using it is denied, with the grant that was not given.
+    fn withheld(&mut self, capability: &'static prelude::Capability) -> Value {
+        let nothing = if capability.name == "Net" {
+            Limit::Hosts(BTreeSet::new())
+        } else {
+            Limit::Roots(Vec::new())
+        };
+        Value::Capability {
+            name: capability.name.to_string(),
+            id: self.broker.grant(capability.name, Some(nothing)),
+        }
+    }
+
+    /// The entry point's arguments: the authority this run was given (§9.4).
+    ///
+    /// Only the runtime can mint a capability — there is no surface syntax for forging
+    /// one, which is what makes authority unforgeable rather than conventional — and
+    /// it mints only what the operator granted. A parameter of a prelude capability's
+    /// type with no grant behind it stops the run before it starts: default deny. A
+    /// capability the module itself declares needs no grant, because it reaches the
+    /// world only through a handler, which needs real capabilities of its own.
+    fn root_grants(&mut self, entry: &str) -> Result<Vec<Value>, Flow> {
+        let Some(&(sig, _)) = self.fns.get(entry) else {
+            return Ok(Vec::new());
+        };
+        let mut values = Vec::with_capacity(sig.params.len());
+        for param in &sig.params {
+            let type_name = param.ty.as_ref().map(type_name);
+            let value = match type_name.as_deref() {
+                Some(name) if self.capabilities.contains_key(name) => Value::Capability {
+                    name: name.to_string(),
+                    id: self.broker.root(name),
+                },
+                Some("RootCaps") if !self.defined.contains("RootCaps") => {
+                    let mut fields = Vec::new();
+                    for capability in prelude::CAPABILITIES {
+                        let value = match self.granted(capability, param.span)? {
+                            Some(value) => value,
+                            None => self.withheld(capability),
+                        };
+                        fields.push((Arc::from(capability.grant), value));
                     }
-                    // A non-capability entry parameter has no value to supply; Unit
-                    // keeps the arity right rather than failing the call outright.
-                    None => Value::Unit,
+                    Value::Record {
+                        name: "RootCaps".into(),
+                        fields: Arc::new(fields),
+                    }
                 }
-            })
-            .collect()
+                Some(name) => match self.prelude_capability(name) {
+                    Some(capability) => match self.granted(capability, param.span)? {
+                        Some(value) => value,
+                        None => {
+                            return Err(fail(
+                                EvalError::Ungranted {
+                                    capability: capability.name.to_string(),
+                                    parameter: param.name.text.clone(),
+                                    grant: capability.grant.to_string(),
+                                },
+                                param.span,
+                            ))
+                        }
+                    },
+                    // Not a capability: there is no value to supply, and Unit keeps
+                    // the arity right rather than failing the call outright.
+                    None => Value::Unit,
+                },
+                None => Value::Unit,
+            };
+            values.push(value);
+        }
+        Ok(values)
     }
 
     fn eval_call(&mut self, callee: &'a Expr, args: &'a [Arg], span: Span) -> Flowing {
@@ -837,8 +986,8 @@ impl<'a> Interpreter<'a> {
 
     /// Dispatch an operation on a capability value through the broker.
     ///
-    /// `narrow` / `metered` / `revoke` are the three governing operations (§9.4);
-    /// anything else must be an operation the capability declares, and it is
+    /// `narrow` / `metered` / `read_only` / `revoke` are the governing operations
+    /// (§9.4); anything else must be an operation the capability declares, and it is
     /// authorized before it can reach the world.
     fn capability_op(
         &mut self,
@@ -848,7 +997,41 @@ impl<'a> Interpreter<'a> {
         args: &'a [Arg],
         span: Span,
     ) -> Flowing {
+        let derived = |id| Value::Capability {
+            name: cap_name.to_string(),
+            id,
+        };
+        let is_fs = self
+            .prelude_capability(cap_name)
+            .is_some_and(|c| c.name == "Fs");
         match op {
+            "narrow" if is_fs => {
+                let values = self.eval_args(args)?;
+                let Some(dir) = values.first().and_then(Value::as_str) else {
+                    return Err(other(
+                        "`narrow` on an `Fs` takes the directory to confine it to: \
+                         `fs.narrow(dir: \"out\")`",
+                        span,
+                    ));
+                };
+                // A directory the capability cannot reach even as written is not
+                // looked at. The result reaches nothing whatever is there: every use
+                // of it is refused, as written, by the limit it tried to step outside.
+                let lexical = self.host.fs_locate(dir);
+                let real = if self.broker.reaches(id, &lexical) {
+                    self.resolve(dir, span)?
+                } else {
+                    lexical.clone()
+                };
+                let root = Root {
+                    lexical,
+                    real,
+                    written: dir.to_string(),
+                    read: true,
+                    write: true,
+                };
+                Ok(derived(self.broker.confine(id, root)))
+            }
             "narrow" => {
                 let mut hosts = Vec::new();
                 for value in self.eval_args(args)? {
@@ -856,11 +1039,7 @@ impl<'a> Interpreter<'a> {
                         hosts.extend(items.iter().map(ToString::to_string));
                     }
                 }
-                let derived = self.broker.narrow(id, &hosts);
-                Ok(Value::Capability {
-                    name: cap_name.to_string(),
-                    id: derived,
-                })
+                Ok(derived(self.broker.narrow(id, &hosts)))
             }
             "metered" => {
                 let mut budget = 0u64;
@@ -869,48 +1048,327 @@ impl<'a> Interpreter<'a> {
                         budget = u64::try_from(value).unwrap_or(0);
                     }
                 }
-                let derived = self.broker.meter(id, budget);
-                Ok(Value::Capability {
-                    name: cap_name.to_string(),
-                    id: derived,
-                })
+                Ok(derived(self.broker.meter(id, budget)))
             }
+            "read_only" if is_fs => Ok(derived(self.broker.read_only(id))),
             "revoke" => {
                 self.broker.revoke(id);
                 Ok(Value::Unit)
             }
-            _ => {
-                let declared = self
-                    .capabilities
-                    .get(cap_name)
-                    .is_some_and(|ops| ops.contains(op));
-                if !declared {
-                    let denial = broker::Denial::UnknownOperation {
-                        name: cap_name.to_string(),
-                        operation: op.to_string(),
-                    };
-                    return Err(fail(EvalError::Denied(denial.to_string()), span));
-                }
-                let values = self.eval_args(args)?;
-                // The target host, where the operation names one — the point at which
-                // an attenuated capability actually bites.
-                let host = values
-                    .iter()
-                    .find_map(|v| v.as_str().and_then(broker::host_of));
-                if let Err(denial) = self.broker.authorize(id, host.as_deref()) {
-                    return Err(fail(EvalError::Denied(denial.to_string()), span));
-                }
-                self.performances += 1;
-                // Authorized. A handler may answer the operation (mocking, recording);
-                // otherwise report success without real I/O — real I/O arrives with
-                // the operator's grants (M8).
-                let path = format!("{cap_name}.{op}");
-                if self.has_handler(&path) {
-                    return self.perform(&path, values, span);
-                }
-                Ok(Value::str(format!("<{path} ok>")))
+            _ => match self.prelude_capability(cap_name) {
+                Some(capability) => self.world_op(capability, id, op, args, span),
+                None => self.declared_op(cap_name, id, op, args, span),
+            },
+        }
+    }
+
+    /// Ask the broker, turning a refusal into the failure that stops the run. A
+    /// denial is not an error value a program can catch and work around: a program
+    /// reaching past its grant is outside what it was written to assume (§9.7).
+    fn authorize(&mut self, id: usize, access: Access, span: Span) -> Result<(), Flow> {
+        self.broker.authorize(id, access).map_err(|denial| {
+            fail(
+                EvalError::Denied {
+                    message: denial.to_string(),
+                    grant: denial.grant_flag(),
+                },
+                span,
+            )
+        })
+    }
+
+    /// Ask the broker without spending budget: the check made before anything
+    /// preliminary is done on an operation's behalf.
+    fn check(&self, id: usize, access: Access, span: Span) -> Result<(), Flow> {
+        self.broker.check(id, access).map_err(|denial| {
+            fail(
+                EvalError::Denied {
+                    message: denial.to_string(),
+                    grant: denial.grant_flag(),
+                },
+                span,
+            )
+        })
+    }
+
+    fn unknown_operation(cap_name: &str, op: &str, span: Span) -> Flow {
+        let denial = broker::Denial::UnknownOperation {
+            name: cap_name.to_string(),
+            operation: op.to_string(),
+        };
+        fail(
+            EvalError::Denied {
+                message: denial.to_string(),
+                grant: None,
+            },
+            span,
+        )
+    }
+
+    /// The real location of a path, or the failure that stops the run: a path with no
+    /// single real location cannot be checked against any grant.
+    fn resolve(&mut self, path: &str, span: Span) -> Result<std::path::PathBuf, Flow> {
+        self.host.fs_resolve(path).map_err(|why| {
+            fail(
+                EvalError::Denied {
+                    message: format!("`{path}` cannot be resolved: {why}"),
+                    grant: None,
+                },
+                span,
+            )
+        })
+    }
+
+    /// An operation is about to reach the world: hold it to the entry point's row,
+    /// and count it. The row an auditor reads bounds what a run did, for capability
+    /// operations as for ambient ones.
+    fn reach(&mut self, effect: &str, span: Span) -> Result<(), Flow> {
+        if let Some(bound) = &self.config.effect_bound {
+            if !bound.contains(effect) {
+                let row: Vec<&str> = bound.iter().map(String::as_str).collect();
+                return Err(fail(
+                    EvalError::EffectOutsideRow {
+                        effect: effect.to_string(),
+                        row: row.join(", "),
+                    },
+                    span,
+                ));
             }
         }
+        self.performances += 1;
+        Ok(())
+    }
+
+    /// An operation on a capability the module declares. The broker governs it —
+    /// narrowing, metering, and revocation all apply — and only a handler can say
+    /// what it does, since nothing outside the program implements it.
+    fn declared_op(
+        &mut self,
+        cap_name: &str,
+        id: usize,
+        op: &str,
+        args: &'a [Arg],
+        span: Span,
+    ) -> Flowing {
+        let declared = self
+            .capabilities
+            .get(cap_name)
+            .is_some_and(|ops| ops.contains(op));
+        if !declared {
+            return Err(Self::unknown_operation(cap_name, op, span));
+        }
+        let values = self.eval_args(args)?;
+        // The target host, where the operation names one — the point at which a
+        // narrowed capability actually bites.
+        let host = values
+            .iter()
+            .find_map(|v| v.as_str().and_then(broker::host_of));
+        let access = host
+            .as_deref()
+            .map_or(Access::Operation, |host| Access::Host { host, port: None });
+        self.authorize(id, access, span)?;
+        let path = format!("{cap_name}.{op}");
+        if self.has_handler(&path) {
+            return self.perform(&path, values, span);
+        }
+        Err(fail(
+            EvalError::Unimplemented {
+                capability: cap_name.to_string(),
+                operation: op.to_string(),
+            },
+            span,
+        ))
+    }
+
+    /// An operation on one of the prelude's capabilities: authorized by the broker,
+    /// then answered by a handler if one is installed, and by the host otherwise.
+    fn world_op(
+        &mut self,
+        capability: &'static prelude::Capability,
+        id: usize,
+        op: &str,
+        args: &'a [Arg],
+        span: Span,
+    ) -> Flowing {
+        let Some(operation) = capability.operations.iter().find(|o| o.name == op) else {
+            return Err(Self::unknown_operation(capability.name, op, span));
+        };
+        let values = self.eval_args(args)?;
+        let path = format!("{}.{op}", capability.name);
+        if !operation.arity.contains(&values.len()) {
+            return Err(fail(
+                EvalError::Arity {
+                    name: path,
+                    expected: operation.arity.first().copied().unwrap_or(0),
+                    got: values.len(),
+                },
+                span,
+            ));
+        }
+        if capability.name == "Fs" {
+            self.fs_op(id, operation, &path, values, span)
+        } else {
+            self.net_op(id, operation, &path, values, span)
+        }
+    }
+
+    fn fs_op(
+        &mut self,
+        id: usize,
+        operation: &'static prelude::CapabilityOperation,
+        path: &str,
+        values: Vec<Value>,
+        span: Span,
+    ) -> Flowing {
+        let Some(written) = values.first().and_then(Value::as_str).map(str::to_string) else {
+            return Err(other(format!("`{path}` takes a path as text"), span));
+        };
+        let write = operation.effect == "io.fs.write";
+        // First the path as written, before the filesystem is asked anything: asking
+        // where a path leads can itself reach out (a network share is contacted just
+        // to see whether a file is there), so a path outside the grant on its face is
+        // refused without the question.
+        let place = self.host.fs_locate(&written);
+        let as_written = Access::Written {
+            place: &place,
+            written: &written,
+            write,
+        };
+        self.check(id, as_written, span)?;
+        // Then where it really is: a symbolic link or a `..` that leads out of the
+        // granted directory is seen for what it is.
+        let real = self.resolve(&written, span)?;
+        let access = Access::Path {
+            real: &real,
+            written: &written,
+            write,
+        };
+        self.authorize(id, access, span)?;
+        if self.has_handler(path) {
+            return self.perform(path, values, span);
+        }
+        self.reach(operation.effect, span)?;
+        let outcome = match operation.name {
+            "read" => self.host.fs_read(&real).map(Value::str),
+            "write" => {
+                let Some(text) = values.get(1).and_then(Value::as_str) else {
+                    return Err(other(format!("`{path}` writes text"), span));
+                };
+                self.host.fs_write(&real, text).map(|()| Value::Unit)
+            }
+            "list" => self
+                .host
+                .fs_list(&real)
+                .map(|names| Value::list(names.into_iter().map(Value::str).collect())),
+            _ => return Ok(Value::bool(self.host.fs_exists(&real))),
+        };
+        Ok(as_result(outcome))
+    }
+
+    fn net_op(
+        &mut self,
+        id: usize,
+        operation: &'static prelude::CapabilityOperation,
+        path: &str,
+        values: Vec<Value>,
+        span: Span,
+    ) -> Flowing {
+        let post = operation.name == "post";
+        let Some(text) = values.first().and_then(Value::as_str) else {
+            return Err(other(format!("`{path}` takes a URL as text"), span));
+        };
+        let mut url = match Url::parse(text) {
+            Ok(url) => url,
+            Err(why) => {
+                return Ok(as_result(Err(format!(
+                    "`{text}` is not a usable URL: {why}"
+                ))))
+            }
+        };
+        let mut body = None;
+        if post {
+            let Some(text) = values.get(1).and_then(Value::as_str) else {
+                return Err(other(format!("`{path}` sends a text body"), span));
+            };
+            body = Some(text.to_string());
+        }
+        let mut headers = Vec::new();
+        match values.get(if post { 2 } else { 1 }) {
+            None => {}
+            Some(Value::Map { entries }) => {
+                for (name, value) in entries.iter() {
+                    let (name, value) = (name.to_value().to_string(), value.to_string());
+                    if let Some(problem) = header_problem(&name, &value) {
+                        return Ok(as_result(Err(problem)));
+                    }
+                    headers.push((name, value));
+                }
+            }
+            Some(_) => return Err(other(format!("`{path}` takes its headers as a map"), span)),
+        }
+        let mut method = if post { "POST" } else { "GET" };
+
+        // The first hop is authorized before a handler may answer in the host's place.
+        let first = Access::Host {
+            host: &url.host,
+            port: Some(url.port),
+        };
+        self.authorize(id, first, span)?;
+        if self.has_handler(path) {
+            return self.perform(path, values, span);
+        }
+        for hop in 0..=MAX_REDIRECTS {
+            if hop > 0 {
+                // A redirect is a new request to wherever it points, so it is
+                // authorized like one: a granted host cannot bounce a request to a
+                // host that was not granted.
+                let next = Access::Host {
+                    host: &url.host,
+                    port: Some(url.port),
+                };
+                self.authorize(id, next, span)?;
+            }
+            self.reach(operation.effect, span)?;
+            let request = HttpRequest {
+                method,
+                url: url.to_string(),
+                headers: headers.clone(),
+                body: body.clone(),
+            };
+            let response = match self.host.http(&request) {
+                Ok(response) => response,
+                Err(why) => return Ok(as_result(Err(why))),
+            };
+            let location = matches!(response.status, 301 | 302 | 303 | 307 | 308)
+                .then(|| response.header("location").map(str::to_string))
+                .flatten();
+            let Some(location) = location else {
+                return Ok(as_result(Ok(response_value(response))));
+            };
+            let next = match url.join(&location) {
+                Ok(next) => next,
+                Err(why) => {
+                    let message =
+                        format!("redirected to `{location}`, which cannot be followed: {why}");
+                    return Ok(as_result(Err(message)));
+                }
+            };
+            // 303 always, and 301 / 302 after a POST, continue as a GET without the
+            // body, as every client does; 307 and 308 repeat the request as it was.
+            if response.status == 303 || (method == "POST" && response.status < 303) {
+                method = "GET";
+                body = None;
+            }
+            // Credentials the program addressed to one origin do not follow a
+            // redirect to another.
+            if !next.same_origin(&url) {
+                headers.retain(|(name, _)| !is_credential_header(name));
+            }
+            url = next;
+        }
+        Ok(as_result(Err(format!(
+            "more than {MAX_REDIRECTS} redirects"
+        ))))
     }
 
     // --- Effects and handlers ---------------------------------------------------
@@ -1028,7 +1486,22 @@ impl<'a> Interpreter<'a> {
                 let bound = args.first().and_then(Value::as_int).unwrap_or(0);
                 Ok(Value::int(self.rng.next_int(bound)))
             }
-            "clock.now" => Ok(Value::int(self.config.clock_start_ms)),
+            "clock.now" => Ok(Value::int(if self.config.real_clock {
+                self.host.now_ms()
+            } else {
+                self.config.clock_start_ms
+            })),
+            // The program's environment is what the operator named for this run, and
+            // nothing else: a variable they did not name does not exist (§13.8).
+            "env.get" => {
+                let name = args.first().and_then(Value::as_str).unwrap_or_default();
+                let value = match self.config.env.get(name) {
+                    Some(Some(value)) => Some(value.clone()),
+                    Some(None) => self.host.env(name),
+                    None => None,
+                };
+                Ok(Value::option(value.map(Value::str)))
+            }
             "io.print" => {
                 let line = args.first().map_or(String::new(), ToString::to_string);
                 self.output.push(line);
@@ -1416,13 +1889,85 @@ fn dotted_path(callee: &Expr) -> Option<String> {
     }
 }
 
-/// The capability a type names, looking through `&` / `&mut`.
-fn capability_name(ty: &Type, caps: &BTreeMap<String, BTreeSet<String>>) -> Option<String> {
+/// The name of a type, looking through `&` / `&mut`.
+fn type_name(ty: &Type) -> String {
     match ty {
-        Type::Named { path, .. } => {
-            let name = path.dotted();
-            caps.contains_key(&name).then_some(name)
-        }
-        Type::Ref { inner, .. } => capability_name(inner, caps),
+        Type::Named { path, .. } => path.dotted(),
+        Type::Ref { inner, .. } => type_name(inner),
+    }
+}
+
+/// How many redirects a request follows before giving up.
+const MAX_REDIRECTS: usize = 5;
+
+/// Headers that say where a request goes or how it is framed. The URL decides those,
+/// and the URL is what was authorized: a `Host` header naming another site would
+/// reach it on the same server, and a framing header could split one request in two.
+const TRANSPORT_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+    "expect",
+    "te",
+    "trailer",
+    "keep-alive",
+    "proxy-connection",
+];
+
+/// Why a header a program gave cannot be sent, if it cannot.
+fn header_problem(name: &str, value: &str) -> Option<String> {
+    let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+    if name.is_empty() || !name.chars().all(token) {
+        return Some(format!("`{name}` is not a header name"));
+    }
+    if TRANSPORT_HEADERS
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h))
+    {
+        return Some(format!(
+            "the `{name}` header is decided by the request's URL and body, and cannot be set"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Some(format!(
+            "the `{name}` header's value contains a line break or control character"
+        ));
+    }
+    None
+}
+
+/// Whether a header carries credentials, which must not follow a redirect to another
+/// origin.
+fn is_credential_header(name: &str) -> bool {
+    ["authorization", "cookie", "proxy-authorization"]
+        .iter()
+        .any(|credential| name.eq_ignore_ascii_case(credential))
+}
+
+/// A host's outcome as the `Result` value a program sees: `Ok(value)` or
+/// `Err(message)`.
+fn as_result(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(value) => Value::ok(value),
+        Err(message) => Value::err(Value::str(message)),
+    }
+}
+
+/// An HTTP response as the prelude's `Response` record.
+fn response_value(response: HttpResponse) -> Value {
+    let headers = response
+        .headers
+        .into_iter()
+        .map(|(name, value)| (Key::Str(name.into()), Value::str(value)))
+        .collect();
+    Value::Record {
+        name: "Response".into(),
+        fields: Arc::new(vec![
+            ("status".into(), Value::int(i64::from(response.status))),
+            ("headers".into(), Value::map(headers)),
+            ("body".into(), Value::str(response.body)),
+        ]),
     }
 }

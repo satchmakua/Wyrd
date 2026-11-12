@@ -1,0 +1,16 @@
+[package]
+name = "weft-host"
+description = "Weft's host: the confined filesystem, HTTP, environment, and clock behind a Wyrd run's capabilities."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-eval.workspace = true
+ureq.workspace = true
+
+[lints]
+workspace = true

@@ -139,12 +139,19 @@ crates/
                  body rules; the prelude's signatures and other
                  languages' habits as data                               → §6.3, §9.3, §9.4
   wyrd-eval/     tree-walking interpreter: one-shot handlers, the
-                 capability broker, the prelude's implementations        → §9.3, §9.4, §13
+                 capability broker, grants, the `Host` interface, the
+                 prelude's implementations. Performs no I/O itself        → §9.3, §9.4, §13
+  weft-host/     the real world behind a run: confined files, HTTP,
+                 environment, clock. The one crate that does I/O for a
+                 program                                                  → §9.4, §12, §15.1
   wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
   wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere       → §16.5
 examples/
   forecast.wy    the canonical north-star program (§9.9)
   wordfreq.wy    a complete program: loops, a map, records, sorting
+  report.wy      reads under one granted directory, writes under another
+  fetch.wy       an HTTP GET of a URL the operator names
+  broker.wy      a narrowed capability, refused past its limit
 docs/            the foundational design suite + ADRs
 ```
 
@@ -176,6 +183,7 @@ root `Cargo.toml`; `Cargo.lock` is committed; the toolchain is pinned in
 | Hashing | **blake3 1.x** | Content addressing (§6.2); keyed hashing for journal payload refs (§13.4). |
 | Serialization | **serde + serde_json 1.x** | Every subcommand's `--json` face has a versioned schema (§16.5). |
 | Errors | **thiserror 2** (libs), **anyhow 1** (CLI) | Structured library errors; ergonomic top-level handling. |
+| HTTP | **ureq 3.5** with **rustls** and bundled roots | Blocking, to match direct mode (§9.6); no system OpenSSL, so builds are the same on every platform. Used only by `weft-host`, one request at a time ([ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). |
 | Codegen (later) | **Cranelift** before LLVM (§16.2) | Fast bring-up; native codegen moved *early* (§17) because interpretation is bring-up only. |
 | Sandboxing (later) | **wasmtime** components (§15.1, §16.4) | Portable capability-gated plugin target. |
 | Python bridge (later) | **PyO3-class** (§16.4) | SDK-first adoption (§5.3). |
@@ -230,7 +238,31 @@ The load-bearing data structures, all rooted in content addressing:
   reads `let mut`, `=>`, `::`, map literals, and `import` as the Wyrd form they mean
   (`W0104`), so each habit is one diagnostic with one exact repair rather than a cascade.
 - **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
-  the broker, which enforces attenuation, metering, and revocation (§9.4).
+  the broker, which enforces attenuation, metering, and revocation (§9.4). Every check
+  walks from the capability to its root, and an operation goes ahead only if every
+  capability on that chain admits it, so a derived capability can never reach past
+  what it was derived from.
+- **Grants** — what the operator gives a run: `net=<host>`, `fs=<path>`,
+  `fs.read=<path>`, `fs.write=<path>`. The prelude declares two capabilities, `Fs` and
+  `Net`, and the runtime mints one only from a grant, as the limit on a root in the
+  broker. Nothing is granted by default: an entry point with a parameter of a
+  capability no grant supplies is refused before it runs (`W2108`). A capability a
+  module declares itself is an interface — the broker governs it, a handler implements
+  it — and needs no grant, because it reaches the world only through a handler that
+  holds real capabilities of its own.
+- **The host** — `wyrd_eval::Host` is the only way a run reaches the world: one method
+  per external interaction, called after the broker has authorized it. The interpreter
+  owns no file handle, socket, clock, or environment; `weft-host` implements the
+  interface for the real world, and a run given no host can reach nothing. It is the
+  interface a journal will record and a replay will answer (§13.2;
+  [ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)).
+- **Paths and URLs are checked as what they are.** A path is held against the granted
+  directories twice: as written, before the filesystem is consulted at all, and then
+  as the operating system resolves it, links and `..` followed; the operation is
+  performed on the resolved location. A URL is parsed once, strictly, into scheme,
+  host, port, and target; the broker checks the host, and the client is given the URL
+  rebuilt from those parts, so nothing reads it a second, different way. A redirect is
+  a new request and is authorized as one.
 - **Runtime values** (`wyrd-eval`) — value semantics throughout (§9.2): assigning or
   passing a value never lets two names see each other's writes. Strings and
   collections are shared behind reference counts and copied on first write, so passing
@@ -241,7 +273,9 @@ The load-bearing data structures, all rooted in content addressing:
   exactly those rows, and a test fails the build if the two drift apart. The ambient
   effect operations (`io.print`, `random.next_int`, `clock.now`) are rows in the same
   place, each with the effect it performs, so the operations the checker charges and
-  the ones the interpreter performs are one table. Nothing else in the prelude performs
+  the ones the interpreter performs are one table. The two capabilities, `Fs` and
+  `Net`, are rows there too — each operation with its arity and the effect it charges —
+  as are the records `Response` and `RootCaps`. Nothing else in the prelude performs
   an effect: reaching the world stays the job of effects and capabilities.
 
 **Design principle:** prefer data-driven representations — the effect vocabulary
@@ -260,6 +294,17 @@ for adversarial review (§20.3). The ones that bear on early building:
   code — which the early milestones start doing.
 - **Second-class borrows (§9.2, G8).** May not survive contact with real programs; the
   region-scoped extension is designed but held until evidence demands it.
+- **What confinement holds against.** File confinement is built for the program as
+  adversary: it has no operation that makes a link or moves a directory, so it cannot
+  change where a path leads between the check and the use. Another process racing it
+  inside a granted directory is not defended against, and a hard link there is the
+  file it links to. HTTPS is built in, but no test verifies a real certificate chain,
+  because tests do not touch the public internet.
+- **`RootCaps` is granted lazily.** An entry point that takes a capability by type is
+  refused before it runs if the grant is missing. One that takes the design's
+  `RootCaps` (§9.4) starts, and a capability in it that was not granted is refused at
+  its first use: which of its fields a program will reach for is not decided
+  statically.
 - **Methods without types.** An unknown method is rejected at compile time only when
   the method meant can be named; any other is a runtime error until a type checker can
   say what the receiver is. The same gap leaves the effect row's one blind spot.

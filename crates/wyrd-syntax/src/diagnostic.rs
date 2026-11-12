@@ -87,6 +87,11 @@ pub mod codes {
     /// reaching for authority beyond what it was granted (§9.4). The repair adds the
     /// capability parameter. This is the flagship demonstration's first beat.
     pub const CAPABILITY_EXCEEDS_GRANT: &str = "W2107";
+    /// A run's entry point asks for a capability the operator did not grant. Nothing
+    /// is granted by default (§9.4), so the run is refused before it starts. The
+    /// repair is a flag for the operator, not an edit to the program: what a run may
+    /// touch is their decision.
+    pub const UNGRANTED_CAPABILITY: &str = "W2108";
 }
 
 /// How serious a diagnostic is.

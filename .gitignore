@@ -37,3 +37,6 @@ tmp/
 
 # Scratch example files produced by ad-hoc `wyrd` runs
 /_demo_*.wy
+
+# What the examples write when run from here (`wyrd run examples/report.wy … --grant fs.write=out`)
+/out/

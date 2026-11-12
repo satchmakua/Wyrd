@@ -15,16 +15,18 @@ every external interaction lands in a replayable journal.
 
 **Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
 broker (M6), a language you can write real programs in (M7), honest effect rows with
-a compiler that answers other languages' habits (M7.5), and function literals (M7.6)
-have shipped. Wyrd has control flow, records, enums, `Result`/`Option` with `?`, maps,
-function literals (`xs.map(fn(x) { x * 2 })`), and a standard library;
-effects are answered by one-shot handlers that resume or abort; a function's effect row
-counts everything it performs, including through function values, and the runtime
-holds a run to its entry point's row; authority arrives only as capability values the
-broker enforces; integer arithmetic is checked; and every compile-time rejection carries
-a machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
-coverage** over 34 tasks, gated in CI. Next: **M8**, operator-granted authority and real
-file and network I/O.
+a compiler that answers other languages' habits (M7.5), function literals (M7.6), and
+operator-granted authority with real file and network I/O (M8) have shipped. A Wyrd
+program reads files and makes HTTP requests only through capabilities, and a run gets
+only the capabilities its operator grants on the command line: nothing by default. Wyrd
+has control flow, records, enums, `Result`/`Option` with `?`, maps, function literals
+(`xs.map(fn(x) { x * 2 })`), and a standard library; effects are answered by one-shot
+handlers that resume or abort; a function's effect row counts everything it performs,
+including through function values, and the runtime holds a run to its entry point's
+row; integer arithmetic is checked; and every compile-time rejection carries a
+machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
+coverage** over 37 tasks, gated in CI. Next: **M9**, the journal — record a run, replay
+it offline, verify it.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -46,6 +48,9 @@ subcommand takes `--json`. What works today:
 
 ```bash
 cargo run -q --bin wyrd -- run    examples/wordfreq.wy        # a complete program: loops, a map, sorting
+cargo run -q --bin wyrd -- run    examples/report.wy          # refused: it asks for files, and none were granted
+cargo run -q --bin wyrd -- run    examples/report.wy --grant fs.read=examples/data --grant fs.write=out
+cargo run -q --bin wyrd -- run    examples/broker.wy --grant net=*   # a narrowed capability, refused past its limit
 cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
@@ -77,13 +82,52 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--entry`, `--seed`, `--max-steps`) |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--real-clock`, `--entry`, `--seed`, `--max-steps`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (236 passing) |
+| `cargo test --all` | Run the tests (309 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
+
+### What a run may touch
+
+The operator decides, not the program. A program reaches the filesystem only through
+an `Fs` value and the network only through a `Net` value, and the only place those
+come from is the entry point's parameters — which the runtime fills from `--grant`
+flags, and from nothing else:
+
+```wyrd
+fn main(fs: Fs, net: Net) uses { io.fs.read, io.net } { … }
+```
+
+| Flag | Grants |
+|---|---|
+| `--grant fs=<path>` | Reading and writing beneath that directory (or that one file) |
+| `--grant fs.read=<path>`, `--grant fs.write=<path>` | One or the other |
+| `--grant net=<host>`, `--grant net=<host>:<port>` | HTTP to that host (any port, or that one) |
+| `--grant net=*` | HTTP to any host — it has to be written out to mean it |
+| `--env NAME`, `--env NAME=VALUE` | One environment variable, passed through or set. The program sees no others |
+| `--real-clock` | `clock.now()` reads the real clock rather than a virtual one fixed at 0 |
+
+Nothing is granted by default. An entry point that asks for a capability no flag
+supplies **does not start**, and the refusal names the flag (`W2108`). Once running,
+every operation is checked by the broker before anything happens:
+
+- A path has to be beneath a granted directory both as written and as it really
+  resolves, so `..` and symbolic links that lead out are refused — and a path outside
+  the grant on its face is refused without the filesystem being asked about it at all.
+- A request goes to the host in its URL and nowhere else. A redirect is a new request,
+  authorized like one, so a granted host cannot bounce a request to one that was not;
+  a program cannot set `Host` or the headers that frame a request.
+- A program can narrow what it was handed before passing it on —
+  `net.narrow(hosts: ["api.example.com"])`, `fs.narrow(dir: "out/reports")`,
+  `fs.read_only()`, `net.metered(requests: 20)` — and can never widen it.
+
+A denial stops the run, and when it was the operator's grant that refused, says which
+grant was missing: `repair: … grant it: --grant fs.read=data/in.json`. Whether to give
+it is the operator's decision. `--json` reports carry the same information, along with
+the grants a run ran under.
 
 ### A taste of the language
 
@@ -117,9 +161,14 @@ helper nothing defines is repaired by declaring it as a hole to implement.
 
 **Known gaps, stated plainly:** there is no static type checker yet, so a type mismatch
 is a runtime error with a source location rather than a compile-time one; `wyrd fmt`
-drops comments, so print to stdout rather than overwriting a file; strings have no
-interpolation, so build them with `++`; and capability operations do not perform real
-I/O until M8.
+drops comments, so print to stdout rather than overwriting a file; and strings have no
+interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text
+only; a `net` grant names an exact host, with no wildcard for subdomains; proxies are
+not supported; and HTTPS is built in but the tests, which never touch the public
+internet, do not verify a real certificate chain. File confinement holds against the
+program — it has no way to make a link or move a directory — and not against another
+process racing it inside a granted directory. Nothing is recorded yet: the journal is
+M9.
 
 ---
 

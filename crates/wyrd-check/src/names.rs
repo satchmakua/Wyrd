@@ -33,7 +33,7 @@ use wyrd_syntax::format::format_expression;
 use wyrd_syntax::Span;
 
 use crate::body::is_binding_name;
-use crate::collect::{dotted_path, GOVERNING_METHODS};
+use crate::collect::dotted_path;
 use crate::{habits, prelude};
 
 /// Names every program can use without defining them.
@@ -133,6 +133,13 @@ impl<'m> ModuleScope<'m> {
                         .extend(methods.iter().map(|m| m.name.text.as_str()));
                 }
             }
+        }
+        // The prelude's capabilities are in scope everywhere, so their operations
+        // are methods a value may have.
+        for capability in prelude::CAPABILITIES {
+            scope
+                .declared_methods
+                .extend(capability.operations.iter().map(|op| op.name));
         }
         scope
     }
@@ -414,13 +421,31 @@ impl<'a> Walker<'a, '_> {
         if let [owner] = owners.as_slice() {
             return Fix::rename(name, &format!("{owner}.{name}"), span);
         }
+        let at = self.sig.params_close.start as usize;
+        // `fs` / `net` with nothing in scope by that name: the capability, which
+        // only a parameter can supply. There is no ambient filesystem or network
+        // to reach for instead (§9.4).
+        if let Some(capability) = prelude::CAPABILITIES.iter().find(|c| c.grant == name) {
+            let param = format!("{name}: {}", capability.name);
+            return Fix {
+                description: format!(
+                    "authority arrives as a value: add `{param}` as a parameter of `{}`",
+                    self.sig.name.text
+                ),
+                span: Span::new(at, at),
+                replacement: if self.sig.params.is_empty() {
+                    param
+                } else {
+                    format!(", {param}")
+                },
+            };
+        }
         let mut candidates = self.locals();
         candidates.extend(self.module.defined.iter().copied());
         candidates.extend(BUILTINS);
         if let Some(near) = closest(name, candidates) {
             return Fix::rename(name, near, span);
         }
-        let at = self.sig.params_close.start as usize;
         Fix {
             description: format!(
                 "if `{name}` should come from the caller, add it as a parameter of `{}`",
@@ -540,6 +565,19 @@ impl<'a> Walker<'a, '_> {
         if self.resolves(&root.text) {
             return self.path(callee, root);
         }
+        // `Fs.read(…)`: a capability's type written where a value of it belongs.
+        if let Some(capability) = prelude::capability(&root.text) {
+            return self.report(
+                codes::UNDEFINED_NAME,
+                format!(
+                    "`{}` is a capability, not a namespace: its operations are called on \
+                     a value of it",
+                    root.text
+                ),
+                root.span,
+                Fix::rename(&root.text, capability.grant, root.span),
+            );
+        }
         let fix = if let Some(wyrd) = habits::lookup(habits::NAMES, &path) {
             Fix::rename(&path, wyrd, callee.span())
         } else if let Some(fix) = as_method_call(&path, args, span) {
@@ -628,7 +666,8 @@ impl<'a> Walker<'a, '_> {
 
     /// A record literal names a struct.
     fn record_name(&mut self, name: &'a Ident) {
-        if self.module.defined.contains(name.text.as_str()) {
+        if self.module.defined.contains(name.text.as_str()) || prelude::record(&name.text).is_some()
+        {
             return;
         }
         // An unknown struct with no near name is left to the runtime, which reports it
@@ -647,7 +686,7 @@ impl<'a> Walker<'a, '_> {
     fn method(&mut self, method: &'a Ident, argc: usize) {
         let name = method.text.as_str();
         if prelude::is_method(name)
-            || GOVERNING_METHODS.contains(&name)
+            || prelude::GOVERNING_METHODS.contains(&name)
             || self.module.declared_methods.contains(name)
         {
             return;
@@ -861,6 +900,38 @@ mod tests {
                        requires site.id.valid()\n\
                        ensures result > 0\n\
                    { Clock.make(Hour) + Site.load(\"x\") }";
+        assert!(diagnostics(src).is_empty(), "{:#?}", diagnostics(src));
+    }
+
+    #[test]
+    fn a_missing_capability_is_supplied_as_a_typed_parameter() {
+        // There is no ambient filesystem to reach for: `fs` can only be a parameter.
+        // Reported once, though two rules see it: the name is undefined, and the
+        // function performs `io.fs.read` holding no `Fs`. Both propose this edit.
+        let fixed = repaired(
+            "module m\nfn load(path: Str) uses { io.fs.read } { fs.read(path) }",
+            "W2107",
+        );
+        assert!(fixed.contains("fn load(path: Str, fs: Fs)"), "{fixed}");
+        let fixed = repaired("module m\nfn fetch(url: Str) { net.get(url) }", "W0207");
+        assert!(fixed.contains("fn fetch(url: Str, net: Net)"), "{fixed}");
+    }
+
+    #[test]
+    fn a_capabilitys_type_is_not_a_namespace() {
+        let src = "module m\nfn load(fs: Fs) uses { io.fs.read } { Fs.read(\"a\") }";
+        let fixed = repaired(src, "W0207");
+        assert!(fixed.contains("{ fs.read(\"a\") }"), "{fixed}");
+    }
+
+    #[test]
+    fn prelude_records_and_capability_operations_resolve() {
+        let src = "module m\n\
+                   fn mock() { Response { status: 200, headers: Map.new(), body: \"ok\" } }\n\
+                   fn all(fs: Fs, net: Net) uses { io.fs.read, io.fs.write, io.net } {\n\
+                       [fs.read(\"a\"), fs.write(\"a\", \"b\"), fs.list(\".\"), fs.exists(\"a\"),\n\
+                        fs.read_only().read(\"a\"), net.get(\"u\"), net.post(\"u\", \"b\")]\n\
+                   }";
         assert!(diagnostics(src).is_empty(), "{:#?}", diagnostics(src));
     }
 }

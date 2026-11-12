@@ -8,38 +8,151 @@
 //! A capability **value** is only a handle; the authority lives here, in broker state,
 //! which is what makes the three governing operations possible:
 //!
-//! - **Attenuation** — [`Broker::narrow`] derives a *strictly weaker* capability. A
-//!   derived host set can only ever shrink: narrowing an already-narrow capability
-//!   intersects, so no derivation can widen authority.
+//! - **Attenuation** — [`Broker::narrow`], [`Broker::confine`], and
+//!   [`Broker::read_only`] derive a *strictly weaker* capability: to fewer hosts, to a
+//!   directory, without writing.
 //! - **Metering** — [`Broker::meter`] attaches a budget consumed at use. Spend is not
 //!   an effect; it is a metered facet of the capability that authorizes the spending.
 //! - **Revocation** — [`Broker::revoke`] kills a capability *and its whole subtree*,
-//!   immediately, by walking the derivation chain at every check. An agent's grants die
-//!   with the decision to stop trusting it, not with a redeploy.
+//!   immediately. An agent's grants die with the decision to stop trusting it, not
+//!   with a redeploy.
 //!
-//! Because derivation is a tree and every check walks to the root, an attenuation can
-//! never escape its parent's limits and a revoked ancestor disables every descendant.
+//! Derivation is a tree, and every check walks from the capability to its root: an
+//! operation goes ahead only if *every* capability on that chain admits it. So an
+//! attenuation can never escape its parent's limits — narrowing to a host the parent
+//! does not have yields a capability that reaches nothing — and a revoked ancestor
+//! disables every descendant. A root's limit is the operator's grant (§9.4): the
+//! program can narrow what it was given and can never widen it.
+//!
+//! The broker does no I/O. It is told the *real* location a path names (see
+//! [`crate::host::Host::fs_resolve`]) and compares paths.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 /// A handle into [`Broker`] state.
 pub type CapId = usize;
+
+/// A filesystem location a capability may reach: a directory and everything beneath
+/// it, or a single file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Root {
+    /// The location as written: absolute, `.` and `..` removed from the text, and no
+    /// link followed. What a path is held against before the filesystem is asked
+    /// anything.
+    pub lexical: PathBuf,
+    /// The real location: absolute, with symbolic links and `..` resolved.
+    pub real: PathBuf,
+    /// The path as the operator or the program wrote it, for messages.
+    pub written: String,
+    pub read: bool,
+    pub write: bool,
+}
+
+impl Root {
+    fn describe(&self) -> String {
+        let mode = match (self.read, self.write) {
+            (true, true) => "read, write",
+            (true, false) => "read",
+            (false, true) => "write",
+            (false, false) => "nothing",
+        };
+        format!("{} ({mode})", self.written)
+    }
+}
+
+/// One capability's own restriction on what it may reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// Only these hosts, each written `host` (any port) or `host:port`.
+    Hosts(BTreeSet<String>),
+    /// Only these filesystem locations.
+    Roots(Vec<Root>),
+    /// No writing.
+    ReadOnly,
+}
+
+/// What an operation reaches for, which the broker checks against the capability.
+#[derive(Clone, Copy, Debug)]
+pub enum Access<'a> {
+    /// Nothing the broker can scope: only revocation and the budget apply.
+    Operation,
+    /// A network host. `port` is absent where the operation names none.
+    Host { host: &'a str, port: Option<u16> },
+    /// A filesystem path as written: where it points before any link is followed.
+    /// Checked first, so that a path outside every granted directory is refused
+    /// without the filesystem being consulted (see [`crate::host::Host::fs_locate`]).
+    Written {
+        place: &'a Path,
+        written: &'a str,
+        write: bool,
+    },
+    /// A filesystem location: where it really is, and the path as the program wrote
+    /// it. A path has to be admitted both ways: as written, and as it resolves.
+    Path {
+        real: &'a Path,
+        written: &'a str,
+        write: bool,
+    },
+}
 
 /// Why the broker refused an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Denial {
     /// The capability, or one it was derived from, has been revoked.
     Revoked { name: String },
-    /// The target is outside the capability's allowlist.
+    /// The host is outside what the capability may reach. `granted` says whether the
+    /// limit that refused it is the operator's grant, rather than the program's own
+    /// narrowing.
     HostNotAllowed {
         name: String,
         host: String,
         allowed: Vec<String>,
+        granted: bool,
     },
+    /// The path is outside what the capability may reach, or may not be reached that
+    /// way.
+    PathNotAllowed {
+        name: String,
+        /// The path as the program wrote it.
+        path: String,
+        /// Where that path really is.
+        real: String,
+        write: bool,
+        allowed: Vec<String>,
+        granted: bool,
+    },
+    /// The capability was made read-only.
+    ReadOnly { name: String, path: String },
     /// The capability's budget is exhausted.
     BudgetExhausted { name: String },
     /// The capability does not declare this operation.
     UnknownOperation { name: String, operation: String },
+}
+
+impl Denial {
+    /// The grant that would permit what was refused, when it was the operator's grant
+    /// that refused it. Granting it is the operator's decision; this names the flag.
+    #[must_use]
+    pub fn grant_flag(&self) -> Option<String> {
+        match self {
+            Denial::HostNotAllowed {
+                host,
+                granted: true,
+                ..
+            } => Some(format!("--grant net={host}")),
+            Denial::PathNotAllowed {
+                path,
+                write,
+                granted: true,
+                ..
+            } => {
+                let kind = if *write { "fs.write" } else { "fs.read" };
+                Some(format!("--grant {kind}={path}"))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Denial {
@@ -50,12 +163,57 @@ impl std::fmt::Display for Denial {
             }
             Denial::HostNotAllowed {
                 name,
+                allowed,
+                granted: true,
+                ..
+            } if allowed.is_empty() => write!(f, "this run was not granted `{name}`"),
+            Denial::HostNotAllowed {
+                name,
                 host,
                 allowed,
-            } => write!(
+                granted,
+            } => {
+                let (whose, list) = if *granted {
+                    ("this run's grant of", "granted")
+                } else {
+                    ("capability", "allowed")
+                };
+                write!(
+                    f,
+                    "{whose} `{name}` does not authorize host `{host}` ({list}: {})",
+                    allowed.join(", ")
+                )
+            }
+            Denial::PathNotAllowed {
+                name,
+                allowed,
+                granted: true,
+                ..
+            } if allowed.is_empty() => write!(f, "this run was not granted `{name}`"),
+            Denial::PathNotAllowed {
+                name,
+                path,
+                real,
+                write,
+                allowed,
+                granted,
+            } => {
+                let (whose, list) = if *granted {
+                    ("this run's grant of", "granted")
+                } else {
+                    ("capability", "allowed")
+                };
+                let verb = if *write { "writing" } else { "reading" };
+                write!(
+                    f,
+                    "{whose} `{name}` does not authorize {verb} `{path}`, which is {real} \
+                     ({list}: {})",
+                    allowed.join(", ")
+                )
+            }
+            Denial::ReadOnly { name, path } => write!(
                 f,
-                "capability `{name}` does not authorize host `{host}` (allowed: {})",
-                allowed.join(", ")
+                "capability `{name}` is read-only and does not authorize writing `{path}`"
             ),
             Denial::BudgetExhausted { name } => {
                 write!(f, "capability `{name}` has exhausted its budget")
@@ -71,12 +229,14 @@ impl std::fmt::Display for Denial {
 #[derive(Clone, Debug)]
 struct CapState {
     name: String,
-    /// Allowed hosts; `None` means unrestricted (a root grant).
-    hosts: Option<BTreeSet<String>>,
+    /// This capability's own restriction; `None` restricts nothing further.
+    limit: Option<Limit>,
+    /// Whether `limit` is the operator's grant rather than the program's narrowing.
+    granted: bool,
     /// Remaining uses; `None` means unmetered.
     remaining: Option<u64>,
     revoked: bool,
-    /// The capability this was derived from, if any — the revocation chain.
+    /// The capability this was derived from, if any — the derivation chain.
     parent: Option<CapId>,
 }
 
@@ -87,23 +247,54 @@ pub struct Broker {
     caps: Vec<CapState>,
 }
 
+/// A real path in the form people write, without the `\\?\` prefix Windows gives a
+/// resolved one.
+fn display_path(real: &Path) -> String {
+    let text = real.display().to_string();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+}
+
 impl Broker {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Mint an unrestricted root grant. Only the runtime does this — there is no way
-    /// for program text to forge one, which is what makes authority unforgeable.
-    pub fn root(&mut self, name: &str) -> CapId {
+    fn issue(&mut self, name: &str, limit: Option<Limit>, granted: bool) -> CapId {
         self.caps.push(CapState {
             name: name.to_string(),
-            hosts: None,
+            limit,
+            granted,
             remaining: None,
             revoked: false,
             parent: None,
         });
         self.caps.len() - 1
+    }
+
+    fn derive(&mut self, id: CapId, limit: Option<Limit>, remaining: Option<u64>) -> CapId {
+        let name = self.name_of(id).to_string();
+        self.caps.push(CapState {
+            name,
+            limit,
+            granted: false,
+            remaining,
+            revoked: false,
+            parent: Some(id),
+        });
+        self.caps.len() - 1
+    }
+
+    /// Mint an unrestricted root. Only the runtime does this — there is no way for
+    /// program text to forge one, which is what makes authority unforgeable.
+    pub fn root(&mut self, name: &str) -> CapId {
+        self.issue(name, None, false)
+    }
+
+    /// Mint a root limited to what the operator granted (`None`: everything of its
+    /// kind). A program holding it can narrow it and can never widen it.
+    pub fn grant(&mut self, name: &str, limit: Option<Limit>) -> CapId {
+        self.issue(name, limit, true)
     }
 
     /// The capability's declared name.
@@ -112,47 +303,30 @@ impl Broker {
         self.caps.get(id).map_or("?", |c| c.name.as_str())
     }
 
-    /// Derive a capability restricted to `hosts`.
+    /// Derive a capability restricted to `hosts`, each `host` or `host:port`.
     ///
-    /// Strictly weakening: if the parent already restricts hosts, the child gets the
-    /// **intersection**, so a narrow capability can never be widened by narrowing it
-    /// again with a broader list.
+    /// Strictly weakening: the parent's limits still apply, so naming a host the
+    /// parent cannot reach gains nothing.
     pub fn narrow(&mut self, id: CapId, hosts: &[String]) -> CapId {
-        let requested: BTreeSet<String> = hosts.iter().cloned().collect();
-        let effective = match self.caps.get(id).and_then(|c| c.hosts.clone()) {
-            Some(existing) => existing.intersection(&requested).cloned().collect(),
-            None => requested,
-        };
-        let name = self.name_of(id).to_string();
-        let remaining = self.caps.get(id).and_then(|c| c.remaining);
-        self.caps.push(CapState {
-            name,
-            hosts: Some(effective),
-            remaining,
-            revoked: false,
-            parent: Some(id),
-        });
-        self.caps.len() - 1
+        let hosts = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+        self.derive(id, Some(Limit::Hosts(hosts)), None)
     }
 
-    /// Derive a capability with a use budget, never exceeding the parent's remaining.
+    /// Derive a capability restricted to one filesystem location and what is beneath
+    /// it. The parent's limits still apply.
+    pub fn confine(&mut self, id: CapId, root: Root) -> CapId {
+        self.derive(id, Some(Limit::Roots(vec![root])), None)
+    }
+
+    /// Derive a capability that cannot write.
+    pub fn read_only(&mut self, id: CapId) -> CapId {
+        self.derive(id, Some(Limit::ReadOnly), None)
+    }
+
+    /// Derive a capability with a use budget. The parent's budget still applies:
+    /// every metered capability on the chain is charged for every use.
     pub fn meter(&mut self, id: CapId, requests: u64) -> CapId {
-        let parent = self.caps.get(id);
-        let name = parent.map_or_else(|| "?".to_string(), |c| c.name.clone());
-        let hosts = parent.and_then(|c| c.hosts.clone());
-        let remaining = Some(
-            parent
-                .and_then(|c| c.remaining)
-                .map_or(requests, |r| r.min(requests)),
-        );
-        self.caps.push(CapState {
-            name,
-            hosts,
-            remaining,
-            revoked: false,
-            parent: Some(id),
-        });
-        self.caps.len() - 1
+        self.derive(id, None, Some(requests))
     }
 
     /// Revoke a capability. Every capability derived from it is dead too, because
@@ -163,42 +337,139 @@ impl Broker {
         }
     }
 
-    /// Whether this capability or any ancestor is revoked.
-    #[must_use]
-    pub fn is_revoked(&self, id: CapId) -> bool {
+    /// The capability and its ancestors, nearest first. The chain is finite: a
+    /// capability's parent always has a smaller id.
+    fn chain(&self, id: CapId) -> impl Iterator<Item = (CapId, &CapState)> {
         let mut cursor = Some(id);
-        // The chain is finite and strictly decreasing (a child's parent is always an
-        // earlier index), so this terminates.
-        while let Some(current) = cursor {
-            let Some(cap) = self.caps.get(current) else {
-                return true;
-            };
-            if cap.revoked {
-                return true;
-            }
+        std::iter::from_fn(move || {
+            let current = cursor?;
+            let cap = self.caps.get(current)?;
             cursor = cap.parent;
-        }
-        false
+            Some((current, cap))
+        })
     }
 
-    /// Whether every ancestor permits `host` (`None` target = no host constraint).
-    fn host_denial(&self, id: CapId, host: Option<&str>) -> Option<Denial> {
-        let host = host?;
-        let mut cursor = Some(id);
-        while let Some(current) = cursor {
-            let cap = self.caps.get(current)?;
-            if let Some(allowed) = &cap.hosts {
-                if !allowed.contains(host) {
-                    return Some(Denial::HostNotAllowed {
-                        name: cap.name.clone(),
-                        host: host.to_string(),
-                        allowed: allowed.iter().cloned().collect(),
+    /// Whether this capability or any ancestor is revoked. An unknown id counts as
+    /// revoked: it authorizes nothing.
+    #[must_use]
+    pub fn is_revoked(&self, id: CapId) -> bool {
+        id >= self.caps.len() || self.chain(id).any(|(_, cap)| cap.revoked)
+    }
+
+    /// The first limit on the chain that does not admit `access`, as a denial.
+    fn scope_denial(&self, id: CapId, access: Access) -> Option<Denial> {
+        for (_, cap) in self.chain(id) {
+            let Some(limit) = &cap.limit else { continue };
+            let name = cap.name.clone();
+            match (limit, access) {
+                (Limit::Hosts(allowed), Access::Host { host, port }) => {
+                    let with_port = port.map(|p| format!("{host}:{p}"));
+                    let admitted = allowed.contains(host)
+                        || with_port.as_ref().is_some_and(|hp| allowed.contains(hp));
+                    if !admitted {
+                        // Name the host as the narrowest grant that would admit it:
+                        // with its port when that is not a web default, or when the
+                        // limit is already port-specific for that host.
+                        let specific = allowed.iter().any(|a| {
+                            a.rsplit_once(':').is_some_and(|(h, p)| {
+                                h == host && p.chars().all(|c| c.is_ascii_digit())
+                            })
+                        });
+                        let unusual = port.is_some_and(|p| !matches!(p, 80 | 443));
+                        let shown = match with_port {
+                            Some(with_port) if specific || unusual => with_port,
+                            _ => host.to_string(),
+                        };
+                        return Some(Denial::HostNotAllowed {
+                            name,
+                            host: shown,
+                            allowed: allowed.iter().cloned().collect(),
+                            granted: cap.granted,
+                        });
+                    }
+                }
+                (Limit::Roots(roots), Access::Written { .. } | Access::Path { .. }) => {
+                    let (place, written, write, lexical) = match access {
+                        Access::Written {
+                            place,
+                            written,
+                            write,
+                        } => (place, written, write, true),
+                        Access::Path {
+                            real,
+                            written,
+                            write,
+                        } => (real, written, write, false),
+                        _ => continue,
+                    };
+                    let admitted = roots.iter().any(|root| {
+                        let within = if lexical { &root.lexical } else { &root.real };
+                        place.starts_with(within) && if write { root.write } else { root.read }
+                    });
+                    if !admitted {
+                        return Some(Denial::PathNotAllowed {
+                            name,
+                            path: written.to_string(),
+                            real: display_path(place),
+                            write,
+                            allowed: roots.iter().map(Root::describe).collect(),
+                            granted: cap.granted,
+                        });
+                    }
+                }
+                (
+                    Limit::ReadOnly,
+                    Access::Written {
+                        written,
+                        write: true,
+                        ..
+                    }
+                    | Access::Path {
+                        written,
+                        write: true,
+                        ..
+                    },
+                ) => {
+                    return Some(Denial::ReadOnly {
+                        name,
+                        path: written.to_string(),
                     });
                 }
+                // A limit of one kind says nothing about an access of another.
+                _ => {}
             }
-            cursor = cap.parent;
         }
         None
+    }
+
+    /// Whether the capability admits `access`, without spending any budget: the
+    /// check made before something preliminary is done on an operation's behalf,
+    /// such as asking the filesystem where a path leads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Denial`] explaining which limit refuses it.
+    pub fn check(&self, id: CapId, access: Access) -> Result<(), Denial> {
+        if self.is_revoked(id) {
+            return Err(Denial::Revoked {
+                name: self.name_of(id).to_string(),
+            });
+        }
+        self.scope_denial(id, access).map_or(Ok(()), Err)
+    }
+
+    /// Whether `place`, a path as written, is beneath a location the capability may
+    /// reach in some way, at every limit on its chain. Narrowing to a directory
+    /// outside that reaches nothing, whatever is there.
+    #[must_use]
+    pub fn reaches(&self, id: CapId, place: &Path) -> bool {
+        !self.is_revoked(id)
+            && self.chain(id).all(|(_, cap)| match &cap.limit {
+                Some(Limit::Roots(roots)) => {
+                    roots.iter().any(|root| place.starts_with(&root.lexical))
+                }
+                _ => true,
+            })
     }
 
     /// Authorize one operation, consuming budget if the capability is metered.
@@ -209,37 +480,33 @@ impl Broker {
     /// # Errors
     ///
     /// Returns the [`Denial`] explaining which limit refused the operation.
-    pub fn authorize(&mut self, id: CapId, host: Option<&str>) -> Result<(), Denial> {
+    pub fn authorize(&mut self, id: CapId, access: Access) -> Result<(), Denial> {
         if self.is_revoked(id) {
             return Err(Denial::Revoked {
                 name: self.name_of(id).to_string(),
             });
         }
-        if let Some(denial) = self.host_denial(id, host) {
+        if let Some(denial) = self.scope_denial(id, access) {
             return Err(denial);
         }
         // Charge every metered capability on the derivation chain, so a budget cannot
         // be evaded by deriving a fresh unmetered child.
-        let mut cursor = Some(id);
-        let mut to_charge = Vec::new();
-        while let Some(current) = cursor {
-            let Some(cap) = self.caps.get(current) else {
-                break;
-            };
-            if let Some(remaining) = cap.remaining {
-                if remaining == 0 {
-                    return Err(Denial::BudgetExhausted {
-                        name: cap.name.clone(),
-                    });
-                }
-                to_charge.push(current);
-            }
-            cursor = cap.parent;
+        let metered: Vec<CapId> = self
+            .chain(id)
+            .filter(|(_, cap)| cap.remaining.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        if let Some(spent) = metered
+            .iter()
+            .find(|&&id| self.caps[id].remaining == Some(0))
+        {
+            return Err(Denial::BudgetExhausted {
+                name: self.caps[*spent].name.clone(),
+            });
         }
-        for idx in to_charge {
-            if let Some(cap) = self.caps.get_mut(idx) {
-                cap.remaining = cap.remaining.map(|r| r.saturating_sub(1));
-            }
+        for id in metered {
+            let cap = &mut self.caps[id];
+            cap.remaining = cap.remaining.map(|r| r.saturating_sub(1));
         }
         Ok(())
     }
@@ -251,10 +518,12 @@ impl Broker {
     }
 }
 
-/// The host of an absolute URL, for the allowlist check.
+/// The host of a URL or bare host name, for a capability a module declares, whose
+/// operations the broker knows only by their arguments.
 ///
-/// Deliberately tiny: authority decisions must not depend on a URL parser's quirks, so
-/// this takes the authority component and nothing else.
+/// Deliberately tiny and lenient: it finds a host to hold against a narrowing. The
+/// prelude's `Net` does not use it — its URLs are parsed strictly (see [`crate::url`])
+/// because there the answer decides what is contacted.
 #[must_use]
 pub fn host_of(url: &str) -> Option<String> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -276,11 +545,45 @@ pub fn host_of(url: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn host(host: &str) -> Access<'_> {
+        Access::Host { host, port: None }
+    }
+
+    fn hosts(names: &[&str]) -> Limit {
+        Limit::Hosts(names.iter().map(ToString::to_string).collect())
+    }
+
+    fn root(path: &str, read: bool, write: bool) -> Root {
+        Root {
+            lexical: PathBuf::from(path),
+            real: PathBuf::from(path),
+            written: path.to_string(),
+            read,
+            write,
+        }
+    }
+
+    fn reading(path: &str) -> Access<'_> {
+        Access::Path {
+            real: Path::new(path),
+            written: path,
+            write: false,
+        }
+    }
+
+    fn writing(path: &str) -> Access<'_> {
+        Access::Path {
+            real: Path::new(path),
+            written: path,
+            write: true,
+        }
+    }
+
     #[test]
-    fn a_root_grant_is_unrestricted() {
+    fn an_unrestricted_root_reaches_anything() {
         let mut b = Broker::new();
         let root = b.root("Net");
-        assert!(b.authorize(root, Some("anywhere.example")).is_ok());
+        assert!(b.authorize(root, host("anywhere.example")).is_ok());
     }
 
     #[test]
@@ -288,15 +591,160 @@ mod tests {
         let mut b = Broker::new();
         let root = b.root("Net");
         let narrow = b.narrow(root, &["api.weather.gov".to_string()]);
-        assert!(b.authorize(narrow, Some("api.weather.gov")).is_ok());
-        assert!(b.authorize(narrow, Some("evil.example")).is_err());
+        assert!(b.authorize(narrow, host("api.weather.gov")).is_ok());
+        assert!(b.authorize(narrow, host("evil.example")).is_err());
 
         // Attempting to widen by re-narrowing with a broader list gains nothing.
         let widened = b.narrow(narrow, &["evil.example".to_string()]);
         assert!(
-            b.authorize(widened, Some("evil.example")).is_err(),
+            b.authorize(widened, host("evil.example")).is_err(),
             "attenuation must be strictly weakening"
         );
+    }
+
+    #[test]
+    fn a_grant_bounds_everything_derived_from_it() {
+        let mut b = Broker::new();
+        let granted = b.grant("Net", Some(hosts(&["api.example", "local.example:8080"])));
+        assert!(b.authorize(granted, host("api.example")).is_ok());
+        let with_port = |host, port| Access::Host {
+            host,
+            port: Some(port),
+        };
+        assert!(b.authorize(granted, with_port("api.example", 8443)).is_ok());
+        assert!(b
+            .authorize(granted, with_port("local.example", 8080))
+            .is_ok());
+
+        // A port-specific grant is for that port; the denial names what to grant.
+        let denial = b
+            .authorize(granted, with_port("local.example", 9090))
+            .unwrap_err();
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant net=local.example:9090")
+        );
+
+        // Narrowing to a host the grant does not include reaches nothing, and the
+        // limit that refuses is the grant, so the denial says which grant is missing.
+        let wider = b.narrow(granted, &["evil.example".to_string()]);
+        let denial = b.authorize(wider, host("evil.example")).unwrap_err();
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant net=evil.example")
+        );
+    }
+
+    #[test]
+    fn a_narrowing_that_refuses_names_no_grant() {
+        // The operator granted both hosts; the program chose to hold only one. No
+        // flag changes that, so none is suggested.
+        let mut b = Broker::new();
+        let granted = b.grant("Net", Some(hosts(&["a.example", "b.example"])));
+        let narrow = b.narrow(granted, &["a.example".to_string()]);
+        let denial = b.authorize(narrow, host("b.example")).unwrap_err();
+        assert_eq!(denial.grant_flag(), None);
+        assert!(
+            denial.to_string().contains("allowed: a.example"),
+            "{denial}"
+        );
+    }
+
+    #[test]
+    fn a_capability_granted_nothing_reaches_nothing() {
+        let mut b = Broker::new();
+        let dead = b.grant("Net", Some(hosts(&[])));
+        let denial = b.authorize(dead, host("a.example")).unwrap_err();
+        assert_eq!(denial.to_string(), "this run was not granted `Net`");
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant net=a.example")
+        );
+    }
+
+    #[test]
+    fn paths_are_admitted_beneath_a_root_in_its_mode() {
+        let mut b = Broker::new();
+        let roots = Limit::Roots(vec![
+            root("/work/data", true, false),
+            root("/work/out", true, true),
+        ]);
+        let fs = b.grant("Fs", Some(roots));
+        assert!(b.authorize(fs, reading("/work/data/a.csv")).is_ok());
+        assert!(
+            b.authorize(fs, reading("/work/data")).is_ok(),
+            "the root itself"
+        );
+        assert!(b.authorize(fs, writing("/work/out/deep/r.txt")).is_ok());
+
+        let denial = b.authorize(fs, writing("/work/data/a.csv")).unwrap_err();
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant fs.write=/work/data/a.csv")
+        );
+        assert!(b.authorize(fs, reading("/work/secret")).is_err());
+        // A sibling whose name merely starts the same way is not beneath the root.
+        assert!(b.authorize(fs, reading("/work/data-private/x")).is_err());
+    }
+
+    #[test]
+    fn confining_and_read_only_only_ever_weaken() {
+        let mut b = Broker::new();
+        let fs = b.grant(
+            "Fs",
+            Some(Limit::Roots(vec![root("/work/out", true, true)])),
+        );
+
+        let reports = b.confine(fs, root("/work/out/reports", true, true));
+        assert!(b.authorize(reports, writing("/work/out/reports/a")).is_ok());
+        let denial = b
+            .authorize(reports, writing("/work/out/other"))
+            .unwrap_err();
+        assert_eq!(denial.grant_flag(), None, "the program's own confinement");
+
+        // Confining to somewhere the parent cannot reach reaches nothing.
+        let escaped = b.confine(fs, root("/etc", true, true));
+        assert!(b.authorize(escaped, reading("/etc/passwd")).is_err());
+
+        let frozen = b.read_only(fs);
+        assert!(b.authorize(frozen, reading("/work/out/a")).is_ok());
+        assert!(matches!(
+            b.authorize(frozen, writing("/work/out/a")),
+            Err(Denial::ReadOnly { .. })
+        ));
+    }
+
+    #[test]
+    fn a_path_is_held_to_the_grant_as_written_before_it_is_resolved() {
+        let mut b = Broker::new();
+        // The granted directory is reached through a link: written `/work/data`,
+        // really `/mnt/data`.
+        let grant = Root {
+            lexical: PathBuf::from("/work/data"),
+            real: PathBuf::from("/mnt/data"),
+            written: "data".to_string(),
+            read: true,
+            write: false,
+        };
+        let fs = b.grant("Fs", Some(Limit::Roots(vec![grant])));
+        let written = |place| Access::Written {
+            place: Path::new(place),
+            written: place,
+            write: false,
+        };
+        assert!(b.check(fs, written("/work/data/a.csv")).is_ok());
+        assert!(b.check(fs, written("/work/secret")).is_err());
+        assert!(b.check(fs, written("//attacker.example/share/x")).is_err());
+        // The second half is the real location, held against the real root.
+        assert!(b.authorize(fs, reading("/mnt/data/a.csv")).is_ok());
+        assert!(b.authorize(fs, reading("/work/data/a.csv")).is_err());
+
+        assert!(b.reaches(fs, Path::new("/work/data/sub")));
+        assert!(!b.reaches(fs, Path::new("/etc")));
+        // `check` spends nothing.
+        let metered = b.meter(fs, 1);
+        assert!(b.check(metered, written("/work/data/a.csv")).is_ok());
+        assert_eq!(b.remaining(metered), Some(1));
     }
 
     #[test]
@@ -304,10 +752,10 @@ mod tests {
         let mut b = Broker::new();
         let root = b.root("Net");
         let metered = b.meter(root, 2);
-        assert!(b.authorize(metered, None).is_ok());
-        assert!(b.authorize(metered, None).is_ok());
+        assert!(b.authorize(metered, Access::Operation).is_ok());
+        assert!(b.authorize(metered, Access::Operation).is_ok());
         assert!(matches!(
-            b.authorize(metered, None),
+            b.authorize(metered, Access::Operation),
             Err(Denial::BudgetExhausted { .. })
         ));
     }
@@ -318,11 +766,24 @@ mod tests {
         let root = b.root("Net");
         let metered = b.meter(root, 1);
         let child = b.narrow(metered, &["a.example".to_string()]);
-        assert!(b.authorize(child, Some("a.example")).is_ok());
+        assert!(b.authorize(child, host("a.example")).is_ok());
         assert!(
-            b.authorize(child, Some("a.example")).is_err(),
+            b.authorize(child, host("a.example")).is_err(),
             "the parent's budget must still bind"
         );
+        // Nor by re-metering with a bigger budget.
+        let generous = b.meter(metered, 100);
+        assert!(b.authorize(generous, Access::Operation).is_err());
+    }
+
+    #[test]
+    fn a_refused_operation_spends_no_budget() {
+        let mut b = Broker::new();
+        let root = b.root("Net");
+        let metered = b.meter(root, 1);
+        let narrow = b.narrow(metered, &["a.example".to_string()]);
+        assert!(b.authorize(narrow, host("b.example")).is_err());
+        assert_eq!(b.remaining(metered), Some(1));
     }
 
     #[test]
@@ -331,12 +792,16 @@ mod tests {
         let root = b.root("Net");
         let narrow = b.narrow(root, &["a.example".to_string()]);
         let grandchild = b.narrow(narrow, &["a.example".to_string()]);
-        assert!(b.authorize(grandchild, Some("a.example")).is_ok());
+        assert!(b.authorize(grandchild, host("a.example")).is_ok());
         b.revoke(narrow);
         assert!(matches!(
-            b.authorize(grandchild, Some("a.example")),
+            b.authorize(grandchild, host("a.example")),
             Err(Denial::Revoked { .. })
         ));
+        assert!(
+            b.authorize(root, host("a.example")).is_ok(),
+            "the parent lives"
+        );
     }
 
     #[test]

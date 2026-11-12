@@ -1,0 +1,29 @@
+// fetch: GET a document over HTTP and say what came back.
+//
+//     wyrd run examples/fetch.wy --grant net=api.github.com \
+//         --env FEED_URL=https://api.github.com/zen
+//
+// The program reaches only the hosts it was granted, and sees only the environment
+// variables it was given by name. A redirect to a host that was not granted is
+// refused like any other request to it.
+
+module fetch
+
+fn describe(response: Response) uses { io.print } {
+    io.print("status: " ++ response.status)
+    io.print("type:   " ++ response.headers.get_or("content-type", "unknown"))
+    match json.parse(response.body) {
+        Ok(document) -> io.print("json:   " ++ json.stringify(document)),
+        Err(why) -> io.print("text:   " ++ response.body.trim()),
+    }
+}
+
+fn main(net: Net) uses { io.net, env, io.print } {
+    match env.get("FEED_URL") {
+        None -> io.print("name the URL to fetch: --env FEED_URL=https://…"),
+        Some(url) -> match net.get(url, headers: Map.from([["accept", "application/json"]])) {
+            Err(why) -> io.print("no response: " ++ why),
+            Ok(response) -> describe(response),
+        },
+    }
+}

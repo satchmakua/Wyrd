@@ -1,0 +1,6 @@
+[
+  {"site": "PDX", "temp_c": 11.5, "wind_kph": 14},
+  {"site": "SEA", "temp_c": 9.0, "wind_kph": 22},
+  {"site": "BOI", "temp_c": 3.5, "wind_kph": 8},
+  {"site": "GEG", "temp_c": -1.0, "wind_kph": 31}
+]

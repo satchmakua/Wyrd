@@ -14,7 +14,8 @@
 //! - `wyrd holes   <file>` — open holes and the obligations a fill must meet (§6.6).
 //! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
 //! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
-//! - `wyrd run     <file>` — run it; effects go to installed handlers (§9.3).
+//! - `wyrd run     <file>` — run it, with the authority `--grant` gives it and no
+//!   more (§9.4); effects go to installed handlers (§9.3).
 //! - `wyrd bench`          — `WyrdBench`: repair coverage and convergence (§7.1).
 //! - `wyrd hash    <file>` — the content address of a source file.
 //! - `wyrd version`        — toolchain identity and current phase.
@@ -23,14 +24,17 @@
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
 //! does the file IO and printing.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use wyrd_check::check_module;
+use wyrd_eval::{Grants, Host, Ungranted};
 use wyrd_store::{ContentHash, Store};
-use wyrd_syntax::ast::{FnBody, Item, Type};
+use wyrd_syntax::ast::{Expr, FnBody, Item, Lit, Module, Type};
+use wyrd_syntax::diagnostic::codes;
 use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKind};
 
 /// The current build's version, from Cargo.
@@ -38,7 +42,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M7.6 shipped; next: M8, operator grants and real I/O)";
+    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M8 shipped; next: M9, the journal: record, replay, verify)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -105,6 +109,17 @@ pub enum Command {
         /// with a diagnostic rather than left to spin.
         #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
         max_steps: u64,
+        /// Grant the run authority: `net=<host>`, `fs=<path>`, `fs.read=<path>`, or
+        /// `fs.write=<path>`. Repeatable. Nothing is granted by default (§9.4).
+        #[arg(long = "grant", value_name = "KIND=SCOPE")]
+        grant: Vec<String>,
+        /// Let the program see an environment variable: `NAME` passes the real value
+        /// through, `NAME=VALUE` sets one. Repeatable. It sees no others (§13.8).
+        #[arg(long = "env", value_name = "NAME[=VALUE]")]
+        env: Vec<String>,
+        /// Let `clock.now()` read the real clock rather than the virtual one.
+        #[arg(long)]
+        real_clock: bool,
     },
     /// Run `WyrdBench` and report repair coverage and convergence (§7.1, G9).
     Bench,
@@ -161,15 +176,22 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             entry,
             seed,
             max_steps,
+            grant,
+            env,
+            real_clock,
         } => {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let options = RunOptions {
-                entry,
-                seed: *seed,
-                max_steps: *max_steps,
-            };
-            let (report, failed) = run_report(file, &source, &options, cli.json);
+            let mut options = RunOptions::new(entry)
+                .with_flags(grant, env)
+                .map_err(anyhow::Error::msg)?;
+            options.seed = *seed;
+            options.max_steps = *max_steps;
+            options.real_clock = *real_clock;
+            // The one place the toolchain takes hold of the real world, to hand to
+            // the run — which reaches it only as far as the grants above allow.
+            let mut host = weft_host::RealHost::new().context("finding the current directory")?;
+            let (report, failed) = run_report(file, &source, &options, &mut host, cli.json);
             Ok((report, i32::from(failed)))
         }
         Command::Bench => Ok(bench_report(cli.json)),
@@ -730,7 +752,7 @@ pub fn effects_report(path: &str, source: &str, json: bool) -> (String, bool) {
 pub const DEFAULT_MAX_STEPS: u64 = wyrd_eval::DEFAULT_STEP_LIMIT;
 
 /// How `wyrd run` runs a program.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct RunOptions<'a> {
     /// The function to call.
     pub entry: &'a str,
@@ -738,9 +760,85 @@ pub struct RunOptions<'a> {
     pub seed: u64,
     /// The run's budget of evaluation steps.
     pub max_steps: u64,
+    /// What the operator granted the run (§9.4): nothing, unless they say otherwise.
+    pub grants: Grants,
+    /// The environment variables the operator named, each with the value they gave it,
+    /// or `None` to pass the real one through. The program sees no others (§13.8).
+    pub env: BTreeMap<String, Option<String>>,
+    /// Whether `clock.now()` reads the real clock rather than the virtual one.
+    pub real_clock: bool,
 }
 
-/// Run a program: parse, **check**, then evaluate (§9.3).
+impl<'a> RunOptions<'a> {
+    /// A run of `entry` with nothing granted, an empty environment, and the virtual
+    /// clock.
+    #[must_use]
+    pub fn new(entry: &'a str) -> Self {
+        RunOptions {
+            entry,
+            seed: 0,
+            max_steps: DEFAULT_MAX_STEPS,
+            grants: Grants::default(),
+            env: BTreeMap::new(),
+            real_clock: false,
+        }
+    }
+
+    /// Add the `--grant` and `--env` flags, as the operator wrote them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the first flag that is not well-formed.
+    pub fn with_flags(mut self, grants: &[String], env: &[String]) -> Result<Self, String> {
+        self.grants = Grants::parse(grants).map_err(|why| format!("--grant: {why}"))?;
+        for spec in env {
+            let (name, value) = match spec.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (spec.as_str(), None),
+            };
+            if name.is_empty() || name.contains(char::is_whitespace) {
+                return Err(format!(
+                    "--env: `{spec}` does not name a variable: write `NAME` or `NAME=VALUE`"
+                ));
+            }
+            self.env.insert(name.to_string(), value);
+        }
+        Ok(self)
+    }
+}
+
+/// What every report of a run carries: what was run, and what it ran under. The
+/// environment is reported by name only — a value may be a secret.
+fn run_facts(
+    path: &str,
+    options: &RunOptions,
+    status: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    let clock = if options.real_clock {
+        "real"
+    } else {
+        "virtual"
+    };
+    let facts = serde_json::json!({
+        "schema": "wyrd.run.v0",
+        "file": path,
+        "entry": options.entry,
+        "status": status,
+        "seed": options.seed,
+        "max_steps": options.max_steps,
+        "grants": options.grants.written,
+        "env": options.env.keys().collect::<Vec<_>>(),
+        "clock": clock,
+        "diagnostics": [],
+    });
+    match facts {
+        serde_json::Value::Object(map) => map,
+        _ => unreachable!("an object literal is an object"),
+    }
+}
+
+/// Run a program: parse, **check**, then evaluate (§9.3), reaching the world through
+/// `host` only as far as `options.grants` allows (§9.4).
 ///
 /// Checking first is not a convenience — the interpreter's one-shot resumption is only
 /// sound because `wyrd-check` has already rejected non-affine handler arms, so running
@@ -748,12 +846,14 @@ pub struct RunOptions<'a> {
 ///
 /// Returns the report and whether the run failed.
 #[must_use]
-pub fn run_report(path: &str, source: &str, options: &RunOptions, json: bool) -> (String, bool) {
-    let RunOptions {
-        entry,
-        seed,
-        max_steps,
-    } = *options;
+pub fn run_report(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    host: &mut (dyn Host + Send),
+    json: bool,
+) -> (String, bool) {
+    let entry = options.entry;
     let parsed = parse(source);
     let checked = wyrd_check::check_module(&parsed.module);
     let mut diagnostics = parsed.diagnostics.clone();
@@ -778,33 +878,36 @@ pub fn run_report(path: &str, source: &str, options: &RunOptions, json: bool) ->
         return (out, true);
     }
 
-    // The entry point's row bounds the run: the interpreter refuses an ambient effect
-    // outside it, so what `wyrd effects` reports is what the run may do.
+    // Default deny: an entry point that asks for a capability no grant supplies does
+    // not start.
+    let missing = wyrd_eval::ungranted(&parsed.module, entry, &options.grants);
+    if !missing.is_empty() {
+        let report = refusal_report(path, source, &parsed.module, options, &missing, json);
+        return (report, true);
+    }
+
+    // The entry point's row bounds the run: the interpreter refuses an effect outside
+    // it, so what `wyrd effects` reports is what the run may do.
     let effect_bound = checked
         .effects_of(entry)
         .map(|row| row.to_vec().into_iter().collect());
     let config = wyrd_eval::RunConfig {
-        seed,
-        step_limit: max_steps,
+        seed: options.seed,
+        step_limit: options.max_steps,
         effect_bound,
+        grants: options.grants.clone(),
+        env: options.env.clone(),
+        real_clock: options.real_clock,
         ..wyrd_eval::RunConfig::default()
     };
-    match wyrd_eval::run_module(&parsed.module, entry, config) {
+    match wyrd_eval::run_in_world(&parsed.module, entry, config, host) {
         Ok(run) => {
             if json {
-                let value = serde_json::json!({
-                    "schema": "wyrd.run.v0",
-                    "file": path,
-                    "entry": entry,
-                    "status": "ok",
-                    "seed": seed,
-                    "max_steps": max_steps,
-                    "value": run.value,
-                    "output": run.output,
-                    "performances": run.performances,
-                    "diagnostics": [],
-                });
-                return (value.to_string(), false);
+                let mut facts = run_facts(path, options, "ok");
+                facts.insert("value".into(), serde_json::json!(run.value));
+                facts.insert("output".into(), serde_json::json!(run.output));
+                facts.insert("performances".into(), run.performances.into());
+                return (serde_json::Value::Object(facts).to_string(), false);
             }
             let mut out = String::new();
             for line in &run.output {
@@ -812,12 +915,13 @@ pub fn run_report(path: &str, source: &str, options: &RunOptions, json: bool) ->
             }
             let _ = writeln!(
                 out,
-                "\n{entry} -> {}  ({}, seed {seed})",
+                "\n{entry} -> {}  ({}, seed {})",
                 run.value,
                 count(
                     usize::try_from(run.performances).unwrap_or(usize::MAX),
                     "effect performance"
                 ),
+                options.seed,
             );
             (out, false)
         }
@@ -826,6 +930,124 @@ pub fn run_report(path: &str, source: &str, options: &RunOptions, json: bool) ->
             true,
         ),
     }
+}
+
+/// The grants a program's own text points at: the hosts and paths it names, as
+/// literals, in the operations that reach them. A hint for the operator and no more —
+/// the program does not get to say what it is allowed.
+fn suggested_grants(module: &Module) -> Vec<String> {
+    fn visit(expr: &Expr, found: &mut BTreeSet<String>) {
+        if let Expr::Call { callee, args, .. } = expr {
+            if let (Expr::Field { field, .. }, Some(target)) = (callee.as_ref(), args.first()) {
+                // A target built with `++` begins with its literal part.
+                if let Expr::Lit {
+                    value: Lit::Str { value },
+                    ..
+                } = target.value.leftmost()
+                {
+                    match field.text.as_str() {
+                        "get" | "post" => {
+                            if let Ok(url) = wyrd_eval::url::Url::parse(value) {
+                                found.insert(format!("--grant net={}", url.authority()));
+                            }
+                        }
+                        "read" | "list" | "exists" => {
+                            found.insert(format!("--grant fs.read={value}"));
+                        }
+                        "write" => {
+                            found.insert(format!("--grant fs.write={value}"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        expr.for_each_child(&mut |child| visit(child, found));
+    }
+
+    let mut found = BTreeSet::new();
+    for item in &module.items {
+        if let Item::Fn {
+            body: FnBody::Block { block },
+            ..
+        } = item
+        {
+            block.for_each_expr(&mut |expr| visit(expr, &mut found));
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// The report for a run refused before it started: its entry point asks for a
+/// capability that no grant supplies (§9.4).
+fn refusal_report(
+    path: &str,
+    source: &str,
+    module: &Module,
+    options: &RunOptions,
+    missing: &[Ungranted],
+    json: bool,
+) -> String {
+    let suggested = suggested_grants(module);
+    let message = |m: &Ungranted| {
+        format!(
+            "`{}` takes `{}: {}`, and this run was not granted `{}`",
+            options.entry, m.parameter, m.capability, m.capability
+        )
+    };
+    // The grants the program's text points at, for the kind that is missing.
+    let named = |m: &Ungranted| -> Vec<&String> {
+        let prefix = format!("--grant {}", m.grant);
+        suggested
+            .iter()
+            .filter(|flag| flag.starts_with(&prefix))
+            .collect()
+    };
+    if json {
+        let refusals: Vec<_> = missing
+            .iter()
+            .map(|m| {
+                let at = m.span.locate(source);
+                serde_json::json!({
+                    "code": codes::UNGRANTED_CAPABILITY,
+                    "message": message(m),
+                    "parameter": m.parameter,
+                    "capability": m.capability,
+                    "line": at.line,
+                    "column": at.col,
+                    "repair": {
+                        "description": "grant it when running; what to grant is the operator's decision",
+                        "flag": m.flag(),
+                        "suggestions": named(m),
+                    },
+                })
+            })
+            .collect();
+        let mut facts = run_facts(path, options, "refused");
+        facts.insert("refusals".into(), refusals.into());
+        return serde_json::Value::Object(facts).to_string();
+    }
+    let mut out =
+        String::from("not run — the entry point asks for authority this run was not granted:\n");
+    for m in missing {
+        let at = m.span.locate(source);
+        let _ = writeln!(
+            out,
+            "error[{}]: {}\n  --> {}:{}\n  repair: grant it when running: `{}`",
+            codes::UNGRANTED_CAPABILITY,
+            message(m),
+            at.line,
+            at.col,
+            m.flag()
+        );
+        for flag in named(m) {
+            let _ = writeln!(out, "          the program names: `{flag}`");
+        }
+    }
+    out.push_str(
+        "nothing is granted by default: what a run may touch is the operator's decision\n",
+    );
+    out
 }
 
 /// The report for a run that failed at runtime.
@@ -837,21 +1059,28 @@ fn runtime_error_report(
     json: bool,
 ) -> String {
     let at = err.span.locate(source);
+    // A denial by the operator's own grant names the grant that would permit it.
+    // Whether to give it is their decision, so it is offered, not assumed.
+    let grant = match &err.error {
+        wyrd_eval::EvalError::Denied { grant, .. } => grant.as_deref(),
+        _ => None,
+    };
     if json {
-        let value = serde_json::json!({
-            "schema": "wyrd.run.v0",
-            "file": path,
-            "entry": options.entry,
-            "status": "error",
-            "seed": options.seed,
-            "max_steps": options.max_steps,
-            "error": err.error.to_string(),
-            "output": err.output,
-            "line": at.line,
-            "column": at.col,
-            "diagnostics": [],
-        });
-        return value.to_string();
+        let mut facts = run_facts(path, options, "error");
+        facts.insert("error".into(), err.error.to_string().into());
+        facts.insert("output".into(), serde_json::json!(err.output));
+        facts.insert("line".into(), at.line.into());
+        facts.insert("column".into(), at.col.into());
+        if let Some(flag) = grant {
+            facts.insert(
+                "repair".into(),
+                serde_json::json!({
+                    "description": "if the program should be allowed this, grant it",
+                    "flag": flag,
+                }),
+            );
+        }
+        return serde_json::Value::Object(facts).to_string();
     }
     // Show what the program managed to emit before it failed: it really did print
     // those lines, and discarding them would misreport the run.
@@ -864,6 +1093,12 @@ fn runtime_error_report(
         "\nruntime error: {}\n  --> {}:{}",
         err.error, at.line, at.col
     );
+    if let Some(flag) = grant {
+        let _ = writeln!(
+            out,
+            "  repair: if the program should be allowed this, grant it: `{flag}`"
+        );
+    }
     if matches!(err.error, wyrd_eval::EvalError::StepLimit(_)) {
         let _ = writeln!(
             out,
@@ -1079,31 +1314,31 @@ fn f() { 1 }",
 
     #[test]
     fn effects_json_reports_rows_and_source() {
-        let src = "module m\nfn net_op() uses { io.net } = ???\nfn caller() { net_op() }";
+        let src = "module m\nfn draw() uses { random } = ???\nfn caller() { draw() }";
         let (report, had_errors) = effects_report("x.wy", src, true);
         assert!(!had_errors);
         let v: serde_json::Value = serde_json::from_str(&report).unwrap();
         assert_eq!(v["schema"], "wyrd.effects.v0");
         let fns = v["functions"].as_array().unwrap();
-        assert_eq!(fns[0]["name"], "net_op");
+        assert_eq!(fns[0]["name"], "draw");
         assert_eq!(fns[0]["source"], "declared");
         assert_eq!(fns[1]["name"], "caller");
         assert_eq!(fns[1]["source"], "inferred");
         assert_eq!(
-            fns[1]["effects"][0], "io.net",
+            fns[1]["effects"][0], "random",
             "effects propagate to callers"
         );
     }
 
     #[test]
     fn effects_report_flags_a_row_violation_with_a_repair() {
-        let src = "module m\nfn net_op() uses { io.net } = ???\nfn f() uses {} { net_op() }";
+        let src = "module m\nfn draw() uses { random } = ???\nfn f() uses {} { draw() }";
         let (report, had_errors) = effects_report("x.wy", src, true);
         assert!(had_errors);
         let v: serde_json::Value = serde_json::from_str(&report).unwrap();
         let diag = &v["diagnostics"][0];
         assert_eq!(diag["code"], "W0201");
-        assert_eq!(diag["repair"]["replacement"], "uses { io.net }");
+        assert_eq!(diag["repair"]["replacement"], "uses { random }");
     }
 
     #[test]

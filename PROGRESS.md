@@ -6,8 +6,8 @@ acceptance tests live in [ROADMAP.md](ROADMAP.md); this is the backward-looking
 "what got done and why" companion.
 
 **Current phase:** **Phase 0 complete (M0–M5); Phase 1 in progress — M6, M7, M7.5,
-and M7.6 verified.** Next: **M8 — authority at the boundary & real I/O** (operator
-`--grant` flags, default deny, prelude `Fs`/`Net` doing real I/O).
+M7.6, and M8 verified.** Next: **M9 — the journal: record, replay, verify** (a `Host`
+that wraps the real one and records; a `Host` that answers from the record).
 
 ## State of the tree
 
@@ -27,6 +27,9 @@ and M7.6 verified.** Next: **M8 — authority at the boundary & real I/O** (oper
 | Prelude (stdlib) | `wyrd-check/prelude.rs` (signatures) + `wyrd-eval/stdlib.rs` | ✓ M7 — ~85 methods/functions, JSON via serde_json, drift test |
 | Body rules | `crates/wyrd-check/body.rs` | ✓ M7 — `W0204` immutable assign, `W0205` loop control, `W0206` return/`?` in arm |
 | `wyrd check` | `crates/wyrd-cli` | ✓ M7 — every diagnostic + repair, `wyrd.check.v0` |
+| Broker, grants, `Host` | `crates/wyrd-eval` (`broker.rs`, `grants.rs`, `host.rs`, `url.rs`) | ✓ M6; M8 — host and path limits, operator grants, default deny, strict URLs, per-hop redirects |
+| Real host | `crates/weft-host` | ✓ M8 — confined fs (as-written check, then resolved), HTTP via ureq 3.5 + rustls, env, clock |
+| `wyrd run` authority | `crates/wyrd-cli` | ✓ M8 — `--grant`, `--env`, `--real-clock`; `refused` status (`W2108`); denials name the grant |
 | Type checking | (deferred) | ◻ prelude signatures now exist; types do not — see M3/M7 entries |
 | Holes (`wyrd holes`) | `crates/wyrd-cli` | ✓ M5 — signature + obligations per hole |
 | WyrdBench v0 | `crates/wyrd-bench` | ✓ M5 — repair coverage + convergence, gated |
@@ -34,6 +37,74 @@ and M7.6 verified.** Next: **M8 — authority at the boundary & real I/O** (oper
 | Operator grants + real I/O | (M8) | ◻ next |
 
 ---
+
+## M8 — Authority at the boundary & real I/O  ·  built 2026-11-11  ·  ✓ verified
+
+**What shipped.**
+- Prelude capabilities as data (`wyrd-check/prelude.rs`): `Fs` (read/write/list/exists),
+  `Net` (get/post), records `Response` and `RootCaps`, ambient `env.get`,
+  `GOVERNING_METHODS` (+ `read_only`). The checker treats them as declared in every
+  module unless the module defines the name: effect inference, `W2107` (now always on
+  for `io.fs.read` / `io.fs.write` / `io.net`), names. A record holding a capability
+  holds its authority (`struct Ctx { net: Net }`, `RootCaps`). `W2107`'s repair types an
+  untyped parameter the op is already called on (`api` → `api: Net`) instead of adding
+  one; undefined `fs`/`net` → typed parameter; `Fs.read(…)` → `fs.read(…)`. Diagnostics
+  with an identical repair are reported once.
+- `wyrd-eval`: `host.rs` (`Host` trait, `NoWorld`), `grants.rs` (`Grants::parse`,
+  `ungranted` pre-flight), `url.rs` (strict parse, `join`, rebuilt `Display`), broker
+  rewrite (`Limit::{Hosts, Roots, ReadOnly}`, `Access::{Operation, Host, Written, Path}`,
+  `check` vs `authorize`, `reaches`, denials carry `granted` → `grant_flag()`).
+  Interpreter: `run_in_world(module, entry, config, host)`; `root_grants` mints from
+  `config.grants` (default deny → `EvalError::Ungranted`); `fs_op` / `net_op`; redirects
+  followed in the interpreter, one authorized hop each, credentials dropped cross-origin;
+  `reach()` holds capability ops to the entry row; `env.get`, real clock.
+- `weft-host`: `RealHost` — `fs::locate` (lexical), `fs::resolve` (lstat walk +
+  canonicalize + plain new names), fixed-word errors; `http` with ureq (redirects off,
+  status not an error, proxy off, 30 s timeout, 64 MiB body cap, UTF-8 only).
+- CLI: flags, `RunOptions::new(..).with_flags(..)`, `run_report(.., host, json)`,
+  `refusal_report` (W2108, flag + suggestions from literal targets), denial repair line.
+- Examples: `report.wy` (+ `examples/data/observations.json`), `fetch.wy`, `broker.wy`
+  moved to the prelude `Net` with a handler; `dedupe.wy` threads `fs: Fs`.
+- ADR-0004.
+
+**Decisions.**
+- A module-declared capability is an interface: minted without a grant, governed by the
+  broker, implemented only by a handler (`EvalError::Unimplemented` otherwise). The M6
+  placeholder `<Net.get ok>` is gone.
+- Denial = the run stops (not an `Err` value). Bad URL / bad header / transport failure
+  = `Err` value. HTTP error status = `Ok(Response)`.
+- Grants: `fs`, `fs.read`, `fs.write`, `net=host[:port]`, `net=*`. Exact hosts only.
+- Hand-rolled confinement over `cap-std`: threat model is the program (see ADR-0004).
+- `RootCaps` supported: ungranted fields are capabilities that reach nothing.
+
+**Found in my own review, fixed before calling it done.**
+1. `fs_resolve` ran before authorization, and resolving consults the filesystem —
+   on Windows a UNC path contacts the named server. Added `Host::fs_locate` + a
+   lexical `Access::Written` check first; `narrow(dir:)` does not resolve an
+   unreachable directory either.
+2. Program-set `Host` header → another vhost on the same server. Transport headers are
+   refused, header names/values validated in the interpreter.
+
+**Verification (2026-11-11).** `cargo test --all` → **309 passed**; clippy `-D warnings`
+and fmt clean; WyrdBench **37/37, 49/49**. `crates/wyrd-cli/tests/authority.rs` (9
+tests) is the roadmap Test against the built binary, real files, loopback servers.
+Ran `report.wy` by hand: refused with no grants; ok with them; each narrower grant
+denied with the right flag. On this Windows machine the file-symlink test cannot make
+a link and skips itself (says so); directory links are junctions and run for real,
+including the dangling case. CI is Linux, where both run.
+
+**Not verified.** A real HTTPS request (certificate chain against the bundled roots):
+tests never touch the public internet. Only a TLS handshake against a local non-TLS
+server (fails cleanly).
+
+**Gotchas.**
+- Bash heredocs in this environment mangle backslashes (`\\n` → newline) and can break
+  on quotes. Write patch scripts with the Write tool into the scratchpad and run them.
+- `cmd /C mklink /J` reads `/` in a path as a switch: build Windows paths a component
+  at a time.
+- `PathBuf::join` onto a `\\?\` verbatim path normalizes `/`, `.`, `..` component-wise
+  (std does this), so canonical cwd + relative path works.
+- First build of ureq/rustls/ring: ~66 s.
 
 ## M7.6 — Function literals  ·  built 2026-11-11  ·  ✓ verified
 

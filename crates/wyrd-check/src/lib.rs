@@ -36,10 +36,10 @@ pub mod habits;
 mod names;
 pub mod prelude;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
-use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path, Type};
+use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path};
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 use wyrd_syntax::Span;
 
@@ -143,6 +143,8 @@ struct FnInfo<'a> {
     reaches: Vec<String>,
     /// Effects the body performs itself.
     direct: EffectRow,
+    /// Untyped parameters a capability operation is called on, with that capability.
+    untyped_holders: Vec<(String, String)>,
 }
 
 /// Check a module: resolve top-level names, infer effect rows, and verify each
@@ -150,13 +152,29 @@ struct FnInfo<'a> {
 #[must_use]
 pub fn check_module(module: &Module) -> Checked {
     let mut diagnostics = Vec::new();
-    let (fns, by_name) = build_symbols(module, &mut diagnostics);
+    let decls = collect::Declarations::of(module);
+    let (fns, by_name) = build_symbols(module, &decls, &mut diagnostics);
     let inferred = infer_fixpoint(&fns, &by_name);
     check_declared_rows(&fns, &by_name, &inferred, &mut diagnostics);
     check_continuation_affinity(module, &mut diagnostics);
-    check_capability_grants(module, &fns, &inferred, &mut diagnostics);
+    check_capability_grants(&decls, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
     names::check_names(module, &mut diagnostics);
+    // Two rules can report one mistake from two sides (`fs` is not defined; the
+    // function holds no `Fs`), and then they propose the same edit. One report of it
+    // is enough, and two would have a reader apply the edit twice.
+    let mut edits: Vec<(Span, String)> = Vec::new();
+    diagnostics.retain(|diagnostic| {
+        let Some(repair) = &diagnostic.repair else {
+            return true;
+        };
+        let edit = (repair.span, repair.replacement.clone());
+        let new = !edits.contains(&edit);
+        if new {
+            edits.push(edit);
+        }
+        new
+    });
     let functions = collect_effects(&fns, &inferred);
     Checked {
         functions,
@@ -340,116 +358,106 @@ fn collect_handlers<'a>(expr: &'a Expr, out: &mut Vec<&'a HandlerArm>) {
 // Effects say what code *may attempt*; capabilities bound what an execution *may
 // actually do*. The static half of that interlock is decidable and cheap: a function
 // that performs an authority-governed effect must **hold** a capability authorizing
-// it, and a capability is held only by being passed in as an argument. There is no
-// ambient authority to fall back on, so "reaching past your grant" is visible in the
-// signature.
+// it, and a capability is held only by being passed in as an argument — directly, or
+// as a field of a record that is. There is no ambient authority to fall back on, so
+// "reaching past your grant" is visible in the signature.
+//
+// The governed effects are the ones some capability in scope authorizes: the
+// prelude's `Fs` and `Net` in every module, plus any capability the module declares.
 //
 // Scope, stated plainly: this checks *possession*, not attenuation. Whether a held
 // `Net` is narrow enough for a particular host is a property of the runtime value, and
 // is enforced by the broker at the operation (see `wyrd-eval`). Deciding that
 // statically would need the capability's narrowing to be tracked in its type, which
-// this milestone does not attempt.
-//
-// Only effects some declared capability governs are checked. With no capability
-// declarations in scope, nothing is authority-governed and nothing is flagged — the
-// same "no stdlib yet" boundary the effect rows carry.
-
-/// Which effects each declared capability authorizes, from its operations' `uses`.
-fn capability_authority(module: &Module) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out = BTreeMap::new();
-    for item in &module.items {
-        if let Item::Capability {
-            name, operations, ..
-        } = item
-        {
-            let effects: BTreeSet<String> = operations
-                .iter()
-                .flat_map(|op| op.uses.iter().map(Path::dotted))
-                .collect();
-            out.insert(name.text.clone(), effects);
-        }
-    }
-    out
-}
-
-/// The capability named by a parameter's type, looking through `&` / `&mut`.
-fn capability_of_type(ty: &Type, caps: &BTreeMap<String, BTreeSet<String>>) -> Option<String> {
-    match ty {
-        Type::Named { path, .. } => {
-            let name = path.dotted();
-            caps.contains_key(&name).then_some(name)
-        }
-        Type::Ref { inner, .. } => capability_of_type(inner, caps),
-    }
-}
+// is not attempted.
 
 /// Reject any function performing an authority-governed effect it holds no capability
-/// for — the flagship's first beat (`W2107`), with a repair that adds the parameter.
+/// for — the flagship's first beat (`W2107`). The repair gives it one: by typing the
+/// parameter the operation is already called on, or else by adding a parameter.
 fn check_capability_grants(
-    module: &Module,
+    decls: &collect::Declarations,
     fns: &[FnInfo],
     inferred: &[EffectRow],
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let caps = capability_authority(module);
-    if caps.is_empty() {
-        return; // nothing is authority-governed in this module
-    }
+    let caps = decls.authority();
     // An effect is governed if some capability in scope authorizes it.
     let governed: BTreeSet<&String> = caps.values().flatten().collect();
 
     for (i, info) in fns.iter().enumerate() {
         // Capabilities this function holds, and the effects they authorize.
-        let mut held_names = Vec::new();
-        let mut authorized: BTreeSet<String> = BTreeSet::new();
+        let mut held_names: Vec<&str> = Vec::new();
+        let mut authorized: BTreeSet<&String> = BTreeSet::new();
         for param in &info.sig.params {
-            if let Some(cap) = param.ty.as_ref().and_then(|t| capability_of_type(t, &caps)) {
-                if let Some(effects) = caps.get(&cap) {
-                    authorized.extend(effects.iter().cloned());
+            let Some(ty) = &param.ty else { continue };
+            for cap in decls.capabilities_held_by(&collect::type_name(ty)) {
+                if let Some(effects) = caps.get(cap) {
+                    authorized.extend(effects);
                 }
-                held_names.push(cap);
+                if !held_names.contains(&cap) {
+                    held_names.push(cap);
+                }
             }
         }
 
         let row = row_of(fns, inferred, i);
-        let mut missing: Vec<&String> = row
+        let missing: Vec<String> = row
             .to_vec()
-            .iter()
-            .filter(|e| governed.contains(e) && !authorized.contains(*e))
-            .map(|e| governed.get(e).copied().expect("checked above"))
+            .into_iter()
+            .filter(|e| governed.contains(e) && !authorized.contains(e))
             .collect();
-        missing.sort();
-        missing.dedup();
-        if missing.is_empty() {
+        let Some(needed) = missing.first() else {
             continue;
-        }
+        };
 
         // Name a capability that would authorize the first missing effect, so the
-        // repair is a concrete edit rather than an instruction to go read the docs.
-        let needed = missing[0];
-        let Some(cap_name) = caps
+        // repair is a concrete edit rather than an instruction to go read the docs:
+        // the one an untyped parameter is already being used as, if there is one.
+        let covers = |cap: &str| caps.get(cap).is_some_and(|e| e.contains(needed));
+        let used_as = info
+            .untyped_holders
             .iter()
-            .find(|(_, effects)| effects.contains(needed.as_str()))
-            .map(|(name, _)| name.clone())
+            .find(|(_, cap)| covers(cap))
+            .map(|(param, cap)| (param.as_str(), cap.as_str()));
+        let Some(cap_name) = used_as
+            .map(|(_, cap)| cap)
+            .or_else(|| caps.keys().copied().find(|cap| covers(cap)))
         else {
             continue;
         };
-        let param = format!("{}: {cap_name}", cap_name.to_lowercase());
-        let insertion = Span::new(
-            info.sig.params_close.start as usize,
-            info.sig.params_close.start as usize,
-        );
-        let replacement = if info.sig.params.is_empty() {
-            param.clone()
+        let conventional = cap_name.to_lowercase();
+        let untyped = info.sig.params.iter().find(|p| {
+            p.ty.is_none()
+                && used_as.map_or(p.name.text == conventional, |(param, _)| {
+                    p.name.text == param
+                })
+        });
+        let (description, span, replacement) = if let Some(param) = untyped {
+            let at = param.name.span.end as usize;
+            (
+                format!("say what `{0}` is: `{0}: {cap_name}`", param.name.text),
+                Span::new(at, at),
+                format!(": {cap_name}"),
+            )
         } else {
-            format!(", {param}")
+            let param = format!("{conventional}: {cap_name}");
+            let at = info.sig.params_close.start as usize;
+            let replacement = if info.sig.params.is_empty() {
+                param.clone()
+            } else {
+                format!(", {param}")
+            };
+            (
+                format!("grant the authority explicitly: add `{param}` as a parameter"),
+                Span::new(at, at),
+                replacement,
+            )
         };
         let held = if held_names.is_empty() {
             "no capability".to_string()
         } else {
             format!("only {}", held_names.join(", "))
         };
-        let missing_list: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
 
         diagnostics.push(
             Diagnostic::error(
@@ -457,16 +465,12 @@ fn check_capability_grants(
                 format!(
                     "`{}` performs {} but holds {} authorizing it",
                     info.name,
-                    missing_list.join(", "),
+                    missing.join(", "),
                     held
                 ),
                 info.sig.span,
             )
-            .with_repair(
-                format!("grant the authority explicitly: add `{param}` as a parameter"),
-                insertion,
-                replacement,
-            ),
+            .with_repair(description, span, replacement),
         );
     }
 }
@@ -474,12 +478,12 @@ fn check_capability_grants(
 /// Build the top-level symbol table, flagging duplicate definitions (first wins).
 fn build_symbols<'a>(
     module: &'a Module,
+    decls: &collect::Declarations,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Vec<FnInfo<'a>>, HashMap<String, usize>) {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut fns: Vec<FnInfo<'a>> = Vec::new();
     let mut by_name: HashMap<String, usize> = HashMap::new();
-    let decls = collect::Declarations::of(module);
 
     for item in &module.items {
         let Some(name) = item.name() else { continue };
@@ -505,7 +509,7 @@ fn build_symbols<'a>(
             // Contract clauses are walked with the body: they are *evaluated* when
             // checked, and an effect that escapes the row is exactly what W0201 exists
             // to catch (§6.4).
-            let facts = collect::facts(sig, body, &decls);
+            let facts = collect::facts(sig, body, decls);
             let mut reaches = facts.calls;
             reaches.extend(facts.references);
             by_name.insert(name.to_string(), fns.len());
@@ -515,6 +519,7 @@ fn build_symbols<'a>(
                 declared,
                 reaches,
                 direct: EffectRow(facts.direct),
+                untyped_holders: facts.untyped_holders,
             });
         }
     }
@@ -696,8 +701,8 @@ mod tests {
     fn a_declared_row_covering_its_body_is_accepted() {
         let checked = check(
             "module m\n\
-             fn net_op() uses { io.net } = ???\n\
-             fn f() uses { io.net, clock } { net_op() }",
+             fn draw() uses { random } = ???\n\
+             fn f() uses { random, clock } { draw() }",
         );
         assert!(!checked.has_errors(), "{:#?}", checked.diagnostics);
     }
@@ -832,21 +837,6 @@ mod tests {
             "module m
              capability Net { fn get(self, url: Url) -> R uses { io.net } }
              fn fetch(api: &Net, url: Url) -> R uses { io.net } { api.get(url) }",
-        );
-        assert!(!checked
-            .diagnostics
-            .iter()
-            .any(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT));
-    }
-
-    #[test]
-    fn without_capability_declarations_nothing_is_authority_governed() {
-        // No capabilities in scope means no effect is governed, so the check must stay
-        // silent rather than inventing requirements it cannot justify.
-        let checked = check(
-            "module m
-fn f() uses { io.net } { g() }
-fn g() = ???",
         );
         assert!(!checked
             .diagnostics
@@ -1025,5 +1015,106 @@ fn g() = ???",
             "{:#?}",
             checked.diagnostics
         );
+    }
+
+    // --- The prelude's capabilities ------------------------------------------------
+
+    fn exceeds_grant(checked: &Checked) -> Vec<(String, String)> {
+        checked
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT)
+            .map(|d| {
+                let repair = d.repair.as_ref().expect("repair law");
+                (d.message.clone(), repair.replacement.clone())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_preludes_capabilities_govern_every_module() {
+        // `io.net` is authority-governed whether or not the module declares anything:
+        // there is no ambient network, so a function that claims the effect has to
+        // hold the capability that performs it.
+        let checked = check("module m\nfn f() uses { io.net } { g() }\nfn g() = ???");
+        let found = exceeds_grant(&checked);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].0.contains("`f` performs io.net"), "{found:#?}");
+        assert_eq!(found[0].1, "net: Net");
+    }
+
+    #[test]
+    fn prelude_capability_operations_are_charged_with_their_effects() {
+        let checked = check(
+            "module m\n\
+             fn load(fs: Fs) { fs.read(\"a\") }\n\
+             fn save(fs: Fs) { fs.write(\"a\", \"b\") }\n\
+             fn look(fs: Fs) { [fs.exists(\"a\"), fs.list(\".\")] }\n\
+             fn fetch(net: Net) { net.get(\"https://a.example\") }\n\
+             fn send(net: &Net) { net.post(\"https://a.example\", \"body\") }\n\
+             fn home() { env.get(\"HOME\") }",
+        );
+        assert_eq!(row(&checked, "load"), ["io.fs.read"]);
+        assert_eq!(row(&checked, "save"), ["io.fs.write"]);
+        assert_eq!(row(&checked, "look"), ["io.fs.read"]);
+        assert_eq!(row(&checked, "fetch"), ["io.net"]);
+        assert_eq!(row(&checked, "send"), ["io.net"]);
+        assert_eq!(row(&checked, "home"), ["env"]);
+        assert!(!checked.has_errors(), "{:#?}", checked.diagnostics);
+    }
+
+    #[test]
+    fn reading_and_writing_are_different_authority() {
+        // A function holding `Fs` may read and write; one holding nothing may do
+        // neither, and the repair names the capability, not the effect.
+        let checked = check("module m\nfn save(path: Str) uses { io.fs.write } = ???");
+        let found = exceeds_grant(&checked);
+        assert!(found[0].0.contains("io.fs.write"), "{found:#?}");
+        assert_eq!(found[0].1, ", fs: Fs");
+    }
+
+    #[test]
+    fn an_untyped_parameter_used_as_a_capability_is_typed_by_the_repair() {
+        // `api.post(…)` can only be a `Net`: no built-in has a `post`. The parameter is
+        // already there and already passed by every caller; only its type is missing.
+        let src = "module m\nfn send(api, body: Str) { api.post(\"https://a.example\", body) }";
+        let checked = check(src);
+        let diag = checked
+            .diagnostics
+            .iter()
+            .find(|d| d.code == codes::CAPABILITY_EXCEEDS_GRANT)
+            .expect("W2107");
+        let repair = diag.repair.as_ref().expect("repair law");
+        let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+        let fixed = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+        assert!(fixed.contains("fn send(api: Net, body: Str)"), "{fixed}");
+        assert!(!check(&fixed).has_errors(), "the repair converges");
+    }
+
+    #[test]
+    fn a_record_holding_a_capability_holds_its_authority() {
+        let checked = check(
+            "module m\n\
+             struct Ctx { net: Net, name: Str }\n\
+             fn fetch(ctx: Ctx) { ctx.net.get(\"https://a.example\") }\n\
+             fn main(root: RootCaps) { root.net.narrow(hosts: [\"a.example\"]).get(\"u\") }",
+        );
+        assert_eq!(row(&checked, "fetch"), ["io.net"]);
+        assert_eq!(row(&checked, "main"), ["io.net"]);
+        assert!(!checked.has_errors(), "{:#?}", checked.diagnostics);
+    }
+
+    #[test]
+    fn a_modules_own_declaration_is_what_the_name_means_there() {
+        // This module's `Net` has a `fetch` and no `get`, so `get` on it is not the
+        // prelude's network operation and charges nothing.
+        let checked = check(
+            "module m\n\
+             capability Net { fn fetch(self, url: Str) -> Str uses { clock } }\n\
+             fn a(n: Net) { n.fetch(\"u\") }\n\
+             fn b(n: Net) { n.get(\"u\") }",
+        );
+        assert_eq!(row(&checked, "a"), ["clock"]);
+        assert!(row(&checked, "b").is_empty());
     }
 }

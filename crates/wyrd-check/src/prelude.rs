@@ -345,10 +345,18 @@ pub struct Operation {
     pub summary: &'static str,
 }
 
-/// The ambient operations. `clock` and `random` are the ambient observations of the
-/// core vocabulary, virtualizable by handler (§13.8), which is what makes seeded replay
-/// work; `io.print` is console output, an effect like any other external interaction.
+/// The ambient operations. `clock`, `random`, and `env` are the ambient observations
+/// of the core vocabulary, virtualizable by handler (§13.8), which is what makes seeded
+/// replay work; `io.print` is console output, an effect like any other external
+/// interaction. `env` is empty unless the operator names a variable for the run: there
+/// is no `getenv` to sneak past, only the effect and what answers it.
 pub const OPERATIONS: &[Operation] = &[
+    Operation {
+        path: "env.get",
+        effect: "env",
+        arity: 1,
+        summary: "Some(value) of an environment variable the operator passed, else None",
+    },
     Operation {
         path: "random.next_u64",
         effect: "random",
@@ -379,6 +387,127 @@ pub const OPERATIONS: &[Operation] = &[
 #[must_use]
 pub fn operation(path: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.path == path)
+}
+
+/// One operation of a prelude capability, called on a value of it: `fs.read(path)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CapabilityOperation {
+    pub name: &'static str,
+    /// The accepted argument counts, excluding the capability itself.
+    pub arity: &'static [usize],
+    /// The effect performing it charges to a `uses` row.
+    pub effect: &'static str,
+    pub summary: &'static str,
+}
+
+/// A capability the prelude declares: authority over part of the world, as a value
+/// (§9.4). A program cannot make one. The entry point receives it from the operator's
+/// grant, and everything downstream receives it as an argument. Its operations are the
+/// only way a program reaches the filesystem or the network, and the broker checks
+/// every one against what was granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Capability {
+    pub name: &'static str,
+    /// The grant that supplies it: `--grant <grant>=…`. Also the conventional name of a
+    /// parameter holding it.
+    pub grant: &'static str,
+    pub operations: &'static [CapabilityOperation],
+    pub summary: &'static str,
+}
+
+/// The prelude's capabilities. Reads and writes are different effects (Appendix B), so
+/// a function that only reads says so in its row.
+pub const CAPABILITIES: &[Capability] = &[
+    Capability {
+        name: "Fs",
+        grant: "fs",
+        summary: "files beneath the directories the operator granted",
+        operations: &[
+            CapabilityOperation {
+                name: "read",
+                arity: &[1],
+                effect: "io.fs.read",
+                summary: "Ok(text) of a UTF-8 file, or Err(message)",
+            },
+            CapabilityOperation {
+                name: "write",
+                arity: &[2],
+                effect: "io.fs.write",
+                summary: "write text to a file, creating it and its directories; Ok(()) or Err(message)",
+            },
+            CapabilityOperation {
+                name: "list",
+                arity: &[1],
+                effect: "io.fs.read",
+                summary: "Ok(names) of a directory's entries, sorted, directories ending in `/`; or Err(message)",
+            },
+            CapabilityOperation {
+                name: "exists",
+                arity: &[1],
+                effect: "io.fs.read",
+                summary: "whether a file or directory is there",
+            },
+        ],
+    },
+    Capability {
+        name: "Net",
+        grant: "net",
+        summary: "HTTP to the hosts the operator granted",
+        operations: &[
+            CapabilityOperation {
+                name: "get",
+                arity: &[1, 2],
+                effect: "io.net",
+                summary: "HTTP GET of a URL, with optional headers; Ok(Response) or Err(message)",
+            },
+            CapabilityOperation {
+                name: "post",
+                arity: &[2, 3],
+                effect: "io.net",
+                summary: "HTTP POST of a text body to a URL, with optional headers; Ok(Response) or Err(message)",
+            },
+        ],
+    },
+];
+
+/// The prelude capability called `name`, if there is one.
+#[must_use]
+pub fn capability(name: &str) -> Option<&'static Capability> {
+    CAPABILITIES.iter().find(|c| c.name == name)
+}
+
+/// The methods every capability value has, implemented by the broker (§9.4). `narrow`,
+/// `metered`, and `read_only` derive a weaker capability of the same kind; `revoke`
+/// kills one, and everything derived from it.
+pub const GOVERNING_METHODS: &[&str] = &["narrow", "metered", "read_only", "revoke"];
+
+/// A record type the prelude declares, with each field's type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Record {
+    pub name: &'static str,
+    /// Field names and the names of their types, in declaration order.
+    pub fields: &'static [(&'static str, &'static str)],
+    pub summary: &'static str,
+}
+
+/// The prelude's records.
+pub const RECORDS: &[Record] = &[
+    Record {
+        name: "Response",
+        fields: &[("status", "Int"), ("headers", "Map"), ("body", "Str")],
+        summary: "an HTTP response; header names are lower-case",
+    },
+    Record {
+        name: "RootCaps",
+        fields: &[("fs", "Fs"), ("net", "Net")],
+        summary: "every prelude capability, each limited to what the operator granted",
+    },
+];
+
+/// The prelude record called `name`, if there is one.
+#[must_use]
+pub fn record(name: &str) -> Option<&'static Record> {
+    RECORDS.iter().find(|r| r.name == name)
 }
 
 #[cfg(test)]

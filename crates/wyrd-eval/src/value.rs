@@ -462,8 +462,34 @@ pub enum EvalError {
     StackOverflow(usize),
     #[error("evaluation nested too deeply for the interpreter's stack (at call depth {0})")]
     StackExhausted(usize),
-    #[error("capability denied: {0}")]
-    Denied(String),
+    /// The broker refused an operation. `grant` names the flag that would permit it,
+    /// when it was the operator's grant that refused: permitting it is their decision.
+    #[error("capability denied: {message}")]
+    Denied {
+        message: String,
+        grant: Option<String>,
+    },
+    /// The entry point asks for a capability this run was not granted. Nothing is
+    /// granted by default (§9.4).
+    #[error(
+        "the entry point's `{parameter}: {capability}` asks for authority this run was \
+         not granted (`--grant {grant}=…`)"
+    )]
+    Ungranted {
+        capability: String,
+        parameter: String,
+        grant: String,
+    },
+    /// An operation of a capability the module declares, with no handler to answer
+    /// it. Nothing outside the program implements such a capability.
+    #[error(
+        "nothing implements `{capability}.{operation}`: `{capability}` is declared in this \
+         module, so a handler has to answer its operations"
+    )]
+    Unimplemented {
+        capability: String,
+        operation: String,
+    },
     #[error("{0}")]
     Other(String),
 }

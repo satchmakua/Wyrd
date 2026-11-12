@@ -243,7 +243,7 @@ genuine work to attribute.
   in a named function; and a literal captures every visible local, not only the ones it
   mentions.)_
 
-- [ ] **M8 — Authority at the boundary & real I/O.** The operator — not the program —
+- [x] **M8 — Authority at the boundary & real I/O.** The operator — not the program —
   decides what a run may touch: `wyrd run job.wy --grant net=api.github.com
   --grant fs=./out`. **Default deny:** an entry point that asks for a capability the
   operator did not grant is refused before it runs, with a repair naming the missing
@@ -255,6 +255,35 @@ genuine work to attribute.
   another; reading outside the root — directly, via `..`, and via a symlink — is denied;
   an HTTP GET against a local test server succeeds when its host is granted and is
   denied when it is not; running without the needed `--grant` is refused with a repair.
+  _(Verified 2026-11-11: 309 tests, clippy/fmt clean; WyrdBench 37/37 tasks converge
+  and 49/49 diagnostics carry a repair. The Test steps are
+  `crates/wyrd-cli/tests/authority.rs`, run against the built binary, real files, and
+  HTTP servers on loopback ports. **How it is built:** the interpreter performs no I/O;
+  every external interaction is a call on a `Host` it is handed, made after the broker
+  agrees, and a new crate, `weft-host`, is that host for the real world
+  ([ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). The prelude's
+  capabilities are data in `wyrd-check`, so `W2107` now governs `io.fs.read`,
+  `io.fs.write`, and `io.net` in every module, and the runtime holds capability
+  operations to the entry point's row as it does ambient ones. **Beyond the plan:**
+  `fs.read=` / `fs.write=` grants and `net=host:port`; attenuation for files
+  (`fs.narrow(dir: …)`, `fs.read_only()`); a denial by the operator's grant names the
+  flag that would lift it, and a refusal offers the hosts and paths the program names;
+  `--env NAME=VALUE`; and reports list a run's grants and the names — never the values
+  — of its environment. **Found in review and fixed before shipping:** resolving a path
+  consults the filesystem, which on Windows contacts the server a network-share path
+  names, so a path is now checked as written before anything is resolved; and a
+  program could set `Host`, reaching another site on the same server than the one
+  authorized, so routing and framing headers cannot be set. A redirect is authorized
+  hop by hop, credentials do not follow one to another origin, and URLs are parsed
+  once, strictly, with the client handed the rebuilt result. **Boundaries, stated
+  plainly:** GET and POST of text only; a `net` grant is an exact host, with no
+  subdomain wildcard; no proxy support; HTTPS is built in (rustls) but no test
+  verifies a real certificate chain, since tests never touch the public internet;
+  confinement holds against the program, not against another process racing it inside
+  a granted directory; an entry point taking `RootCaps` starts and is refused at first
+  use rather than before running; a capability a module declares has no implementation
+  but a handler; and the `wyrd.run.v0` report gained a `refused` status and the fields
+  `grants`, `env`, `clock`, `refusals`, and `repair`, with nothing removed.)_
 
 - [ ] **M9 — The journal: record, replay, verify.** The T0 ledger (§13.2, §13.3):
   `wyrd run --record run.wyj` writes a hash-chained journal — a header (definition
@@ -263,7 +292,11 @@ genuine work to attribute.
   the recorded run **offline**, answering every external interaction from the journal
   and naming the first divergence; `wyrd journal verify` checks the chain;
   `wyrd journal show` renders the run's provenance (flagship beats 3 and 5, at
-  run-level granularity — per-value causality needs labels, Phase 4).
+  run-level granularity — per-value causality needs labels, Phase 4). The journal is a
+  `Host` that wraps the real one and records what passes through it, and replay is a
+  `Host` that answers from the record (ADR-0004). A value given with `--env` may be a
+  secret: the journal records which variables a run was given, and a value only as
+  what replay needs to answer with, never in a form `show` prints.
   **Test:** record a run that does real file and HTTP I/O, then replay it with the
   server stopped and the files deleted — identical output; flipping one byte of the
   journal makes `verify` name the broken link; editing the program and replaying

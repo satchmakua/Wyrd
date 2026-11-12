@@ -82,34 +82,54 @@ pub const TASKS: &[Task] = &[
         category: Category::Effects,
         description: "a body performs an effect its `uses` row does not cover",
         source: "module m\n\
-                 fn net_op() uses { io.net } = ???\n\
-                 fn f() uses {} { net_op() }",
+                 fn draw() uses { random } = ???\n\
+                 fn f() uses {} { draw() }",
     },
     Task {
         name: "effect-escapes-through-contract",
         category: Category::Effects,
         description: "a `requires` clause performs an effect outside the row",
         source: "module m\n\
-                 fn net_op() uses { io.net } = ???\n\
-                 fn f() uses {} requires net_op() { 1 }",
+                 fn draw() uses { random } = ???\n\
+                 fn f() uses {} requires draw() { 1 }",
     },
     Task {
         name: "effect-partially-declared",
         category: Category::Effects,
         description: "a row covers one effect but not the second",
         source: "module m\n\
-                 fn a() uses { io.net } = ???\n\
+                 fn a() uses { random } = ???\n\
                  fn b() uses { clock } = ???\n\
-                 fn f() uses { io.net } { a() b() }",
+                 fn f() uses { random } { a() b() }",
     },
     Task {
         name: "capability-exceeds-grant",
         category: Category::Capabilities,
         description: "code reaches for authority it was never granted",
         source: "module m
-                 capability Net { fn get(self, url: Url) -> R uses { io.net } }
-                 fn reach(url: Url) -> R uses { io.net } { raw(url) }
-                 fn raw(url: Url) -> R uses { io.net } = ???",
+                 fn reach(url: Str) -> Result uses { io.net } { raw(url) }
+                 fn raw(url: Str) -> Result uses { io.net } = ???",
+    },
+    Task {
+        name: "ambient-filesystem",
+        category: Category::Capabilities,
+        description: "a file is read through an `fs` nothing supplied",
+        source: "module m
+                 fn load(path: Str) -> Result uses { io.fs.read } { fs.read(path) }",
+    },
+    Task {
+        name: "capability-type-as-namespace",
+        category: Category::Capabilities,
+        description: "an operation is called on the capability's type, not a value of it",
+        source: "module m
+                 fn fetch(url: Str) -> Result uses { io.net } { Net.get(url) }",
+    },
+    Task {
+        name: "untyped-capability-parameter",
+        category: Category::Capabilities,
+        description: "a parameter is used as a capability but not declared as one",
+        source: "module m
+                 fn send(api, body: Str) -> Result { api.post(\"https://a.example\", body) }",
     },
     Task {
         name: "continuation-resumed-twice",

@@ -1,0 +1,46 @@
+// report: read observations from one granted directory, write a summary to another.
+//
+//     wyrd run examples/report.wy --grant fs.read=examples/data --grant fs.write=out
+//
+// What this program may touch is decided on the command line, by whoever runs it. It
+// can read only beneath `examples/data` and write only beneath `out`. Run it without
+// the grants and it does not start; give it a narrower one and the first access
+// outside it stops the run, naming the grant that was missing.
+
+module report
+
+// The loader is handed a filesystem that cannot write: it has no business writing.
+fn load(fs: Fs, path: Str) -> Result uses { io.fs.read } {
+    let text = fs.read(path)?
+    json.parse(text)
+}
+
+fn temperature(observation: Map) -> Float {
+    observation.get_or("temp_c", 0.0)
+}
+
+fn line(observation: Map) -> Str {
+    observation.get_or("site", "?") ++ "  " ++ temperature(observation) ++ " C  wind " ++
+        observation.get_or("wind_kph", 0) ++ " km/h"
+}
+
+fn summarize(observations: List) -> Str {
+    var report = "observations: " ++ observations.len() ++ "\n"
+    for observation in observations.sorted_by(temperature) {
+        report += line(observation) ++ "\n"
+    }
+    match observations.sorted_by(temperature).first() {
+        Some(coldest) -> report ++ "coldest: " ++ coldest.get_or("site", "?") ++ "\n",
+        None -> report,
+    }
+}
+
+fn main(fs: Fs) uses { io.fs.read, io.fs.write, io.print } {
+    match load(fs.read_only(), "examples/data/observations.json") {
+        Err(why) -> io.print("could not load the observations: " ++ why),
+        Ok(observations) -> match fs.write("out/report.txt", summarize(observations)) {
+            Err(why) -> io.print("could not write the report: " ++ why),
+            Ok(written) -> io.print("wrote out/report.txt"),
+        },
+    }
+}

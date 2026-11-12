@@ -34,10 +34,6 @@ use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, Item, Module, Path, Pattern, 
 use crate::body::is_binding_name;
 use crate::prelude;
 
-/// The methods every capability value has, implemented by the broker (§9.4). `narrow`
-/// and `metered` return a weaker capability of the same kind; `revoke` returns `()`.
-pub(crate) const GOVERNING_METHODS: &[&str] = &["narrow", "metered", "revoke"];
-
 /// What one function body does, for inference.
 #[derive(Debug, Default)]
 pub(crate) struct Facts {
@@ -47,6 +43,10 @@ pub(crate) struct Facts {
     pub references: Vec<String>,
     /// Effects the body performs itself.
     pub direct: BTreeSet<String>,
+    /// Parameters with no declared type that a capability operation was called on,
+    /// with the capability that operation belongs to: the parameter is the capability,
+    /// and only its type is missing.
+    pub untyped_holders: Vec<(String, String)>,
 }
 
 /// The module's declarations that names and receiver types resolve against.
@@ -98,7 +98,62 @@ impl<'m> Declarations<'m> {
                 Item::Use { .. } | Item::Enum { .. } | Item::Trait { .. } => {}
             }
         }
+        // The prelude's capabilities and records are in scope in every module, unless
+        // the module defines something of the same name, which then is what the name
+        // means there.
+        let defined: BTreeSet<&str> = module.items.iter().filter_map(Item::name).collect();
+        for capability in prelude::CAPABILITIES {
+            if !defined.contains(capability.name) {
+                let ops = capability
+                    .operations
+                    .iter()
+                    .map(|op| (op.name, vec![op.effect.to_string()]))
+                    .collect();
+                decls.capabilities.insert(capability.name, ops);
+            }
+        }
+        for record in prelude::RECORDS {
+            if !defined.contains(record.name) {
+                let fields = record
+                    .fields
+                    .iter()
+                    .map(|(field, ty)| (*field, (*ty).to_string()))
+                    .collect();
+                decls.structs.insert(record.name, fields);
+            }
+        }
         decls
+    }
+
+    /// The effects each capability in scope authorizes: the union of its operations'.
+    pub(crate) fn authority(&self) -> BTreeMap<&'m str, BTreeSet<String>> {
+        self.capabilities
+            .iter()
+            .map(|(name, ops)| (*name, ops.values().flatten().cloned().collect()))
+            .collect()
+    }
+
+    /// The capabilities a value of type `ty` holds: itself if it is one, and those of
+    /// its fields if it is a record (`struct Ctx { net: Net }`, the prelude's
+    /// `RootCaps`).
+    pub(crate) fn capabilities_held_by(&self, ty: &str) -> BTreeSet<&'m str> {
+        let mut held = BTreeSet::new();
+        self.collect_held(ty, 0, &mut held);
+        held
+    }
+
+    fn collect_held(&self, ty: &str, depth: usize, held: &mut BTreeSet<&'m str>) {
+        if let Some((name, _)) = self.capabilities.get_key_value(ty) {
+            held.insert(*name);
+        } else if let Some(fields) = self.structs.get(ty) {
+            // Records may nest, and a record may (wrongly) contain itself; the depth
+            // bound keeps this terminating either way.
+            if depth < 8 {
+                for field_type in fields.values() {
+                    self.collect_held(field_type, depth + 1, held);
+                }
+            }
+        }
     }
 }
 
@@ -310,8 +365,8 @@ impl<'a> Walker<'a, '_> {
                 }
             }
         }
-        if GOVERNING_METHODS.contains(&op) {
-            return; // `narrow` / `metered` / `revoke` reach nothing outside the broker
+        if prelude::GOVERNING_METHODS.contains(&op) {
+            return; // attenuation and revocation reach nothing outside the broker
         }
         let receiver = self.type_of(base);
         match receiver.as_deref() {
@@ -326,14 +381,36 @@ impl<'a> Walker<'a, '_> {
             // built-in method shares a name with.
             _ => {
                 if !prelude::is_method(op) {
-                    for ops in self.decls.capabilities.values() {
+                    let decls = self.decls;
+                    for (capability, ops) in &decls.capabilities {
                         if let Some(uses) = ops.get(op) {
                             self.facts.direct.extend(uses.iter().cloned());
+                            if let Some(param) = self.untyped_parameter(base) {
+                                self.facts
+                                    .untyped_holders
+                                    .push((param.to_string(), (*capability).to_string()));
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    /// The parameter `expr` names, if it is one declared without a type.
+    fn untyped_parameter(&self, expr: &Expr) -> Option<&'a str> {
+        let Expr::Name { ident, .. } = expr else {
+            return None;
+        };
+        // Parameters are the outermost scope; an inner binding of the same name hides
+        // the parameter, and then it is not the parameter being called on.
+        for (depth, scope) in self.scopes.iter().enumerate().rev() {
+            let found = scope.iter().rev().find(|(bound, _)| *bound == ident.text);
+            if let Some((name, ty)) = found {
+                return (depth == 0 && ty.is_none()).then_some(*name);
+            }
+        }
+        None
     }
 
     /// The name of `expr`'s type, where the tree says what it is.
@@ -362,7 +439,7 @@ impl<'a> Walker<'a, '_> {
                     .cloned()
                     .flatten(),
                 Expr::Field { base, field, .. }
-                    if matches!(field.text.as_str(), "narrow" | "metered") =>
+                    if matches!(field.text.as_str(), "narrow" | "metered" | "read_only") =>
                 {
                     let ty = self.type_of(base)?;
                     self.decls
