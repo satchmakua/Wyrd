@@ -128,3 +128,15 @@ chain back to its grant.
   are recorded as the operating system gave them, so a journal replays on the
   operating system that recorded it. Provenance is per run and per interaction, not
   per value: per-value causality needs labels (Phase 4).
+
+## Amendments
+
+**2026-11-13 (M13).** Two additions. Both are additive: a journal written before them
+reads, verifies, and replays as before.
+
+- An event `sleep`, with arguments `{"ms": N}`: a real wait, asked for with
+  `clock.sleep(N)` under `--real-clock`. It is recorded after the wait, and replay
+  answers it at once, so a replay does not wait again. On the run's own clock a wait
+  only moves that clock, and is re-derived like any virtual reading.
+- The header lists the credentials the host attached (ADR-0007): each one's header,
+  authority, and environment variable name, never its value.

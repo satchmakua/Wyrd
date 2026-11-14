@@ -9,7 +9,9 @@ use wyrd_eval::{Host, HttpRequest, HttpResponse, Provenance, Run, RuntimeError};
 
 use crate::chain::{blob_hash, Writer};
 use crate::encode::{Answer, Call, Payloads};
-use crate::{Clock, Definition, End, EnvVar, Event, Header, PrincipalRecord, Program, Record};
+use crate::{
+    Clock, CredentialNote, Definition, End, EnvVar, Event, Header, PrincipalRecord, Program, Record,
+};
 
 /// What a recording's header says: the program and what it runs under. The caller
 /// knows these; the recorder writes them down.
@@ -35,6 +37,8 @@ pub struct Recording {
     pub cwd: String,
     /// Who the run acts as (§9.5).
     pub principal: wyrd_eval::Principal,
+    /// The credentials the host attaches, by name only.
+    pub credentials: Vec<CredentialNote>,
 }
 
 /// What a finished recording holds.
@@ -111,6 +115,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             clock: recording.clock,
             cwd: recording.cwd,
             principal: Some(PrincipalRecord::of(&recording.principal)),
+            credentials: recording.credentials,
         }))?;
         writer.flush()?;
         Ok(Recorder {
@@ -260,6 +265,11 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
         let answer = self.inner.now_ms();
         self.note(&Call::Clock, &Answer::Clock(answer));
         answer
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.inner.sleep_ms(ms);
+        self.note(&Call::Sleep(ms), &Answer::Slept);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

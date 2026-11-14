@@ -117,6 +117,19 @@ pub struct Header {
     /// were, which replays as the operator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<PrincipalRecord>,
+    /// The credentials the host attached to requests, by name only. Their values are
+    /// never in the journal: the program never had them, and replay does not need them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<CredentialNote>,
+}
+
+/// A credential, as a journal or a report names it: which header the host attached, to
+/// requests to which authority, read from which environment variable. Never its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialNote {
+    pub authority: String,
+    pub header: String,
+    pub env: String,
 }
 
 /// A principal as a journal keeps it: its chain, and the id that chain derives (§9.5).

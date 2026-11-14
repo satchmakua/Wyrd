@@ -30,6 +30,8 @@ struct FakeWorld {
     resolved: Vec<String>,
     env: BTreeMap<String, String>,
     now: i64,
+    /// Every real wait asked for, in order.
+    slept: Vec<u64>,
 }
 
 /// A path's segments, with `.` dropped and `..` taken out of the text.
@@ -169,6 +171,11 @@ impl Host for FakeWorld {
 
     fn now_ms(&mut self) -> i64 {
         self.now
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.slept.push(ms);
+        self.now += i64::try_from(ms).unwrap();
     }
 }
 
@@ -798,6 +805,28 @@ fn the_clock_is_virtual_unless_the_operator_says_otherwise() {
     assert_eq!(value(src, &mut world, &[]), Value::int(0));
     let real = run_with(src, &mut world, &[], |config| config.real_clock = true);
     assert_eq!(real.expect("runs").value, Value::int(1_700_000_000_000));
+}
+
+#[test]
+fn a_wait_is_real_only_on_the_real_clock() {
+    let src = "module m\nfn main() -> Int uses { clock } {\n    let before = clock.now()\n    clock.sleep(1500)\n    clock.sleep(0)\n    clock.now() - before\n}";
+    // On the run's own clock, a wait moves that clock and nothing else.
+    let mut world = FakeWorld::default();
+    let started = std::time::Instant::now();
+    assert_eq!(value(src, &mut world, &[]), Value::int(1500));
+    assert!(started.elapsed().as_millis() < 1000, "no real wait");
+    assert!(world.slept.is_empty(), "the host was not asked");
+    // On the real clock, the host waits.
+    let real = run_with(src, &mut world, &[], |config| config.real_clock = true);
+    assert_eq!(real.expect("runs").value, Value::int(1500));
+    assert_eq!(world.slept, vec![1500, 0]);
+    // A wait is a whole number of milliseconds, at most ten minutes.
+    for bad in ["-1", "600001", "\"soon\""] {
+        let src = format!("module m\nfn main() uses {{ clock }} {{ clock.sleep({bad}) }}");
+        let refused = run(&src, &mut world, &[]).expect_err("refused");
+        assert!(refused.to_string().contains("clock.sleep"), "{refused}");
+    }
+    assert_eq!(world.slept, vec![1500, 0], "a refused wait asks nothing");
 }
 
 // --- RootCaps, and a module's own declarations ----------------------------------------

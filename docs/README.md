@@ -24,6 +24,12 @@ them.
 When the foundational design advances to a new version, add the new file, move the
 prior one to `archive/`, and update the pointer here and in `DESIGN.md`.
 
+## Applications
+
+| Doc | What's in it |
+|---|---|
+| [`reeve.md`](reeve.md) | Reeve, the first application to be built on Wyrd: an agent that acts in a person's accounts under a warrant they approve, previews exactly what it will do, and keeps a replayable account. Specified, not built (ROADMAP M15–M18). |
+
 ## Architecture Decision Records
 
 - **`adr/`** — one short file per significant, hard-to-reverse decision, capturing

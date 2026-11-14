@@ -27,6 +27,7 @@ pub mod grants;
 pub mod host;
 mod ops;
 mod stdlib;
+mod toolchain;
 pub mod url;
 pub mod value;
 
@@ -53,6 +54,10 @@ pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
 pub const DEFAULT_STEP_LIMIT: u64 = 10_000_000;
+
+/// The longest one `clock.sleep` may wait: ten minutes. A longer wait is a loop of
+/// them, each one journaled.
+const MAX_SLEEP_MS: i64 = 600_000;
 
 /// How a run is configured. Determinism is a *configuration*, recorded once, from
 /// which draws are re-derived (§13.2) — not a per-draw recording.
@@ -85,8 +90,8 @@ pub struct RunConfig {
     /// value they gave it, or `None` to pass the host's real value through. A
     /// variable not named here does not exist for the program (§13.8).
     pub env: BTreeMap<String, Option<String>>,
-    /// Whether `clock.now()` reads the host's real clock rather than the virtual one
-    /// fixed at `clock_start_ms`.
+    /// Whether `clock.now()` reads the host's real clock, and `clock.sleep(ms)` really
+    /// waits, rather than the run keeping its own clock from `clock_start_ms`.
     pub real_clock: bool,
     /// Who the run acts as (§9.5): [`OPERATOR`] unless the operator names a principal.
     /// An entry-point parameter of type `Principal` receives it.
@@ -329,6 +334,9 @@ struct Interpreter<'a> {
     steps: u64,
     depth: usize,
     performances: u64,
+    /// How long the run has slept on its own clock: there, `clock.now()` is
+    /// `clock_start_ms` plus this.
+    slept_ms: i64,
     /// Where the interpreter thread's stack began, and how much of it evaluation may
     /// use before it stops with a diagnostic instead of overflowing.
     stack_base: usize,
@@ -397,6 +405,7 @@ impl<'a> Interpreter<'a> {
             steps: 0,
             depth: 0,
             performances: 0,
+            slept_ms: 0,
             stack_base: stack_position(),
             stack_budget: usize::MAX,
         }
@@ -1711,13 +1720,37 @@ impl<'a> Interpreter<'a> {
                 let bound = args.first().and_then(Value::as_int).unwrap_or(0);
                 Ok(Value::int(self.rng.next_int(bound)))
             }
+            "clock.sleep" => {
+                let ms = args
+                    .first()
+                    .and_then(Value::as_int)
+                    .filter(|ms| (0..=MAX_SLEEP_MS).contains(ms))
+                    .ok_or_else(|| {
+                        fail(
+                            EvalError::Other(format!(
+                                "`clock.sleep` waits a whole number of milliseconds from 0 to {MAX_SLEEP_MS}"
+                            )),
+                            span,
+                        )
+                    })?;
+                if self.config.real_clock {
+                    self.tell("clock.sleep", "", None, span)?;
+                    self.host.sleep_ms(ms.unsigned_abs());
+                    self.halt_check(span)?;
+                } else {
+                    self.slept_ms = self.slept_ms.saturating_add(ms);
+                }
+                Ok(Value::Unit)
+            }
             "clock.now" if self.config.real_clock => {
                 self.tell("clock.now", "", None, span)?;
                 let now = self.host.now_ms();
                 self.halt_check(span)?;
                 Ok(Value::int(now))
             }
-            "clock.now" => Ok(Value::int(self.config.clock_start_ms)),
+            "clock.now" => Ok(Value::int(
+                self.config.clock_start_ms.saturating_add(self.slept_ms),
+            )),
             // The program's environment is what the operator named for this run, and
             // nothing else: a variable they did not name does not exist (§13.8).
             "env.get" => {

@@ -277,3 +277,81 @@ fn https_to_a_server_that_does_not_speak_tls_is_an_error_not_a_crash() {
     let err = send(&request("GET", format!("https://{address}/"), &[], None)).unwrap_err();
     assert!(!err.is_empty());
 }
+
+#[test]
+fn a_credential_goes_to_its_own_authority_and_nowhere_else() {
+    let server = serve(|_| reply("200 OK", &[], "ok"));
+    let authority = server.base.trim_start_matches("http://").to_string();
+    let host = |authority: &str| {
+        RealHost::in_dir(env!("CARGO_TARGET_TMPDIR")).with_credentials(vec![
+            weft_host::Credential::new(authority, "X-Api-Key", "s3cret-value".to_string()),
+        ])
+    };
+
+    // Attached to the authority it is for, in place of any header of the same name the
+    // program set.
+    let program_set = request(
+        "GET",
+        format!("{}/v1", server.base),
+        &[("x-api-key", "forged"), ("accept", "text/plain")],
+        None,
+    );
+    host(&authority).http(&program_set).expect("a response");
+    // Not attached when it is for another port of the same host, nor when its port
+    // cannot exist.
+    let port: u16 = authority.rsplit_once(':').unwrap().1.parse().unwrap();
+    let other = if port < u16::MAX { port + 1 } else { port - 1 };
+    host(&format!("127.0.0.1:{other}"))
+        .http(&program_set)
+        .expect("a response");
+    host("127.0.0.1:99999")
+        .http(&program_set)
+        .expect("a response");
+
+    let seen = server.requests();
+    assert_eq!(sent_header(&seen[0], "x-api-key"), Some("s3cret-value"));
+    assert_eq!(seen[0].matches("x-api-key").count(), 1, "{}", seen[0]);
+    assert_eq!(sent_header(&seen[0], "accept"), Some("text/plain"));
+    assert_eq!(sent_header(&seen[1], "x-api-key"), Some("forged"));
+    assert_eq!(sent_header(&seen[2], "x-api-key"), Some("forged"));
+
+    // Its debug form names the service, never the value.
+    let shown = format!(
+        "{:?}",
+        weft_host::Credential::new("api.example.com", "x-api-key", "s3cret-value".to_string())
+    );
+    assert!(shown.contains("api.example.com"), "{shown}");
+    assert!(!shown.contains("s3cret"), "{shown}");
+}
+
+#[test]
+fn a_credential_for_one_name_is_not_sent_to_another() {
+    // `localhost` and `127.0.0.1` reach the same server, but a credential is for the
+    // authority named, not whatever happens to answer there.
+    let server = serve(|_| reply("200 OK", &[], "ok"));
+    let authority = server.base.trim_start_matches("http://").to_string();
+    let mut host = RealHost::in_dir(env!("CARGO_TARGET_TMPDIR")).with_credentials(vec![
+        weft_host::Credential::new(
+            &authority.replace("127.0.0.1", "localhost"),
+            "x-api-key",
+            "v".to_string(),
+        ),
+    ]);
+    host.http(&request("GET", format!("{}/", server.base), &[], None))
+        .expect("a response");
+    assert_eq!(sent_header(&server.requests()[0], "x-api-key"), None);
+}
+
+#[test]
+fn a_slow_answer_is_cut_off_at_the_configured_timeout() {
+    let server = serve(|_| {
+        std::thread::sleep(Duration::from_millis(1500));
+        reply("200 OK", &[], "late")
+    });
+    let mut host =
+        RealHost::in_dir(env!("CARGO_TARGET_TMPDIR")).with_timeout(Duration::from_millis(300));
+    let err = host
+        .http(&request("GET", format!("{}/", server.base), &[], None))
+        .unwrap_err();
+    assert_eq!(err, "timed out");
+}

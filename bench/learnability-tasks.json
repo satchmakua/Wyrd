@@ -1,0 +1,347 @@
+{
+  "schema": "wyrd.learnability.tasks.v0",
+  "tasks": [
+    {
+      "category": "syntax",
+      "kind": "repair",
+      "name": "missing-close-brace",
+      "source": "module m\nstruct Site { id: SiteId "
+    },
+    {
+      "category": "syntax",
+      "kind": "repair",
+      "name": "missing-close-paren",
+      "source": "module m\nfn f() { g(1 }"
+    },
+    {
+      "category": "syntax",
+      "kind": "repair",
+      "name": "missing-fn-body",
+      "source": "module m\nfn f() -> Int"
+    },
+    {
+      "category": "syntax",
+      "kind": "repair",
+      "name": "stray-token",
+      "source": "module m\n$\nfn f() { 1 }"
+    },
+    {
+      "category": "syntax",
+      "kind": "repair",
+      "name": "unterminated-string",
+      "source": "module m\nfn f() { g(\"oops) }"
+    },
+    {
+      "category": "resolution",
+      "kind": "repair",
+      "name": "duplicate-definition",
+      "source": "module m\nfn a() { 1 }\nfn a() { 2 }"
+    },
+    {
+      "category": "effects",
+      "kind": "repair",
+      "name": "effect-escapes-declared-row",
+      "source": "module m\nfn draw() uses { random } = ???\nfn f() uses {} { draw() }"
+    },
+    {
+      "category": "effects",
+      "kind": "repair",
+      "name": "effect-escapes-through-contract",
+      "source": "module m\nfn draw() uses { random } = ???\nfn f() uses {} requires draw() { 1 }"
+    },
+    {
+      "category": "effects",
+      "kind": "repair",
+      "name": "effect-partially-declared",
+      "source": "module m\nfn a() uses { random } = ???\nfn b() uses { clock } = ???\nfn f() uses { random } { a() b() }"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "capability-exceeds-grant",
+      "source": "module m\n                 fn reach(url: Str) -> Result uses { io.net } { raw(url) }\n                 fn raw(url: Str) -> Result uses { io.net } = ???"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "ambient-filesystem",
+      "source": "module m\n                 fn load(path: Str) -> Result uses { io.fs.read } { fs.read(path) }"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "capability-type-as-namespace",
+      "source": "module m\n                 fn fetch(url: Str) -> Result uses { io.net } { Net.get(url) }"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "untyped-capability-parameter",
+      "source": "module m\n                 fn send(api, body: Str) -> Result { api.post(\"https://a.example\", body) }"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "grant-crosses-principal",
+      "source": "module m\n                 fn load(path: Str, fs: Fs) -> Str uses { io.fs.read } { fs.read(path).unwrap_or(\"\") }\n                 fn main(me: Principal, fs: Fs) uses { io.fs.read } {\n                     grant { fs: fs } in { as me.derive(\"agent:a\") { load(\"x\") } }\n                 }"
+    },
+    {
+      "category": "affinity",
+      "kind": "repair",
+      "name": "continuation-resumed-twice",
+      "source": "module m\nfn g() uses { clock } { clock.now() }\nfn f() { handle g() { clock.now() -> resume(resume(1)) } }"
+    },
+    {
+      "category": "affinity",
+      "kind": "repair",
+      "name": "resume-not-in-tail-position",
+      "source": "module m\nfn g() uses { clock } { clock.now() }\nfn f() { handle g() { clock.now() -> g(resume(1)) } }"
+    },
+    {
+      "category": "bindings",
+      "kind": "repair",
+      "name": "assign-to-let",
+      "source": "module m\n                 fn count(xs: List) -> Int {\n                     let n = 0\n                     for x in xs { n += 1 }\n                     n\n                 }"
+    },
+    {
+      "category": "bindings",
+      "kind": "repair",
+      "name": "assign-to-parameter",
+      "source": "module m\n                 fn countdown(n: Int) -> Int {\n                     while n > 0 { n -= 1 }\n                     n\n                 }"
+    },
+    {
+      "category": "bindings",
+      "kind": "repair",
+      "name": "break-outside-loop",
+      "source": "module m\n                 fn first(xs: List) -> Int {\n                     if xs == [] { break }\n                     0\n                 }"
+    },
+    {
+      "category": "bindings",
+      "kind": "repair",
+      "name": "return-in-handler-arm",
+      "source": "module m\n                 fn now() -> Int uses { clock } { clock.now() }\n                 fn frozen() -> Int { handle now() { clock.now() -> return 0 } }"
+    },
+    {
+      "category": "effects",
+      "kind": "repair",
+      "name": "effect-through-function-value",
+      "source": "module m\n                 fn shout(x: Int) -> Int { io.print(\"loud\")\n x }\n                 fn each(xs: List) -> List uses {} { xs.map(shout) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "let-mut",
+      "source": "module m\n                 fn total(xs: List) -> Int {\n                     let mut sum = 0\n                     for x in xs { sum += x }\n                     sum\n                 }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "fat-arrow",
+      "source": "module m\n                 fn or_zero(x: Option) -> Int { match x { Some(v) => v, None -> 0 } }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "double-colon-path",
+      "source": "module m\n                 fn counts() -> Map { Map::new() }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "map-literal",
+      "source": "module m\n                 fn ages() -> Map { {\"ada\": 36, \"alan\": 41} }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "import-prelude",
+      "source": "module m\n                 import json\n                 fn load(text: Str) -> Result { json.parse(text) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "print-function",
+      "source": "module m\n                 fn main() uses { io.print } { print(\"hello\") }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "null",
+      "source": "module m\n                 fn nothing() -> Option { null }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "length-method",
+      "source": "module m\n                 fn size(xs: List) -> Int { xs.length() }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "len-function",
+      "source": "module m\n                 fn size(xs: List) -> Int { len(xs) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "json-loads",
+      "source": "module m\n                 fn load(text: Str) -> Result { json.loads(text) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "rust-closure",
+      "source": "module m\n                 fn doubled(xs: List) -> List { xs.map(|x| x * 2) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "arrow-function",
+      "source": "module m\n                 fn positive(xs: List) -> List { xs.filter(x => x > 0) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "python-lambda",
+      "source": "module m\n                 fn by_count(xs: List) -> List { xs.sorted_by(lambda e: -e.count) }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "nested-function",
+      "source": "module m\n                 fn total(xs: List) -> Int {\n                     fn square(x) { x * x }\n                     xs.map(square).sum()\n                 }"
+    },
+    {
+      "category": "bindings",
+      "kind": "repair",
+      "name": "write-to-captured",
+      "source": "module m\n                 fn total(xs: List) -> Int {\n                     var sum = 0\n                     xs.map(fn(x) { sum += x })\n                     sum\n                 }"
+    },
+    {
+      "category": "resolution",
+      "kind": "repair",
+      "name": "undefined-helper",
+      "source": "module m\n                 fn report(xs: List) -> Str { summarize(xs) }"
+    },
+    {
+      "category": "control",
+      "kind": "repair",
+      "name": "already-correct",
+      "source": "module m\nfn g() -> Int uses { clock } { clock.now() }\nfn f() -> Int uses { clock } { handle g() { clock.now() -> resume(1) } }"
+    },
+    {
+      "name": "sum-of-squares",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`sum_of_squares(n)` returns the sum of the squares of the integers from 1 to n, inclusive.",
+      "source": "module task\n\nfn sum_of_squares(n: Int) -> Int = ???\n\nfn main() -> Int {\n    sum_of_squares(10)\n}\n",
+      "reference": "module task\n\nfn sum_of_squares(n: Int) -> Int {\n    var total = 0\n    for i in range(1, n + 1) {\n        total += i * i\n    }\n    total\n}\n\nfn main() -> Int {\n    sum_of_squares(10)\n}\n",
+      "expected": "385"
+    },
+    {
+      "name": "word-counts",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`word_counts(text)` counts how many times each word occurs in `text`, ignoring case. Words are separated by whitespace. The result maps each lower-case word to its count.",
+      "source": "module task\n\nfn word_counts(text: Str) -> Map = ???\n\nfn main() -> Map {\n    word_counts(\"the cat saw The dog\")\n}\n",
+      "reference": "module task\n\nfn word_counts(text: Str) -> Map {\n    var counts = Map.new()\n    for word in text.words() {\n        let lower = word.lower()\n        counts.set(lower, counts.get_or(lower, 0) + 1)\n    }\n    counts\n}\n\nfn main() -> Map {\n    word_counts(\"the cat saw The dog\")\n}\n",
+      "expected": "{\"cat\": 1, \"dog\": 1, \"saw\": 1, \"the\": 2}"
+    },
+    {
+      "name": "safe-divide",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`divide(a, b)` returns `Err(\"division by zero\")` when `b` is 0 and `Ok(a / b)` otherwise. `divide_twice(a, b, c)` divides `a` by `b` and then that result by `c`, using `divide` for both steps, and fails with the first error.",
+      "source": "module task\n\nfn divide(a: Int, b: Int) -> Result = ???\n\nfn divide_twice(a: Int, b: Int, c: Int) -> Result = ???\n\nfn main() -> List {\n    [divide_twice(100, 5, 2), divide_twice(1, 0, 3), divide_twice(8, 2, 0)]\n}\n",
+      "reference": "module task\n\nfn divide(a: Int, b: Int) -> Result {\n    if b == 0 {\n        Err(\"division by zero\")\n    } else {\n        Ok(a / b)\n    }\n}\n\nfn divide_twice(a: Int, b: Int, c: Int) -> Result {\n    let first = divide(a, b)?\n    divide(first, c)\n}\n\nfn main() -> List {\n    [divide_twice(100, 5, 2), divide_twice(1, 0, 3), divide_twice(8, 2, 0)]\n}\n",
+      "expected": "[Ok(10), Err(\"division by zero\"), Err(\"division by zero\")]"
+    },
+    {
+      "name": "first-negative",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`first_negative(xs)` returns `Some` of the first negative number in `xs`, or `None` if there is none.",
+      "source": "module task\n\nfn first_negative(xs: List) -> Option = ???\n\nfn main() -> List {\n    [first_negative([3, -1, -5]), first_negative([1, 2])]\n}\n",
+      "reference": "module task\n\nfn first_negative(xs: List) -> Option {\n    for x in xs {\n        if x < 0 {\n            return Some(x)\n        }\n    }\n    None\n}\n\nfn main() -> List {\n    [first_negative([3, -1, -5]), first_negative([1, 2])]\n}\n",
+      "expected": "[Some(-1), None]"
+    },
+    {
+      "name": "countdown",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`countdown(n)` prints the numbers from `n` down to 1, one per line, then prints `liftoff`, and returns how many lines it printed.",
+      "source": "module task\n\nfn countdown(n: Int) -> Int uses { io.print } = ???\n\nfn main() -> Int uses { io.print } {\n    countdown(3)\n}\n",
+      "reference": "module task\n\nfn countdown(n: Int) -> Int uses { io.print } {\n    var i = n\n    while i > 0 {\n        io.print(\"\" ++ i)\n        i -= 1\n    }\n    io.print(\"liftoff\")\n    n + 1\n}\n\nfn main() -> Int uses { io.print } {\n    countdown(3)\n}\n",
+      "expected": "4",
+      "expected_output": [
+        "3",
+        "2",
+        "1",
+        "liftoff"
+      ]
+    },
+    {
+      "name": "fixed-dice",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`roll_total(n)` rolls a six-sided die `n` times and returns the total of the faces: `random.next_int(6)` gives 0 to 5, and a face is that plus 1. `fixed()` returns `roll_total(4)` with every random draw answered by a handler that always resumes with 2.",
+      "source": "module task\n\nfn roll_total(n: Int) -> Int uses { random } = ???\n\nfn fixed() -> Int uses { random } = ???\n\nfn main() -> Int uses { random } {\n    fixed()\n}\n",
+      "reference": "module task\n\nfn roll_total(n: Int) -> Int uses { random } {\n    var total = 0\n    for i in range(n) {\n        total += random.next_int(6) + 1\n    }\n    total\n}\n\nfn fixed() -> Int uses { random } {\n    handle roll_total(4) { random.next_int(bound) -> resume(2) }\n}\n\nfn main() -> Int uses { random } {\n    fixed()\n}\n",
+      "expected": "12"
+    },
+    {
+      "name": "freezing-sites",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`freezing(weather, sites)` returns the sites, in the order given, whose temperature is below zero, reading each temperature through the `Weather` capability it is handed.",
+      "source": "module task\n\ncapability Weather {\n    fn temperature(self, site: Str) -> Int uses { io.net }\n}\n\nfn freezing(weather: Weather, sites: List) -> List uses { io.net } = ???\n\nfn main(weather: Weather) -> List uses { io.net } {\n    handle freezing(weather, [\"PDX\", \"FAI\", \"ORD\"]) {\n        Weather.temperature(site) -> resume(if site == \"FAI\" { -12 } else { if site == \"ORD\" { -3 } else { 5 } })\n    }\n}\n",
+      "reference": "module task\n\ncapability Weather {\n    fn temperature(self, site: Str) -> Int uses { io.net }\n}\n\nfn freezing(weather: Weather, sites: List) -> List uses { io.net } {\n    var cold = []\n    for site in sites {\n        if weather.temperature(site) < 0 {\n            cold.push(site)\n        }\n    }\n    cold\n}\n\nfn main(weather: Weather) -> List uses { io.net } {\n    handle freezing(weather, [\"PDX\", \"FAI\", \"ORD\"]) {\n        Weather.temperature(site) -> resume(if site == \"FAI\" { -12 } else { if site == \"ORD\" { -3 } else { 5 } })\n    }\n}\n",
+      "expected": "[\"FAI\", \"ORD\"]"
+    },
+    {
+      "name": "inventory",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`inventory(items)` formats each entry of `items` as `name x quantity`, sorted by name, one entry per line, with no newline after the last.",
+      "source": "module task\n\nfn inventory(items: Map) -> Str = ???\n\nfn main() -> Str {\n    inventory(Map.from([[\"pears\", 3], [\"apples\", 10], [\"figs\", 7]]))\n}\n",
+      "reference": "module task\n\nfn inventory(items: Map) -> Str {\n    var lines = []\n    for name in items.keys() {\n        lines.push(name ++ \" x \" ++ items.get_or(name, 0))\n    }\n    lines.join(\"\\n\")\n}\n\nfn main() -> Str {\n    inventory(Map.from([[\"pears\", 3], [\"apples\", 10], [\"figs\", 7]]))\n}\n",
+      "expected": "apples x 10\nfigs x 7\npears x 3"
+    },
+    {
+      "name": "farthest-point",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`farthest(points)` returns the point farthest from the origin by Manhattan distance (|x| + |y|): the first such point when several tie.",
+      "source": "module task\n\nstruct Point { x: Int, y: Int }\n\nfn farthest(points: List) -> Point = ???\n\nfn main() -> Point {\n    farthest([Point { x: 1, y: 2 }, Point { x: -3, y: 1 }, Point { x: 0, y: 4 }])\n}\n",
+      "reference": "module task\n\nstruct Point { x: Int, y: Int }\n\nfn farthest(points: List) -> Point {\n    var best = points.first().unwrap()\n    for p in points {\n        if p.x.abs() + p.y.abs() > best.x.abs() + best.y.abs() {\n            best = p\n        }\n    }\n    best\n}\n\nfn main() -> Point {\n    farthest([Point { x: 1, y: 2 }, Point { x: -3, y: 1 }, Point { x: 0, y: 4 }])\n}\n",
+      "expected": "Point { x: -3, y: 1 }"
+    },
+    {
+      "name": "shape-areas",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`areas(shapes)` returns the area of each shape, in order: a square of side `s` has area `s * s`, and for this task a circle of radius `r` has area `3 * r * r`.",
+      "source": "module task\n\nenum Shape { Circle(Int), Square(Int) }\n\nfn areas(shapes: List) -> List = ???\n\nfn main() -> List {\n    areas([Shape.Circle(2), Shape.Square(3)])\n}\n",
+      "reference": "module task\n\nenum Shape { Circle(Int), Square(Int) }\n\nfn areas(shapes: List) -> List {\n    shapes.map(fn(shape) {\n        match shape {\n            Shape.Circle(r) -> 3 * r * r,\n            Shape.Square(s) -> s * s,\n        }\n    })\n}\n\nfn main() -> List {\n    areas([Shape.Circle(2), Shape.Square(3)])\n}\n",
+      "expected": "[12, 9]"
+    },
+    {
+      "name": "collatz",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`collatz(n)` returns the Collatz sequence from `n` to 1, inclusive: the number after `x` is `x / 2` when `x` is even and `3 * x + 1` when it is odd.",
+      "source": "module task\n\nfn collatz(n: Int) -> List = ???\n\nfn main() -> List {\n    collatz(6)\n}\n",
+      "reference": "module task\n\nfn collatz(n: Int) -> List {\n    var x = n\n    var sequence = [x]\n    while x != 1 {\n        if x % 2 == 0 {\n            x = x / 2\n        } else {\n            x = 3 * x + 1\n        }\n        sequence.push(x)\n    }\n    sequence\n}\n\nfn main() -> List {\n    collatz(6)\n}\n",
+      "expected": "[6, 3, 10, 5, 16, 8, 4, 2, 1]"
+    },
+    {
+      "name": "fizzbuzz",
+      "kind": "author",
+      "category": "authoring",
+      "spec": "`fizzbuzz(n)` returns the numbers from 1 to `n` as text joined by single spaces, with multiples of 3 replaced by `Fizz`, multiples of 5 by `Buzz`, and multiples of both by `FizzBuzz`.",
+      "source": "module task\n\nfn fizzbuzz(n: Int) -> Str = ???\n\nfn main() -> Str {\n    fizzbuzz(15)\n}\n",
+      "reference": "module task\n\nfn fizzbuzz(n: Int) -> Str {\n    var words = []\n    for i in range(1, n + 1) {\n        if i % 15 == 0 {\n            words.push(\"FizzBuzz\")\n        } else if i % 3 == 0 {\n            words.push(\"Fizz\")\n        } else if i % 5 == 0 {\n            words.push(\"Buzz\")\n        } else {\n            words.push(\"\" ++ i)\n        }\n    }\n    words.join(\" \")\n}\n\nfn main() -> Str {\n    fizzbuzz(15)\n}\n",
+      "expected": "1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz"
+    }
+  ]
+}

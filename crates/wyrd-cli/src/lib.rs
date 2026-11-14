@@ -115,40 +115,7 @@ pub enum Command {
         file: String,
     },
     /// Run a `.wy` program (§9.3 — effects are answered by installed handlers).
-    Run {
-        /// Path to a `.wy` file.
-        file: String,
-        /// The function to call. Defaults to `main`.
-        #[arg(long, default_value = "main")]
-        entry: String,
-        /// Seed for the default `random` handler, so runs are reproducible (§13.2).
-        #[arg(long, default_value_t = 0)]
-        seed: u64,
-        /// The run's budget of evaluation steps. A run that uses it all is stopped
-        /// with a diagnostic rather than left to spin.
-        #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
-        max_steps: u64,
-        /// Grant the run authority: `net=<host>`, `fs=<path>`, `fs.read=<path>`, or
-        /// `fs.write=<path>`. Repeatable. Nothing is granted by default (§9.4).
-        #[arg(long = "grant", value_name = "KIND=SCOPE")]
-        grant: Vec<String>,
-        /// Let the program see an environment variable: `NAME` passes the real value
-        /// through, `NAME=VALUE` sets one. Repeatable. It sees no others (§13.8).
-        #[arg(long = "env", value_name = "NAME[=VALUE]")]
-        env: Vec<String>,
-        /// Let `clock.now()` read the real clock rather than the virtual one.
-        #[arg(long)]
-        real_clock: bool,
-        /// Record the run to a journal: every external interaction, hash-chained,
-        /// so it can be verified and replayed offline (§13).
-        #[arg(long, value_name = "JOURNAL")]
-        record: Option<String>,
-        /// Run as this principal: a chain, root first — `human:satchel`, or
-        /// `human:satchel/agent:patchbot` for an agent acting for a person. Defaults
-        /// to `human:operator` (§9.5).
-        #[arg(long = "as", value_name = "PRINCIPAL")]
-        act_as: Option<String>,
-    },
+    Run(RunArgs),
     /// Run a recorded run again, offline, answering every interaction from its
     /// journal, and say where it parts from the record if it does (§13.1).
     Replay {
@@ -211,6 +178,147 @@ pub enum Command {
     },
     /// Print version and phase information.
     Version,
+}
+
+/// The flags of `wyrd run`.
+#[derive(clap::Args, Debug)]
+pub struct RunArgs {
+    /// Path to a `.wy` file.
+    pub file: String,
+    /// The function to call. Defaults to `main`.
+    #[arg(long, default_value = "main")]
+    pub entry: String,
+    /// Seed for the default `random` handler, so runs are reproducible (§13.2).
+    #[arg(long, default_value_t = 0)]
+    pub seed: u64,
+    /// The run's budget of evaluation steps. A run that uses it all is stopped
+    /// with a diagnostic rather than left to spin.
+    #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
+    pub max_steps: u64,
+    /// Grant the run authority: `net=<host>`, `fs=<path>`, `fs.read=<path>`, or
+    /// `fs.write=<path>`. Repeatable. Nothing is granted by default (§9.4).
+    #[arg(long = "grant", value_name = "KIND=SCOPE")]
+    pub grant: Vec<String>,
+    /// Let the program see an environment variable: `NAME` passes the real value
+    /// through, `NAME=VALUE` sets one. Repeatable. It sees no others (§13.8).
+    #[arg(long = "env", value_name = "NAME[=VALUE]")]
+    pub env: Vec<String>,
+    /// Let `clock.now()` read the real clock, and `clock.sleep(ms)` really wait,
+    /// rather than the run keeping its own virtual clock.
+    #[arg(long)]
+    pub real_clock: bool,
+    /// Record the run to a journal: every external interaction, hash-chained,
+    /// so it can be verified and replayed offline (§13).
+    #[arg(long, value_name = "JOURNAL")]
+    pub record: Option<String>,
+    /// Run as this principal: a chain, root first — `human:satchel`, or
+    /// `human:satchel/agent:patchbot` for an agent acting for a person. Defaults
+    /// to `human:operator` (§9.5).
+    #[arg(long = "as", value_name = "PRINCIPAL")]
+    pub act_as: Option<String>,
+    /// Attach a credential to requests to one service, from an environment variable
+    /// the program never sees: `HEADER@HOST[:PORT]=ENV`, such as
+    /// `x-api-key@api.example.com=EXAMPLE_KEY`. The host adds it to requests to that
+    /// exact authority only, over HTTPS (or to this machine), and the journal records
+    /// which credential was attached, never its value. Repeatable (§9.4).
+    #[arg(long = "credential", value_name = "HEADER@HOST=ENV")]
+    pub credential: Vec<String>,
+    /// How long one HTTP request may take, in seconds, from connecting to the last
+    /// byte of the response.
+    #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+    pub net_timeout: u64,
+}
+
+/// `wyrd run`: the operator's flags become the run's options, and the one place the
+/// toolchain takes hold of the real world hands it to the run — which reaches it only
+/// as far as the grants allow.
+fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
+    let file = &args.file;
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let mut options = RunOptions::new(&args.entry)
+        .with_flags(&args.grant, &args.env)
+        .and_then(|options| options.acting_as(args.act_as.as_deref()))
+        .map_err(anyhow::Error::msg)?;
+    options.seed = args.seed;
+    options.max_steps = args.max_steps;
+    options.real_clock = args.real_clock;
+    options.record = args.record.as_ref().map(std::path::PathBuf::from);
+    let (credentials, notes) =
+        credentials(&args.credential, &options.env).map_err(anyhow::Error::msg)?;
+    options.credentials = notes;
+    let mut host = weft_host::RealHost::new()
+        .context("finding the current directory")?
+        .with_timeout(std::time::Duration::from_secs(args.net_timeout))
+        .with_credentials(credentials);
+    let (report, failed) = run_report(file, &source, &options, &mut host, json);
+    Ok((report, i32::from(failed)))
+}
+
+/// Read `--credential HEADER@HOST[:PORT]=ENV` flags: each value comes from the
+/// environment here, at the edge, and goes only to the host. A credential's variable
+/// cannot also be given to the program with `--env`.
+///
+/// # Errors
+///
+/// Returns a message naming the first flag that is malformed, names a variable that is
+/// not set, or names one the program would see.
+pub fn credentials(
+    specs: &[String],
+    env: &BTreeMap<String, Option<String>>,
+) -> Result<
+    (
+        Vec<weft_host::Credential>,
+        Vec<weft_journal::CredentialNote>,
+    ),
+    String,
+> {
+    let mut credentials = Vec::new();
+    let mut notes = Vec::new();
+    for spec in specs {
+        let shape = || {
+            format!(
+                "--credential: `{spec}` is not HEADER@HOST=ENV, such as \
+                 x-api-key@api.example.com=EXAMPLE_KEY"
+            )
+        };
+        let (target, var) = spec.split_once('=').ok_or_else(shape)?;
+        let (header, authority) = target.split_once('@').ok_or_else(shape)?;
+        let header_ok = !header.is_empty()
+            && header
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) if !host.ends_with(']') || authority.starts_with('[') => {
+                (host, Some(port))
+            }
+            _ => (authority, None),
+        };
+        let host_ok = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'));
+        let port_ok = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
+        if !header_ok || !host_ok || !port_ok || var.is_empty() {
+            return Err(shape());
+        }
+        if env.contains_key(var) {
+            return Err(format!(
+                "--credential: `{var}` is also given to the program with --env; a \
+                 credential is attached by the host and never seen by the program"
+            ));
+        }
+        let value = std::env::var(var)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("--credential: the environment variable `{var}` is not set"))?;
+        credentials.push(weft_host::Credential::new(authority, header, value));
+        notes.push(weft_journal::CredentialNote {
+            authority: authority.to_ascii_lowercase(),
+            header: header.to_ascii_lowercase(),
+            env: var.to_string(),
+        });
+    }
+    Ok((credentials, notes))
 }
 
 /// `wyrd replay`: read the journal, and the program to replay in place of the recorded
@@ -375,33 +483,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Fmt { file } => on_source(file, cli.json, fmt_report),
         Command::Elaborate { file } => on_source(file, cli.json, elaborate_report),
         Command::Defs { file } => on_source(file, cli.json, defs_report),
-        Command::Run {
-            file,
-            entry,
-            seed,
-            max_steps,
-            grant,
-            env,
-            real_clock,
-            record,
-            act_as,
-        } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let mut options = RunOptions::new(entry)
-                .with_flags(grant, env)
-                .and_then(|options| options.acting_as(act_as.as_deref()))
-                .map_err(anyhow::Error::msg)?;
-            options.seed = *seed;
-            options.max_steps = *max_steps;
-            options.real_clock = *real_clock;
-            options.record = record.as_ref().map(std::path::PathBuf::from);
-            // The one place the toolchain takes hold of the real world, to hand to
-            // the run — which reaches it only as far as the grants above allow.
-            let mut host = weft_host::RealHost::new().context("finding the current directory")?;
-            let (report, failed) = run_report(file, &source, &options, &mut host, cli.json);
-            Ok((report, i32::from(failed)))
-        }
+        Command::Run(args) => run_command(args, cli.json),
         Command::Replay { journal, program } => {
             replay_command(journal, program.as_deref(), cli.json)
         }
@@ -1031,6 +1113,9 @@ pub struct RunOptions<'a> {
     pub record: Option<std::path::PathBuf>,
     /// Who the run acts as (§9.5).
     pub principal: wyrd_eval::Principal,
+    /// The credentials the host attaches, by name only: which header, for which
+    /// service, read from which variable — never a value.
+    pub credentials: Vec<weft_journal::CredentialNote>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1047,6 +1132,7 @@ impl<'a> RunOptions<'a> {
             real_clock: false,
             record: None,
             principal: wyrd_eval::operator(),
+            credentials: Vec::new(),
         }
     }
 
@@ -1109,6 +1195,7 @@ fn run_facts(
         "env": options.env.keys().collect::<Vec<_>>(),
         "clock": clock,
         "principal": options.principal.to_string(),
+        "credentials": options.credentials,
         "diagnostics": [],
     });
     match facts {

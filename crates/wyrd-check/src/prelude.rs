@@ -359,6 +359,23 @@ pub const FUNCTIONS: &[Function] = &[
         arity: &[1],
         summary: "indented JSON text for a value",
     },
+    // The toolchain as pure functions (§16.5): they compute, reach nothing, and
+    // perform no effect.
+    Function {
+        path: "wyrd.check",
+        arity: &[1],
+        summary: "check a source text: {diagnostics, holes, definitions}, each diagnostic with its place and repair",
+    },
+    Function {
+        path: "wyrd.run",
+        arity: &[2],
+        summary: "check and run a source text from an entry point in a world that grants nothing: Ok({value, output}) or Err(why)",
+    },
+    Function {
+        path: "wyrd.hash",
+        arity: &[1],
+        summary: "the BLAKE3 hash of a text, in hex: the name a journal gives the same bytes",
+    },
 ];
 
 /// The built-in function at a dotted path, if there is one.
@@ -426,6 +443,12 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "clock",
         arity: 0,
         summary: "the current time in milliseconds",
+    },
+    Operation {
+        path: "clock.sleep",
+        effect: "clock",
+        arity: 1,
+        summary: "wait the given milliseconds (0 to 600000): really with --real-clock, on the run's own clock otherwise",
     },
     Operation {
         path: "io.print",

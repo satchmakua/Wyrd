@@ -20,8 +20,9 @@
 //!
 //! It does **not** produce a convergence-under-repair number for a model — §7.1's
 //! headline metric, gated by G1. That requires a frontier model in the loop, sampling
-//! solutions and revising from diagnostics; it belongs to Track A and cannot be
-//! simulated by applying the compiler's own fixes to itself. Reporting this harness's
+//! solutions and revising from diagnostics — `bench/learnability.wy` (M13) is that
+//! measurement — and it cannot be simulated by applying the compiler's own fixes to
+//! itself. Reporting this harness's
 //! output as a learnability score for a model would be exactly the blurred claim
 //! §11.1 and §15.4 forbid, so the report says so in its own payload.
 //!
@@ -235,7 +236,7 @@ pub fn run_bench() -> BenchReport {
         measures: "diagnostics-with-repair coverage (G9), and whether applying the \
                    compiler's own repairs converges - the precondition for G1",
         does_not_measure: "convergence-under-repair for a model (7.1, G1): that needs \
-                           a frontier model in the loop and belongs to Track A",
+                           a frontier model in the loop - bench/learnability.wy (M13)",
     }
 }
 

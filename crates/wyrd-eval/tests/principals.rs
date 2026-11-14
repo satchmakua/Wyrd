@@ -55,6 +55,8 @@ impl Host for Desk {
         0
     }
 
+    fn sleep_ms(&mut self, _ms: u64) {}
+
     fn provenance(&mut self, provenance: &Provenance) {
         self.told.push(provenance.clone());
     }

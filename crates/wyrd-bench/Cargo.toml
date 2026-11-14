@@ -13,5 +13,9 @@ wyrd-syntax.workspace = true
 wyrd-check.workspace = true
 serde.workspace = true
 
+[dev-dependencies]
+wyrd-eval.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

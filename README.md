@@ -31,8 +31,18 @@ handlers that resume or abort; a function's effect row counts everything it perf
 including through function values, and the runtime holds a run to its entry point's
 row; integer arithmetic is checked; and every compile-time rejection carries a
 machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
-coverage** over 38 tasks, gated in CI. Next: **M11**, `libweft` and the Python SDK
-slice.
+coverage** over 38 tasks, gated in CI. What that number does not show is whether a
+*model* can write Wyrd from diagnostics alone. The harness that measures it is built
+(M13): a Wyrd program that puts a model in the repair loop, holds it to a budget, and
+records the run so the number can be replayed — with the model's API key held by the
+host, never by the program or the journal. It has run end to end against a scripted
+model in CI, but **not yet against a real one**, so there is no G1 number yet; that
+measurement comes before anything adds to the language. Next: **M11**, `libweft` and
+the Python SDK slice; then `wyrd why`, the causal answer (M12), M13's measurement with
+a frontier model, and the authority-safety theorem (M14), which together close
+Phase 1. After that comes the first
+application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
+accounts under a warrant they approve.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -94,7 +104,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--as`, `--real-clock`, `--record`, `--entry`, `--seed`, `--max-steps`) |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--entry`, `--seed`, `--max-steps`) |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
@@ -103,7 +113,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (358 passing) |
+| `cargo test --all` | Run the tests (376 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -125,7 +135,8 @@ fn main(fs: Fs, net: Net) uses { io.fs.read, io.net } { … }
 | `--grant net=<host>`, `--grant net=<host>:<port>` | HTTP to that host (any port, or that one) |
 | `--grant net=*` | HTTP to any host — it has to be written out to mean it |
 | `--env NAME`, `--env NAME=VALUE` | One environment variable, passed through or set. The program sees no others |
-| `--real-clock` | `clock.now()` reads the real clock rather than a virtual one fixed at 0 |
+| `--credential HEADER@HOST[:PORT]=ENV` | Nothing the program can see: the host sends that variable's value as that header on requests to exactly that authority, over HTTPS (or loopback). The program never has it, and the journal names only the variable ([ADR-0007](docs/adr/0007-credentials-held-by-the-host.md)) |
+| `--real-clock` | `clock.now()` reads the real clock, and `clock.sleep(ms)` really waits, rather than a virtual clock fixed at 0 that only a wait moves |
 
 Nothing is granted by default. An entry point that asks for a capability no flag
 supplies **does not start**, and the refusal names the flag (`W2108`). Once running,
@@ -150,8 +161,8 @@ the grants a run ran under.
 
 `--record` writes a journal of everything a run did to the world outside it: each path
 it resolved, each file it read, wrote, or listed, each HTTP request and response, each
-environment variable and real-clock reading — and, for each, the capability it went
-through and the grant that capability came from.
+environment variable, real-clock reading, and real wait — and, for each, the capability
+it went through and the grant that capability came from.
 
 ```bash
 wyrd run job.wy --grant fs.read=data --grant net=api.example.com --env TOKEN --record run.wyj
@@ -178,6 +189,8 @@ wyrd replay run.wyj --program job.wy     # an edited program against the recorde
   sends, are kept only because replay needs them, and are marked secret: `show` prints
   their size and nothing else — not their text, not their hash. The file itself does
   hold them, so treat a journal like the credentials in it (`*.wyj` is ignored here).
+  A credential the host attaches with `--credential` is not in the journal at all: the
+  program never had it, and the header names only the variable it came from.
 
 **What recording costs (G3).** Measured by
 [`crates/weft-journal/tests/overhead.rs`](crates/weft-journal/tests/overhead.rs) in a
@@ -247,6 +260,47 @@ what an entry point reaches and says who wrote each definition; one edited outsi
 `wyrd admit` is reported as not on the record. The author is whoever the operator
 names: the store keeps that claim faithfully, and does not verify it.
 
+### Can a model write Wyrd? (G1)
+
+The design's kill criterion (§18, G1): at least 80% of tasks reach a program that
+checks within five rounds of the compiler's diagnostics, cold. If not, the surface is
+the defect, and it is simplified before anything is added to it.
+[`bench/learnability.wy`](bench/learnability.wy) measures it, and is itself a Wyrd
+program. For each task in [`bench/learnability-tasks.json`](bench/learnability-tasks.json)
+— WyrdBench's 38 broken programs, and 12 holes to fill from a specification — it asks
+the model for a whole program, checks it with `wyrd.check`, runs it with `wyrd.run` in a
+world that grants nothing, and sends back what is still wrong, repairs included, for up
+to five rounds. Each task runs twice: cold, and with a one-page
+[language card](bench/learnability-card.md).
+
+```bash
+wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
+    --grant fs.read=bench --grant fs.write=bench/results \
+    --grant net=api.anthropic.com \
+    --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
+    --env LEARN_CONFIG=bench/learnability-config.json \
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability.wyj
+```
+
+- **The key never enters the run.** The host attaches it; the program never has it,
+  and the journal names only the variable. So the journal can be published, and anyone
+  can `wyrd replay` it offline to the same report: no key, no model, no spending.
+- **It stops itself.** It never starts a request that could take its spending past the
+  budget in [`bench/learnability-config.json`](bench/learnability-config.json) or its
+  requests past the meter the broker holds it to, and it waits out a busy service with
+  `clock.sleep`, honoring `retry-after`.
+- **Its report** (`bench/results/learnability.md` and `.json`, schema
+  `wyrd.learnability.v0`) states the model that answered, the date, the suite's and
+  card's BLAKE3 hashes (`wyrd.hash`; the journal names the same bytes by the same
+  hashes), the share converged within 1, 3, and 5 rounds for each condition, the rounds
+  distribution, each category's results, how many answers the output limit cut off, and
+  what it spent. A task an API error cut short counts as unfinished, not failed, and
+  leaves G1 without a verdict.
+
+The whole loop runs in CI against a scripted model on a loopback port
+([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)). It
+has **not yet run against a real model**, so there is no G1 number yet.
+
 ### A taste of the language
 
 ```wyrd
@@ -314,6 +368,7 @@ Every milestone in [ROADMAP.md](ROADMAP.md) ends with explicit **Test** steps.
 | [DESIGN.md](DESIGN.md) | Build-facing orientation; points into the foundational spec. |
 | [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md) | **The authoritative design** — the full thesis, kernel, strata, runtime, phases, gates. |
 | [ROADMAP.md](ROADMAP.md) | The milestone plan, each milestone's acceptance test, and what has shipped. |
+| [`docs/reeve.md`](docs/reeve.md) | Reeve, the first application to be built on Wyrd: its loop, architecture, guarantees, and success criteria. |
 | [`docs/`](docs/) | The foundational design suite and the architecture decision records (`docs/adr/`). |
 
 ## Tech stack

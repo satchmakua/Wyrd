@@ -262,3 +262,12 @@ fn a_path_as_written_is_located_without_looking() {
         under(&dir, &["data", "up", "secret.txt"])
     );
 }
+
+#[test]
+fn the_real_host_really_waits() {
+    let dir = std::env::temp_dir();
+    let mut host = RealHost::in_dir(&dir);
+    let started = std::time::Instant::now();
+    host.sleep_ms(30);
+    assert!(started.elapsed().as_millis() >= 30);
+}

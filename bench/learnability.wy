@@ -1,0 +1,647 @@
+// learnability: G1, measured (§7.1, §18). Can a model write Wyrd that checks, from a
+// task's specification and the compiler's diagnostics alone, within five rounds?
+//
+//     wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
+//         --grant fs.read=bench --grant fs.write=bench/results \
+//         --grant net=api.anthropic.com \
+//         --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
+//         --env LEARN_CONFIG=bench/learnability-config.json \
+//         --net-timeout 600 --max-steps 100000000 \
+//         --record bench/results/learnability.wyj
+//
+// The harness reaches the model only through the `Net` it is granted, metered to the
+// configured number of requests, and it never holds the model's key: the host attaches
+// it. Each candidate is checked with `wyrd.check` and run with `wyrd.run`, which grant
+// nothing. Spending is counted from the usage each response reports, and no request is
+// made that could take the total past the budget. Recorded, the run is its own
+// evidence: replaying its journal reproduces the report without the model.
+
+module bench.learnability
+
+fn main(fs: Fs, net: Net) uses { io.fs.read, io.fs.write, io.net, io.print, env, clock } {
+    match measure(fs, net) {
+        Ok(summary) -> io.print(summary),
+        Err(why) -> io.print("the measurement did not run: " ++ why),
+    }
+}
+
+fn measure(fs: Fs, net: Net) -> Result uses { io.fs.read, io.fs.write, io.net, env, clock } {
+    let config_path = env.get("LEARN_CONFIG").unwrap_or("bench/learnability-config.json")
+    let config = json.parse(fs.read(config_path)?)?
+    let suite_path = config.get_or("tasks", "bench/learnability-tasks.json")
+    let suite_text = fs.read(suite_path)?
+    let suite = json.parse(suite_text)?
+    let card_path = config.get_or("card", "bench/learnability-card.md")
+    let card = fs.read(card_path)?
+    // What was measured, by content: the journal names the same bytes by the same hashes.
+    let inputs = Map.from([
+        ["suite", Map.from([["path", suite_path], ["blake3", wyrd.hash(suite_text)], ["tasks", suite.get_or("tasks", []).len()]])],
+        ["card", Map.from([["path", card_path], ["blake3", wyrd.hash(card)]])],
+    ])
+    let out = config.get_or("out", "bench/results/learnability")
+    let api = net.metered(requests: config.get_or("max_requests", 400))
+    let started = clock.now()
+    var trials = []
+    var spent = 0
+    var asked = 0
+    var stop = ""
+    for condition in config.get_or("conditions", ["cold"]) {
+        for task in suite.get_or("tasks", []) {
+            if !config.get_or("kinds", ["repair", "author"]).contains(task.get_or("kind", "")) {
+                continue
+            }
+            if stop != "" {
+                trials.push(not_run(task, condition, stop))
+                continue
+            }
+            let trial = run_trial(api, config, card, task, condition, spent, asked)
+            spent += trial.get_or("spent_microdollars", 0)
+            asked += trial.get_or("requests", 0)
+            stop = trial.get_or("stop", "")
+            trials.push(trial)
+            // Progress, and what survives if the run is cut short.
+            fs.write(out ++ ".partial.json", json.pretty(Map.from([["spent_microdollars", spent], ["trials", trials]])))?
+        }
+    }
+    let report = report_of(config, inputs, trials, spent, stop, started, clock.now())
+    fs.write(out ++ ".json", json.pretty(report))?
+    fs.write(out ++ ".md", markdown(report))?
+    Ok(markdown(report))
+}
+
+fn not_run(task: Map, condition: Str, why: Str) -> Map {
+    Map.from([
+        ["task", task.get_or("name", "")],
+        ["kind", task.get_or("kind", "")],
+        ["category", task.get_or("category", "")],
+        ["condition", condition],
+        ["status", "not_run"],
+        ["rounds", 0],
+        ["spent_microdollars", 0],
+        ["requests", 0],
+        ["stop", why],
+        ["note", "not run: " ++ why],
+    ])
+}
+
+// --- One task under one condition ------------------------------------------------
+
+fn run_trial(api: Net, config: Map, card: Str, task: Map, condition: Str, before: Int, asked: Int) -> Map uses { io.net, clock } {
+    let rounds = config.get_or("rounds", 5)
+    let original = wyrd.check(task.get_or("source", ""))
+    var messages = [message("user", first_prompt(task, original))]
+    var spent = 0
+    var requests = 0
+    var input_tokens = 0
+    var output_tokens = 0
+    var round = 0
+    var status = "exhausted"
+    var converged_at = 0
+    var stop = ""
+    var note = ""
+    var model = ""
+    var truncated = 0
+    while round < rounds {
+        // Never start a request that could take the total past the budget.
+        let worst = worst_case(config, card, condition, messages)
+        if before + spent + worst > config.get_or("budget_microdollars", 0) {
+            status = if round == 0 { "not_run" } else { "stopped" }
+            stop = "budget"
+            note = "the next request could have passed the budget"
+            break
+        }
+        // Nor one past the request meter: the broker would stop the whole run there,
+        // before its report is written.
+        let allowed = config.get_or("max_requests", 400) - asked - requests
+        if allowed <= 0 {
+            status = if round == 0 { "not_run" } else { "stopped" }
+            stop = "requests"
+            note = "every request the run was allowed has been made"
+            break
+        }
+        round += 1
+        let answer = ask(api, config, card, condition, messages, allowed)
+        spent += answer.get_or("spent_microdollars", 0)
+        requests += answer.get_or("requests", 0)
+        input_tokens += answer.get_or("input_tokens", 0)
+        output_tokens += answer.get_or("output_tokens", 0)
+        let error = answer.get_or("error", "")
+        if error != "" {
+            status = "error"
+            note = error
+            if answer.get_or("fatal", false) {
+                stop = "api"
+            }
+            break
+        }
+        model = answer.get_or("model", "")
+        if answer.get_or("stop_reason", "") == "refusal" {
+            status = "refused"
+            break
+        }
+        // An answer cut off at the output limit is still the model's answer for the
+        // round; it is counted, so a reader can tell the limit from the language.
+        let cut_off = answer.get_or("stop_reason", "") == "max_tokens"
+        if cut_off {
+            truncated += 1
+        }
+        messages.push(Map.from([["role", "assistant"], ["content", answer.get_or("content", [])]]))
+        let feedback = match code_in(answer.get_or("reply", "")) {
+            None -> if cut_off {
+                ["Your reply reached the output limit before its program was complete. Reply with only the complete program, in a single fenced code block beginning with ```wyrd."]
+            } else {
+                ["Your reply had no fenced code block beginning with ```wyrd."]
+            },
+            Some(candidate) -> problems(task, original, candidate),
+        }
+        if feedback.len() == 0 {
+            status = "converged"
+            converged_at = round
+            break
+        }
+        note = feedback.first().unwrap()
+        messages.push(message("user", "That does not do what was asked yet.\n\n" ++ feedback.join("\n\n") ++ "\n\nReply with the complete corrected program."))
+    }
+    Map.from([
+        ["task", task.get_or("name", "")],
+        ["kind", task.get_or("kind", "")],
+        ["category", task.get_or("category", "")],
+        ["condition", condition],
+        ["status", status],
+        ["model", model],
+        ["rounds", converged_at],
+        ["attempts", round],
+        ["spent_microdollars", spent],
+        ["requests", requests],
+        ["input_tokens", input_tokens],
+        ["output_tokens", output_tokens],
+        ["truncated", truncated],
+        ["stop", stop],
+        ["note", note],
+    ])
+}
+
+fn message(role: Str, text: Str) -> Map {
+    Map.from([["role", role], ["content", text]])
+}
+
+fn system_prompt(card: Str, condition: Str) -> Str {
+    let base = "You are writing programs in Wyrd, a programming language you have not seen before. Its compiler reports structured diagnostics, each with a suggested repair. Reply with the complete program in a single fenced code block that begins with ```wyrd."
+    if condition == "card" {
+        base ++ "\n\nA short reference to Wyrd:\n\n" ++ card
+    } else {
+        base
+    }
+}
+
+fn first_prompt(task: Map, original: Map) -> Str {
+    let source = task.get_or("source", "").trim()
+    if task.get_or("kind", "repair") == "author" {
+        "Fill in every hole (`= ???`) in this Wyrd module so that " ++ task.get_or("spec", "") ++ " Keep every signature as it is.\n\n```wyrd\n" ++ source ++ "\n```"
+    } else {
+        "Make this Wyrd program pass the compiler's checks, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```"
+    }
+}
+
+// What a candidate still gets wrong, as feedback for the next round; empty when it
+// converges: it checks cleanly, keeps every definition the task had, adds no hole (a
+// repair) or fills every hole (an authoring task), and — where the task states one —
+// produces the expected result in a world that grants nothing.
+fn problems(task: Map, original: Map, candidate: Str) -> List {
+    let checked = wyrd.check(candidate)
+    var found = []
+    let diagnostics = checked.get_or("diagnostics", [])
+    if diagnostics.len() > 0 {
+        found.push("The compiler's diagnostics:\n```json\n" ++ json.pretty(diagnostics) ++ "\n```")
+    }
+    let kind = task.get_or("kind", "repair")
+    let holes = checked.get_or("holes", 0)
+    if kind == "author" && holes > 0 {
+        found.push("It still has " ++ holes ++ " hole(s) (`= ???`) to fill.")
+    }
+    if kind != "author" && holes > original.get_or("holes", 0) {
+        found.push("It has more holes (`= ???`) than it started with.")
+    }
+    var missing = []
+    let defined = checked.get_or("definitions", [])
+    for name in original.get_or("definitions", []) {
+        if !defined.contains(name) {
+            missing.push(name)
+        }
+    }
+    if missing.len() > 0 {
+        found.push("These definitions are missing: " ++ missing.join(", ") ++ ".")
+    }
+    if found.len() == 0 && kind == "author" {
+        match wyrd.run(candidate, "main") {
+            Err(why) -> found.push("Running `main` failed: " ++ why),
+            Ok(ran) -> {
+                if ran.get_or("value", "") != task.get_or("expected", "") {
+                    found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, which is not what the specification asks for.")
+                }
+                if task.contains("expected_output") && ran.get_or("output", []) != task.get_or("expected_output", []) {
+                    found.push("Running `main` printed " ++ json.stringify(ran.get_or("output", [])) ++ ", which is not what the specification asks for.")
+                }
+            },
+        }
+    }
+    found
+}
+
+// The program in a reply: the first fenced block marked `wyrd`, or else the first
+// fenced block.
+fn code_in(reply: Str) -> Option {
+    let parts = reply.split("```")
+    if parts.len() < 3 {
+        return None
+    }
+    var index = 1
+    while index < parts.len() - 1 {
+        let block = parts.get(index).unwrap()
+        if block.starts_with("wyrd") {
+            return Some(without_tag(block))
+        }
+        index += 2
+    }
+    Some(without_tag(parts.get(1).unwrap()))
+}
+
+fn without_tag(block: Str) -> Str {
+    match block.find("\n") {
+        Some(at) -> block.slice(at + 1),
+        None -> block,
+    }
+}
+
+// --- The model ----------------------------------------------------------------------
+
+// The most a request could cost: its prompt at a generous three characters a token,
+// and the whole output allowance.
+fn worst_case(config: Map, card: Str, condition: Str, messages: List) -> Int {
+    let prompt = system_prompt(card, condition).len() + json.stringify(messages).len()
+    (prompt / 3 + 100) * config.get_or("input_microdollars_per_token", 0) + config.get_or("max_tokens", 0) * config.get_or("output_microdollars_per_token", 0)
+}
+
+// One request, tried again while no answer arrives or the service is busy (429, 5xx):
+// up to six tries and never more than `allowed`, waiting between them for what the
+// service's `retry-after` asks (at most a minute), or else twice as long each time.
+fn ask(api: Net, config: Map, card: Str, condition: Str, messages: List, allowed: Int) -> Map uses { io.net, clock } {
+    var output = Map.new()
+    output.set("effort", config.get_or("effort", "medium"))
+    var body = Map.new()
+    body.set("model", config.get_or("model", ""))
+    body.set("max_tokens", config.get_or("max_tokens", 8000))
+    body.set("system", system_prompt(card, condition))
+    body.set("messages", messages)
+    body.set("output_config", output)
+    var headers = Map.new()
+    headers.set("content-type", "application/json")
+    headers.set("anthropic-version", config.get_or("api_version", "2026-10-21"))
+    let text = json.stringify(body)
+    var attempts = 0
+    var why = "no answer"
+    var backoff = config.get_or("retry_backoff_ms", 2000)
+    let tries = if allowed < 6 { allowed } else { 6 }
+    while attempts < tries {
+        attempts += 1
+        var pause = backoff
+        match api.post(config.get_or("endpoint", ""), text, headers) {
+            Err(problem) -> {
+                why = problem
+            },
+            Ok(response) -> {
+                if response.status == 200 {
+                    return answered(config, response.body, attempts)
+                }
+                why = "HTTP " ++ response.status ++ ": " ++ api_error(response.body)
+                let retryable = response.status == 429 || response.status >= 500
+                if !retryable {
+                    return failure(why, response.status == 401 || response.status == 403 || why.contains("credit"), attempts)
+                }
+                pause = retry_wait(response.headers, backoff)
+            },
+        }
+        if attempts < tries {
+            clock.sleep(pause)
+        }
+        backoff = backoff * 2
+    }
+    failure(why, false, attempts)
+}
+
+// How long the service asked to wait, from `retry-after` in seconds (at most a
+// minute), or else `fallback` milliseconds.
+fn retry_wait(headers: Map, fallback: Int) -> Int {
+    match headers.get_or("retry-after", "").trim().to_int() {
+        Some(seconds) -> seconds.max(0).min(60) * 1000,
+        None -> fallback,
+    }
+}
+
+fn failure(why: Str, fatal: Bool, requests: Int) -> Map {
+    Map.from([["error", why], ["fatal", fatal], ["requests", requests], ["spent_microdollars", 0]])
+}
+
+fn api_error(body: Str) -> Str {
+    match json.parse(body) {
+        Ok(parsed) -> match parsed.get("error") {
+            Some(error) -> error.get_or("type", "error") ++ ": " ++ error.get_or("message", ""),
+            None -> body.slice(0, 200),
+        },
+        Err(why) -> body.slice(0, 200),
+    }
+}
+
+fn answered(config: Map, body: Str, requests: Int) -> Map {
+    match json.parse(body) {
+        Err(why) -> failure("the response is not JSON: " ++ why, false, requests),
+        Ok(response) -> {
+            let usage = response.get_or("usage", Map.new())
+            let input = whole(usage, "input_tokens") + whole(usage, "cache_creation_input_tokens") + whole(usage, "cache_read_input_tokens")
+            let output = whole(usage, "output_tokens")
+            let content = response.get_or("content", [])
+            var reply = ""
+            for block in content {
+                if block.get_or("type", "") == "text" {
+                    reply = reply ++ block.get_or("text", "")
+                }
+            }
+            Map.from([
+                ["reply", reply],
+                ["model", response.get_or("model", "")],
+                ["content", content],
+                ["stop_reason", response.get_or("stop_reason", "")],
+                ["input_tokens", input],
+                ["output_tokens", output],
+                ["spent_microdollars", input * config.get_or("input_microdollars_per_token", 0) + output * config.get_or("output_microdollars_per_token", 0)],
+                ["requests", requests],
+            ])
+        },
+    }
+}
+
+// A count from a usage record, or 0 when it is absent or not a number.
+fn whole(record: Map, key: Str) -> Int {
+    match record.get(key) {
+        Some(value) -> value.to_str().to_int().unwrap_or(0),
+        None -> 0,
+    }
+}
+
+// --- The report ---------------------------------------------------------------------
+
+fn tally(trials: List, condition: Str, kind: Str, rounds: Int) -> Map {
+    var attempted = 0
+    var unfinished = 0
+    var by_one = 0
+    var by_three = 0
+    var by_five = 0
+    var in_round = []
+    while in_round.len() < rounds {
+        in_round.push(0)
+    }
+    for trial in trials {
+        if trial.get_or("condition", "") != condition {
+            continue
+        }
+        if kind != "all" && trial.get_or("kind", "") != kind {
+            continue
+        }
+        if !finished(trial) {
+            unfinished += 1
+            continue
+        }
+        attempted += 1
+        if trial.get_or("status", "") == "converged" {
+            let round = trial.get_or("rounds", 0)
+            if round <= 1 {
+                by_one += 1
+            }
+            if round <= 3 {
+                by_three += 1
+            }
+            if round <= 5 {
+                by_five += 1
+            }
+            in_round = counted(in_round, round - 1)
+        }
+    }
+    Map.from([
+        ["attempted", attempted],
+        ["unfinished", unfinished],
+        ["converged_within_1", by_one],
+        ["converged_within_3", by_three],
+        ["converged_within_5", by_five],
+        ["converged_in_round", in_round],
+    ])
+}
+
+// Whether a trial reached a verdict on the language: it converged, used every round,
+// or the model declined. One cut short by an API error, the budget, or the request
+// meter did not, and counts for nothing either way.
+fn finished(trial: Map) -> Bool {
+    ["converged", "exhausted", "refused"].contains(trial.get_or("status", ""))
+}
+
+// `counts` with one more at `index`.
+fn counted(counts: List, index: Int) -> List {
+    var next = []
+    var at = 0
+    for count in counts {
+        next.push(if at == index { count + 1 } else { count })
+        at += 1
+    }
+    next
+}
+
+// Attempted, converged, and unfinished, by the category each task belongs to.
+fn by_category(trials: List, condition: Str) -> Map {
+    var table = Map.new()
+    for trial in trials {
+        if trial.get_or("condition", "") != condition {
+            continue
+        }
+        let name = trial.get_or("category", "")
+        var row = table.get_or(name, Map.from([["attempted", 0], ["converged", 0], ["unfinished", 0]]))
+        if !finished(trial) {
+            row.set("unfinished", row.get_or("unfinished", 0) + 1)
+        } else {
+            row.set("attempted", row.get_or("attempted", 0) + 1)
+            if trial.get_or("status", "") == "converged" {
+                row.set("converged", row.get_or("converged", 0) + 1)
+            }
+        }
+        table.set(name, row)
+    }
+    table
+}
+
+fn report_of(config: Map, inputs: Map, trials: List, spent: Int, stop: Str, started: Int, finished: Int) -> Map {
+    let rounds = config.get_or("rounds", 5)
+    var conditions = Map.new()
+    for condition in config.get_or("conditions", ["cold"]) {
+        conditions.set(condition, Map.from([
+            ["wyrdbench", tally(trials, condition, "repair", rounds)],
+            ["authoring", tally(trials, condition, "author", rounds)],
+            ["all", tally(trials, condition, "all", rounds)],
+            ["categories", by_category(trials, condition)],
+        ]))
+    }
+    var requests = 0
+    var input_tokens = 0
+    var output_tokens = 0
+    var truncated = 0
+    var answered_by = []
+    for trial in trials {
+        requests += trial.get_or("requests", 0)
+        truncated += trial.get_or("truncated", 0)
+        input_tokens += trial.get_or("input_tokens", 0)
+        output_tokens += trial.get_or("output_tokens", 0)
+        let model = trial.get_or("model", "")
+        if model != "" && !answered_by.contains(model) {
+            answered_by.push(model)
+        }
+    }
+    Map.from([
+        ["schema", "wyrd.learnability.v0"],
+        ["model", config.get_or("model", "")],
+        ["answered_by", answered_by],
+        ["effort", config.get_or("effort", "")],
+        ["max_tokens", config.get_or("max_tokens", 0)],
+        ["api_version", config.get_or("api_version", "")],
+        ["rounds", rounds],
+        ["condition_order", config.get_or("conditions", ["cold"])],
+        ["suite", inputs.get_or("suite", Map.new())],
+        ["card", inputs.get_or("card", Map.new())],
+        ["measured_on", date_of(started)],
+        ["started_at_ms", started],
+        ["finished_at_ms", finished],
+        ["stopped", stop],
+        ["spent_microdollars", spent],
+        ["budget_microdollars", config.get_or("budget_microdollars", 0)],
+        ["requests", requests],
+        ["input_tokens", input_tokens],
+        ["output_tokens", output_tokens],
+        ["truncated", truncated],
+        ["conditions", conditions],
+        ["g1", g1(conditions, rounds)],
+        ["trials", trials],
+    ])
+}
+
+// G1 (§18): at least 80% of WyrdBench tasks converge within five rounds, cold. A run
+// that allowed fewer rounds, or left any task unfinished, gives no verdict.
+fn g1(conditions: Map, rounds: Int) -> Str {
+    match conditions.get("cold") {
+        None -> "not measured: the cold condition did not run",
+        Some(cold) -> {
+            let bench = cold.get_or("wyrdbench", Map.new())
+            let attempted = bench.get_or("attempted", 0)
+            if rounds < 5 {
+                "not measured: G1 is defined at five rounds, and this run allowed " ++ rounds
+            } else if bench.get_or("unfinished", 0) > 0 || attempted == 0 {
+                "incomplete: " ++ bench.get_or("unfinished", 0) ++ " WyrdBench task(s) unfinished"
+            } else if bench.get_or("converged_within_5", 0) * 100 >= attempted * 80 {
+                "met: " ++ percent(bench.get_or("converged_within_5", 0), attempted) ++ " within five rounds, cold"
+            } else {
+                "missed: " ++ percent(bench.get_or("converged_within_5", 0), attempted) ++ " within five rounds, cold"
+            }
+        },
+    }
+}
+
+// The UTC calendar date of a time in milliseconds since 1970 (days to civil date, in
+// whole numbers only).
+fn date_of(ms: Int) -> Str {
+    let days = ms / 86400000 + 719468
+    let era = days / 146097
+    let of_era = days - era * 146097
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let shifted = (5 * of_year + 2) / 153
+    let day = of_year - (153 * shifted + 2) / 5 + 1
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 }
+    let year = year_of_era + era * 400 + (if month <= 2 { 1 } else { 0 })
+    year ++ "-" ++ two(month) ++ "-" ++ two(day)
+}
+
+fn two(n: Int) -> Str {
+    (if n < 10 { "0" } else { "" }) ++ n
+}
+
+fn percent(part: Int, whole: Int) -> Str {
+    if whole == 0 {
+        "n/a"
+    } else {
+        let tenths = part * 1000 / whole
+        (tenths / 10) ++ "." ++ (tenths % 10) ++ "%"
+    }
+}
+
+fn dollars(micro: Int) -> Str {
+    let cents = (micro % 1000000) / 10000
+    "$" ++ (micro / 1000000) ++ "." ++ (if cents < 10 { "0" } else { "" }) ++ cents
+}
+
+fn row(name: Str, tally: Map) -> Str {
+    let attempted = tally.get_or("attempted", 0)
+    "| " ++ name ++ " | " ++ attempted ++ " | " ++ percent(tally.get_or("converged_within_1", 0), attempted) ++ " | " ++ percent(tally.get_or("converged_within_3", 0), attempted) ++ " | " ++ percent(tally.get_or("converged_within_5", 0), attempted) ++ " | " ++ tally.get_or("unfinished", 0) ++ " |"
+}
+
+fn markdown(report: Map) -> Str {
+    let suite = report.get_or("suite", Map.new())
+    let card = report.get_or("card", Map.new())
+    var lines = [
+        "# Learnability (G1), measured",
+        "",
+        "Model `" ++ report.get_or("model", "") ++ "` (answered by `" ++ report.get_or("answered_by", []).join("`, `") ++ "`), effort `" ++ report.get_or("effort", "") ++ "`, up to " ++ report.get_or("rounds", 5) ++ " rounds per task, measured " ++ report.get_or("measured_on", "") ++ " (UTC). A round is one program the model submits; round 1 is its first answer.",
+        "",
+        "Suite `" ++ suite.get_or("path", "") ++ "` (" ++ suite.get_or("tasks", 0) ++ " tasks), BLAKE3 `" ++ suite.get_or("blake3", "") ++ "`; card BLAKE3 `" ++ card.get_or("blake3", "") ++ "`. The run's journal names the same bytes by the same hashes, and replaying it reproduces this report.",
+        "",
+        "**G1:** " ++ report.get_or("g1", ""),
+        "",
+        "| condition · tasks | attempted | within 1 | within 3 | within 5 | unfinished |",
+        "|---|---|---|---|---|---|",
+    ]
+    let conditions = report.get_or("conditions", Map.new())
+    let order = report.get_or("condition_order", conditions.keys())
+    for condition in order {
+        let tallies = conditions.get_or(condition, Map.new())
+        lines.push(row(condition ++ " · WyrdBench", tallies.get_or("wyrdbench", Map.new())))
+        lines.push(row(condition ++ " · authoring", tallies.get_or("authoring", Map.new())))
+    }
+    lines.push("")
+    lines.push("Tasks converged in each round, rounds 1 to " ++ report.get_or("rounds", 5) ++ ":")
+    lines.push("")
+    for condition in order {
+        let all = conditions.get_or(condition, Map.new()).get_or("all", Map.new())
+        lines.push("- " ++ condition ++ ": " ++ all.get_or("converged_in_round", []).join(" · "))
+    }
+    lines.push("")
+    lines.push("| category | " ++ order.join(" | ") ++ " |")
+    lines.push("|---|" ++ order.map(fn(c) { "---|" }).join(""))
+    var names = []
+    for condition in order {
+        for name in conditions.get_or(condition, Map.new()).get_or("categories", Map.new()).keys() {
+            if !names.contains(name) {
+                names.push(name)
+            }
+        }
+    }
+    for name in names.sorted() {
+        var cells = []
+        for condition in order {
+            let counts = conditions.get_or(condition, Map.new()).get_or("categories", Map.new()).get_or(name, Map.new())
+            let unfinished = counts.get_or("unfinished", 0)
+            cells.push(counts.get_or("converged", 0) ++ " / " ++ counts.get_or("attempted", 0) ++ (if unfinished > 0 { " (+" ++ unfinished ++ " unfinished)" } else { "" }))
+        }
+        lines.push("| " ++ name ++ " | " ++ cells.join(" | ") ++ " |")
+    }
+    lines.push("")
+    lines.push(report.get_or("requests", 0) ++ " requests, " ++ report.get_or("input_tokens", 0) ++ " input and " ++ report.get_or("output_tokens", 0) ++ " output tokens, " ++ dollars(report.get_or("spent_microdollars", 0)) ++ " of a " ++ dollars(report.get_or("budget_microdollars", 0)) ++ " budget.")
+    lines.push("Answers cut off at the output limit (" ++ report.get_or("max_tokens", 0) ++ " tokens): " ++ report.get_or("truncated", 0) ++ ".")
+    if report.get_or("stopped", "") != "" {
+        lines.push("Stopped early: " ++ report.get_or("stopped", "") ++ ".")
+    }
+    lines.join("\n")
+}

@@ -298,6 +298,11 @@ impl Host for Replay<'_> {
         self.answer(&Call::Clock, encode::clock).unwrap_or(0)
     }
 
+    fn sleep_ms(&mut self, ms: u64) {
+        // The wait happened when the run was recorded; a replay does not wait again.
+        let _ = self.answer(&Call::Sleep(ms), encode::slept);
+    }
+
     fn provenance(&mut self, provenance: &Provenance) {
         self.provenance = provenance.clone();
     }

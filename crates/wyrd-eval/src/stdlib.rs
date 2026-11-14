@@ -103,6 +103,11 @@ pub fn call_function(path: &str, args: &[Value]) -> Option<Outcome> {
         ("json.parse", [text]) => text_arg(text, "json.parse").map(json_parse),
         ("json.stringify", [value]) => json_text(value, false),
         ("json.pretty", [value]) => json_text(value, true),
+        ("wyrd.check", [source]) => text_arg(source, "wyrd.check").map(crate::toolchain::check),
+        ("wyrd.hash", [text]) => text_arg(text, "wyrd.hash").map(crate::toolchain::hash),
+        ("wyrd.run", [source, entry]) => text_arg(source, "wyrd.run").and_then(|source| {
+            text_arg(entry, "wyrd.run").map(|entry| crate::toolchain::run(source, entry))
+        }),
         _ => return None,
     })
 }

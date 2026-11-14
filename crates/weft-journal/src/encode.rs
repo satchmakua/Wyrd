@@ -22,6 +22,7 @@ pub(crate) enum Call<'a> {
     Http(&'a HttpRequest),
     Env(&'a str),
     Clock,
+    Sleep(u64),
 }
 
 /// Where a call's payloads go: a recording stores them, a replay needs only their
@@ -57,6 +58,7 @@ impl Call<'_> {
             Call::Http(_) => "http",
             Call::Env(_) => "env",
             Call::Clock => "clock",
+            Call::Sleep(_) => "sleep",
         }
     }
 
@@ -82,6 +84,7 @@ impl Call<'_> {
             }
             Call::Env(name) => json!({ "name": name }),
             Call::Clock => json!({}),
+            Call::Sleep(ms) => json!({ "ms": ms }),
         }
     }
 
@@ -99,6 +102,7 @@ impl Call<'_> {
             Call::Http(request) => format!("{} {}", request.method, request.url),
             Call::Env(name) => format!("read the environment variable `{name}`"),
             Call::Clock => "read the real clock".to_string(),
+            Call::Sleep(ms) => format!("wait {ms} ms"),
         }
     }
 }
@@ -113,6 +117,7 @@ pub(crate) enum Answer<'a> {
     Response(&'a Result<HttpResponse, String>),
     Env(&'a Option<String>),
     Clock(i64),
+    Slept,
 }
 
 /// `{"ok": …}` or `{"err": "…"}`.
@@ -144,6 +149,7 @@ impl Answer<'_> {
                 json!({ "ok": value.as_deref().map(|value| payloads.put(value, true)) })
             }
             Answer::Clock(now) => json!({ "ok": now }),
+            Answer::Slept => json!({ "ok": null }),
         }
     }
 }
@@ -214,6 +220,10 @@ pub(crate) fn env(result: &Value, journal: &Journal) -> Option<Option<String>> {
 
 pub(crate) fn clock(result: &Value, _journal: &Journal) -> Option<i64> {
     result.get("ok")?.as_i64()
+}
+
+pub(crate) fn slept(result: &Value, _journal: &Journal) -> Option<()> {
+    result.get("ok")?.is_null().then_some(())
 }
 
 /// The blobs an event refers to.
@@ -287,6 +297,7 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
                 None => "not set".to_string(),
             },
             "clock" => format!("{} ms", ok.as_i64().unwrap_or(0)),
+            "sleep" => "waited".to_string(),
             _ => "done".to_string(),
         },
         None => "an answer this toolchain cannot read".to_string(),
@@ -304,6 +315,10 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
         "http" => format!("{} {}", arg("method"), arg("url")),
         "env" => format!("read the environment variable `{}`", arg("name")),
         "clock" => "read the real clock".to_string(),
+        "sleep" => format!(
+            "wait {} ms",
+            event.args.get("ms").and_then(Value::as_u64).unwrap_or(0)
+        ),
         other => other.to_string(),
     };
     format!("{what} → {answer}")

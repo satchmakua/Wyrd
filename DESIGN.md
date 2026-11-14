@@ -141,9 +141,12 @@ crates/
                  signatures and other languages' habits as data          → §6.3, §9.3, §9.4
   wyrd-eval/     tree-walking interpreter: one-shot handlers, the
                  capability broker, grants, the `Host` interface, the
-                 prelude's implementations. Performs no I/O itself        → §9.3, §9.4, §13
+                 prelude's implementations, the toolchain as pure
+                 functions (`wyrd.check`, `wyrd.run`, `wyrd.hash`).
+                 Performs no I/O itself                                   → §9.3, §9.4, §13, §16.5
   weft-host/     the real world behind a run: confined files, HTTP,
-                 environment, clock. The one crate that does I/O for a
+                 environment, clock and waits, and the credentials the
+                 operator holds. The one crate that does I/O for a
                  program                                                  → §9.4, §12, §15.1
   weft-journal/  the journal: a recording host, a replaying host, the
                  hash chain and its reader                                → §13.2–§13.4
@@ -262,7 +265,9 @@ The load-bearing data structures, all rooted in content addressing:
   [ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). Before each call the
   interpreter tells the host on whose authority it is made — the capability operation,
   its target, and the capability's lineage back to its grant — and after each call asks
-  whether to stop.
+  whether to stop. A credential the operator names with `--credential` is attached by
+  the real host beneath the recorder, so neither the program nor its journal ever holds
+  it ([ADR-0007](docs/adr/0007-credentials-held-by-the-host.md)).
 - **The journal** (`weft-journal`) — one file per run, one record per line: a BLAKE3
   link over the previous link and the record's bytes as written, then the record as
   JSON. A `run` header (definition hashes, grants, environment names, seed, clock
@@ -329,7 +334,11 @@ The foundational document keeps an honest risk register (§20) and 15 numbered t
 for adversarial review (§20.3). The ones that bear on early building:
 
 - **Learnability cost (§7.5, §20.2.2).** The corpus program's price for a language
-  with a *partial* correctness oracle is the largest unpriced item. Gated by G1.
+  with a *partial* correctness oracle is the largest unpriced item. Gated by G1, which
+  no model has been measured against yet. M13's harness (`bench/learnability.wy`) is
+  built and runs end to end against a scripted model in CI; the measurement itself,
+  cold and with a one-page language card, comes before anything adds surface: if it
+  misses, §18's response is to simplify the language first.
 - **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
   convenient without leaking ambient authority is answerable only by writing real
   code. They exist now (M10), in the narrowest form that is still useful — trailing
@@ -388,4 +397,5 @@ thesis holds.
 
 _The milestone breakdown, per-milestone acceptance tests, and what has shipped live in
 [ROADMAP.md](ROADMAP.md). The authoritative spec is
-[the foundational design](docs/Wyrd_Weft_Foundational_Design_v0_2.md)._
+[the foundational design](docs/Wyrd_Weft_Foundational_Design_v0_2.md). The first
+application to be built on Wyrd is specified in [`docs/reeve.md`](docs/reeve.md)._

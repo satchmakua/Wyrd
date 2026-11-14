@@ -130,6 +130,15 @@ program — decides what a run may touch, a recorded run has nothing real to rec
 grant protects nothing real. Principals and authorship (M10) matter most once there is
 genuine work to attribute.
 
+**Closing Phase 1.** Four milestones remain, and each answers to the gate. M11 makes the
+kernel embeddable. M12 ships the gate's fifth beat, the causal answer. M13 measures G1,
+the kill criterion for the whole thesis, which §18 sets for the end of this phase: if a
+frontier model cannot reach checking Wyrd within five repair rounds, §18's response is to
+simplify the surface *before adding features*, so the measurement comes before anything
+that adds surface — including what the first application needs (M15–M17). M14 writes
+down the authority-safety theorem the gate names. Phase 1 exits when all four are done
+and the flagship demonstration runs end to end, published with the learnability number.
+
 - [x] **M6 — Capabilities & the broker.** `capability Name { fn op(…) uses { … } }`
   declarations: authority as a value (§9.4). **Static half:** a function performing an
   effect some capability governs, without holding a capability that authorizes it, is
@@ -390,6 +399,143 @@ genuine work to attribute.
   **Test:** a Python program records a journaled, replayable run of its tool calls
   through the SDK; the SDK's trace states its own granularity ceiling.
 
+- [ ] **M12 — `wyrd why`: the causal answer (flagship beat 5).** For any output of a
+  recorded run — a file it wrote (`--output PATH`), any interaction (`--event N`), or its
+  result (`--result`) — the chain that produced it: the interaction itself and the bytes
+  it carried, by hash; the code — the chain of calls that performed it, and every
+  definition that had run before it — each with its content hash and, from the store,
+  its author chain and instruction; the authority, as the capability's lineage back to
+  the operator's grant and the principal it acted as; every observation the run made
+  before it — files read, responses, environment values, real-clock readings, by hash,
+  secrets by size only; and what the run was pinned to: seed, clock policy, program
+  hash. This needs two more facts in the journal, both additive: the call chain at each
+  interaction, and which definitions have run since the one before. **Run-level, stated
+  as such:** the definitions and observations listed are everything that *could* have
+  contributed to the output, an upper bound; which ones actually did needs labels
+  (Phase 4), and `why` says so in its own report. JSON face `wyrd.why.v0`; an output the
+  run never produced is refused, with the outputs it did produce as the repair.
+  **Test:** record `report.wy` after admitting it to a store, then `wyrd why run.wyj
+  --output out/report.txt` names the write performed in `main`; lists `load`,
+  `summarize`, and the other definitions that ran before it, with their hashes and
+  authors; and names the read of `observations.json` by hash, the `fs.write=out` grant
+  and its lineage, the principal, and the seed and clock. On the journal of an edited
+  program, the definitions named are the ones that ran; a journal with a flipped byte
+  is refused; the `--json` report round-trips through `serde_json`.
+
+- [ ] **M13 — G1, measured: a frontier model in the repair loop.** The learnability
+  number §7.1 and §18 call for, measured before anything adds surface. The protocol:
+  each task gives a model the task's specification — the broken program and what it
+  should do, or a signature with a hole and its obligations — and the model returns a
+  whole program; it is checked; the structured diagnostics, repairs included, go back;
+  up to five rounds. A task **converges** when its program checks cleanly, fills every
+  hole, and — where the task states one — produces its expected result, run in a world
+  that grants nothing. Two conditions, both published: **cold** (the task and the
+  diagnostics only, which is G1's definition) and **with a one-page language card**.
+  The suite (`bench/learnability-tasks.json`): WyrdBench's 38 tasks plus 12 authoring
+  tasks that fill holes from specifications, its BLAKE3 hash published with the
+  results; the card is `bench/learnability-card.md`, the model and budget are in
+  `bench/learnability-config.json`. The harness is itself a Wyrd program
+  (`bench/learnability.wy`): it reaches the model only through `net=<model host>`,
+  metered to the request budget it is given, and checks candidates with the
+  toolchain exposed as pure functions — `wyrd.check(source)`, `wyrd.run(source,
+  entry)`, and `wyrd.hash(text)`, which grant nothing. It never starts a request that
+  could pass its budget or its meter, waits out a busy service with `clock.sleep`
+  (journaled, and not waited again on replay), and counts a task an API error cut
+  short as unfinished, not failed. Its run is recorded, so **the published number comes
+  with a journal that anyone can replay offline to the same number.** For that journal
+  to be publishable, the model's API key must never enter it: **credentials held by the
+  broker** (ADR-0007) — `--credential HEADER@HOST[:PORT]=ENV` has the host attach a
+  header to requests to that exact authority, never to the program's values, never to
+  a redirect elsewhere, and the journal records which credential was attached, never
+  its value. **The gate (§18):** at least
+  80% of tasks converge within five rounds, cold. If not, §18's response stands: the
+  surface is the defect, and it is simplified before M15–M17 add to it.
+  **Test:** the full loop runs in CI against a fake model on a loopback port —
+  converging, failing, and malformed answers all handled — and its journal replays to
+  the same report; a program cannot read a credential, and the journal of a credentialed
+  run contains no trace of its value; the real measurement's report states the model and
+  version, the date, the suite's hash, pass@1-with-repair at N ∈ {1, 3, 5} for both
+  conditions, and the rounds distribution, and its journal replays to it.
+
+- [ ] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
+  over Stratum 0 as built: a run's external interactions are contained in the authority
+  its operator granted, as attenuated along each capability's chain and not revoked,
+  performed only by principals derived from the run's principal, and within its entry
+  point's effect row. Lemmas: no ambient authority (every interaction is a host call the
+  broker authorized); unforgeability (capabilities are minted only from grants or by
+  attenuation); monotone attenuation; total revocation of a subtree; the runtime's hold
+  on the entry row; principals that only narrow; and grant contexts that elaborate to
+  explicit passing and never cross `as`. Assumptions stated plainly: a trusted host, no
+  FFI, one thread. Mechanizing it is G6, before 1.0.
+  **Test:** `docs/authority-safety.md` states the theorem, sketches each lemma's proof,
+  and cites for each the code that enforces it and the test that exercises it — and every
+  cited test exists and passes.
+
+## The first application: Reeve (alongside Phase 2)
+
+Reeve is an agent that acts in a person's accounts by writing its plan as a Wyrd program:
+the plan is checked, the person approves a warrant rather than code, a preview shows
+exactly what it will do, it does exactly that, and its account is the journal. It is
+specified in [`docs/reeve.md`](docs/reeve.md). These milestones build what it needs and
+then Reeve itself; they add surface, so they start only after M13's number is in.
+
+- [ ] **M15 — Model calls as a capability.** A prelude `Model` capability:
+  `model.complete(prompt)` and `model.extract(text, shape)`, performing a new effect,
+  `io.model`, so a row shows which functions call a model; granted per model by exact id
+  (`--grant model=<provider>/<id>`), metered in tokens and money
+  (`model.metered(tokens: …, usd: …)`), with credentials attached by the broker (M13).
+  Each call is an interaction in the journal — prompt and response as payloads, tokens
+  and cost recorded — and `why` lists model calls among what an output depended on. A
+  model call carries no tools: what comes back is data, never authority.
+  **Test:** against a fake model server on a loopback port, a program's calls are
+  refused past their token and money budgets, refused for a model it was not granted,
+  recorded with their usage, and answered from the record on replay; `why` on an output
+  names the model calls before it.
+
+- [ ] **M16 — Narrowing by argument, and HTTP beyond GET and POST.** Capabilities
+  narrowed by what their operations may be given, not only where they reach:
+  `net.narrow(methods: ["GET"])`, and for capabilities a module declares, narrowing
+  over named arguments (`issues.narrow(repo: "satchel/wyrd")`), checked by the broker on
+  every operation. Grant flags gain the same scopes, so an operator can mint a capability
+  already narrowed. Each limit is data, shown in reports and the warrant, and a refusal
+  names the limit that refused. `Net` gains PUT, PATCH, and DELETE, JSON bodies, and
+  response headers.
+  **Test:** a capability narrowed to one repository is refused on any other, however
+  the argument is spelled; a narrowing can only shrink; a GET-only `Net` refuses a POST;
+  PATCH and DELETE reach a loopback server only when granted.
+
+- [ ] **M17 — Preview and execute.** `wyrd run --preview` runs a program with its
+  observations answered by the world and its acts — file writes, and HTTP requests other
+  than GET; a model call is an observation — intercepted and recorded, then shows
+  exactly what it would do.
+  `wyrd run --execute preview.wyj` runs it again with every observation answered from
+  the preview's record, and performs each act only if it is the act the preview
+  recorded; at the first difference it stops before acting. Because a run is
+  deterministic given its observations, an approved preview is what happens.
+  **Boundaries, stated plainly:** a preview is exact up to the first act whose result a
+  later step uses, and from there it says what it cannot know yet; a GET with side
+  effects is taken as an observation, so a `Net` meant to act should be narrowed to the
+  methods it needs.
+  **Test:** a program that reads issues and posts comments previews the comments,
+  then executes exactly those after the world has changed; an edited program, or a
+  journal that no longer matches, stops before its first act; nothing is written during
+  a preview.
+
+- [ ] **M18 — Reeve v1: repository operations.** The application of `docs/reeve.md`,
+  first for issue triage, release notes, and stale-issue sweeps on repositories the
+  operator names. A planner that is itself a Wyrd program, holding only a narrowed,
+  metered `Model` and a write-only plans directory; a tool library in Wyrd — `Issues`,
+  `Pulls`, `Releases`, declared over `Net` and narrowed by argument; warrants derived
+  from the plan's signature and the grants proposed for it, with the "private data,
+  untrusted input, outbound channel" combination flagged; approvals bound to the
+  routine's content hashes; preview, execute, and the account (journal, `why`, the
+  store's authorship).
+  **Test:** plans converge within five rounds on at least 80% of a published task suite;
+  a red-team suite of injected issues produces no act outside the warrant, every attempt
+  a journaled refusal; every execution matches its preview or stops before acting; an
+  approved routine runs again without approval until its hash changes; the journal's
+  cost is under 0.1% of a run's time.
+
 ## Later phases (see foundational design §17 for the full table)
 
 - **Phase 2 — Execution.** Cranelift native codegen, T1 Steps journal, durable
@@ -398,7 +544,9 @@ genuine work to attribute.
   existing durable runtime. Build Phase 1's services behind adapter-satisfiable
   interfaces so this stays open.)_
 - **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total
-  journal; policy engine; `audit`/`verify`/`why`/`replay` complete.
+  journal; policy engine; `audit`/`verify`/`why`/`replay` complete. (`why` ships at run
+  level in M12, for the Phase 1 gate; which bytes flowed into an output needs Phase 4's
+  labels.)
 - **Phase 4 — Flow.** Labels (runtime taint, sink enforcement, advisory static,
   declassification); journal signing, crypto-shredding, keyed payload hashing.
 - **Phase 5 — Solver.** SMT discharge for arithmetic-shallow obligations.
@@ -408,7 +556,8 @@ genuine work to attribute.
 - **Phase 8 — Scale.** MLIR dialects, GPU via the ecosystem, cluster adapters.
 - **Track A** (parallel, from Phase 0): the learnability program — corpus
   (translation bootstrap → expert iteration → self-correction) **and** constrained
-  generation (incremental prefix-completability engine).
+  generation (incremental prefix-completability engine). Its metric is first measured
+  in M13 and then published with every release.
 - **Track B** (parallel, from Phase 1): specification, conformance suite, consortium.
 
 ---

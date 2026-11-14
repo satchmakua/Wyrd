@@ -8,22 +8,79 @@
 //! (where a run's traffic goes is decided by its grants, not by ambient
 //! configuration).
 
+use std::fmt;
 use std::time::Duration;
 
+use wyrd_eval::url::Url;
 use wyrd_eval::{HttpRequest, HttpResponse};
 
-/// How long one request may take, from connecting to the last byte of the body. A run
-/// that waits on a silent server forever is a run that never reports.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one request may take by default, from connecting to the last byte of the
+/// body. A run that waits on a silent server forever is a run that never reports; an
+/// operator whose service answers slowly says so with `--net-timeout`.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The largest response body read. A text body beyond this is not something a program
 /// processes as a string.
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
+/// A secret the host attaches to requests to one service, so that a program can use
+/// the service without ever holding what authenticates it (§9.4). The program cannot
+/// read it, the journal never records it, and it goes only to the authority it was
+/// given for — never with a redirect elsewhere, and over plain HTTP only to this
+/// machine.
+#[derive(Clone)]
+pub struct Credential {
+    authority: String,
+    header: String,
+    value: String,
+}
+
+impl Credential {
+    /// A credential sent as `header` to `authority` (`api.example.com`, or `host:port`
+    /// for one port only).
+    #[must_use]
+    pub fn new(authority: &str, header: &str, value: String) -> Self {
+        Credential {
+            authority: authority.to_ascii_lowercase(),
+            header: header.to_ascii_lowercase(),
+            value,
+        }
+    }
+
+    /// Whether a request to `url` gets this credential. An authority that names a port
+    /// that cannot exist matches nothing, never every port.
+    fn applies_to(&self, url: &Url) -> bool {
+        let (host, port) = match self.authority.rsplit_once(':') {
+            Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => {
+                match port.parse::<u16>() {
+                    Ok(port) => (host, Some(port)),
+                    Err(_) => return false,
+                }
+            }
+            _ => (self.authority.as_str(), None),
+        };
+        let loopback = matches!(url.host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+        url.host == host && port.is_none_or(|port| port == url.port) && (url.https || loopback)
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credential")
+            .field("authority", &self.authority)
+            .field("header", &self.header)
+            .field(
+                "value",
+                &format_args!("<{} bytes, not shown>", self.value.len()),
+            )
+            .finish()
+    }
+}
+
 /// The agent every request of a run goes through.
-pub(crate) fn agent() -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .max_redirects(0)
         .http_status_as_error(false)
         .proxy(None)
@@ -32,17 +89,43 @@ pub(crate) fn agent() -> ureq::Agent {
         .into()
 }
 
+/// The headers to send: the program's, with each credential that applies put in place
+/// of any header of the same name the program set.
+fn headers(request: &HttpRequest, credentials: &[Credential]) -> Vec<(String, String)> {
+    let Ok(url) = Url::parse(&request.url) else {
+        return request.headers.clone();
+    };
+    let attached: Vec<&Credential> = credentials.iter().filter(|c| c.applies_to(&url)).collect();
+    let mut headers: Vec<(String, String)> = request
+        .headers
+        .iter()
+        .filter(|(name, _)| {
+            !attached
+                .iter()
+                .any(|c| name.eq_ignore_ascii_case(&c.header))
+        })
+        .cloned()
+        .collect();
+    headers.extend(attached.iter().map(|c| (c.header.clone(), c.value.clone())));
+    headers
+}
+
 /// Make `request` and return the response, whatever its status.
-pub(crate) fn request(agent: &ureq::Agent, request: &HttpRequest) -> Result<HttpResponse, String> {
+pub(crate) fn request(
+    agent: &ureq::Agent,
+    request: &HttpRequest,
+    credentials: &[Credential],
+) -> Result<HttpResponse, String> {
+    let headers = headers(request, credentials);
     let outcome = if request.method == "POST" {
         let mut builder = agent.post(&request.url);
-        for (name, value) in &request.headers {
+        for (name, value) in &headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
         builder.send(request.body.as_deref().unwrap_or_default())
     } else {
         let mut builder = agent.get(&request.url);
-        for (name, value) in &request.headers {
+        for (name, value) in &headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
         builder.call()

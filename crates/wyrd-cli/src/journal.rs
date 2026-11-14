@@ -72,6 +72,7 @@ pub(crate) fn record_run(
         },
         cwd,
         principal: options.principal.clone(),
+        credentials: options.credentials.clone(),
     };
     let mut recorder = Recorder::start(host, BufWriter::new(file), recording)
         .map_err(|e| format!("could not write the journal `{shown}`: {e}"))?;
@@ -272,6 +273,7 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "clock": header.clock,
             "cwd": header.cwd,
             "principal": header.principal,
+            "credentials": header.credentials,
         },
         "events": journal.events.iter().map(|event| shown(event, journal)).collect::<Vec<_>>(),
         "end": end,
@@ -332,6 +334,13 @@ fn show_text(path: &str, journal: &Journal) -> String {
     let _ = writeln!(out, "granted  {grants}");
     if let Some(principal) = &header.principal {
         let _ = writeln!(out, "as       {}", principal.chain);
+    }
+    for note in &header.credentials {
+        let _ = writeln!(
+            out,
+            "credential {}@{} from {} — attached by the host; the program never had it",
+            note.header, note.authority, note.env
+        );
     }
     if !header.env.is_empty() {
         let env: Vec<String> = header

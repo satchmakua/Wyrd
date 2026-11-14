@@ -137,6 +137,8 @@ impl Host for Memory {
     fn now_ms(&mut self) -> i64 {
         0
     }
+
+    fn sleep_ms(&mut self, _ms: u64) {}
 }
 
 /// The program for a workload: `Some(true)` makes requests, `Some(false)` reads
@@ -219,6 +221,7 @@ impl Bench<'_> {
             },
             cwd: self.dir.display().to_string(),
             principal: wyrd_eval::operator(),
+            credentials: Vec::new(),
         }
     }
 

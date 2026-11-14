@@ -25,6 +25,7 @@ struct FakeWorld {
     requests: usize,
     env: BTreeMap<String, String>,
     now: i64,
+    slept: Vec<u64>,
 }
 
 fn key(path: &Path) -> String {
@@ -101,6 +102,11 @@ impl Host for FakeWorld {
     fn now_ms(&mut self) -> i64 {
         self.now
     }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.slept.push(ms);
+        self.now += i64::try_from(ms).unwrap();
+    }
 }
 
 /// A program that does a little of everything: reads a file twice, makes a request
@@ -163,6 +169,7 @@ fn recording(src: &str) -> Recording {
         },
         cwd: "/work".to_string(),
         principal: wyrd_eval::operator(),
+        credentials: Vec::new(),
     }
 }
 
@@ -489,4 +496,51 @@ fn a_recording_that_cannot_be_written_stops_the_run() {
         !world.files.contains_key("/work/out/report.txt"),
         "nor wrote the report"
     );
+}
+
+#[test]
+fn a_real_wait_is_recorded_and_not_waited_again_on_replay() {
+    let src = "module nap\nfn main() -> Int uses { clock } {\n    let before = clock.now()\n    clock.sleep(25)\n    clock.now() - before\n}";
+    let parsed = parse(src);
+    let mut world = FakeWorld {
+        now: 1_000,
+        ..FakeWorld::default()
+    };
+    let run_config = config(
+        src,
+        RunConfig {
+            real_clock: true,
+            ..RunConfig::default()
+        },
+    );
+    let mut header = recording(src);
+    header.grants = Vec::new();
+    header.env = Vec::new();
+    header.clock = Clock {
+        real: true,
+        start_ms: 0,
+    };
+    let mut out = Vec::new();
+    let mut recorder = Recorder::start(&mut world, &mut out, header).expect("start");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
+    recorder.finish(&outcome).expect("finish");
+    assert_eq!(outcome.expect("runs").value, Value::int(25));
+    assert_eq!(world.slept, vec![25]);
+
+    let journal = read(&String::from_utf8(out).unwrap()).unwrap();
+    let wait = journal
+        .events
+        .iter()
+        .find(|event| event.op == "sleep")
+        .expect("the wait is an event");
+    assert_eq!(wait.args, serde_json::json!({ "ms": 25 }));
+    assert_eq!(describe(wait, &journal), "wait 25 ms → waited");
+
+    // Replayed with no world at all: the same answer, and nothing waits.
+    let (divergence, replayed) = replay(&journal, src);
+    assert_eq!(divergence, None);
+    assert_eq!(replayed.expect("replays").value, Value::int(25));
+    // A program that waits a different time is not the run that was recorded.
+    let (divergence, _) = replay(&journal, &src.replace("25", "40"));
+    assert!(divergence.is_some(), "a different wait diverges");
 }

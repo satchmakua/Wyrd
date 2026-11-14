@@ -157,6 +157,9 @@ pub trait Host {
     /// The real time, in milliseconds since the Unix epoch.
     fn now_ms(&mut self) -> i64;
 
+    /// Wait `ms` milliseconds of real time. A host with no real clock returns at once.
+    fn sleep_ms(&mut self, ms: u64);
+
     /// The provenance of the interactions that follow, until the next call to this. A
     /// host that keeps no record ignores it.
     fn provenance(&mut self, _provenance: &Provenance) {}
@@ -205,6 +208,10 @@ impl<H: Host + ?Sized> Host for &mut H {
 
     fn now_ms(&mut self) -> i64 {
         (**self).now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        (**self).sleep_ms(ms);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {
@@ -259,4 +266,6 @@ impl Host for NoWorld {
     fn now_ms(&mut self) -> i64 {
         0
     }
+
+    fn sleep_ms(&mut self, _ms: u64) {}
 }

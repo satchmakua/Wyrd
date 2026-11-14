@@ -25,8 +25,10 @@
 mod fs;
 mod http;
 
+pub use http::{Credential, DEFAULT_TIMEOUT};
+
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wyrd_eval::{Host, HttpRequest, HttpResponse};
 
@@ -37,6 +39,9 @@ pub struct RealHost {
     /// Where relative paths start.
     cwd: PathBuf,
     agent: ureq::Agent,
+    /// Secrets attached to requests to the services they are for; never shown to the
+    /// program.
+    credentials: Vec<Credential>,
 }
 
 impl RealHost {
@@ -54,8 +59,24 @@ impl RealHost {
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         RealHost {
             cwd: dir.into(),
-            agent: http::agent(),
+            agent: http::agent(DEFAULT_TIMEOUT),
+            credentials: Vec::new(),
         }
+    }
+
+    /// How long one request may take, connecting to the last byte, in place of
+    /// [`DEFAULT_TIMEOUT`].
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.agent = http::agent(timeout);
+        self
+    }
+
+    /// Attach these credentials to the requests they apply to.
+    #[must_use]
+    pub fn with_credentials(mut self, credentials: Vec<Credential>) -> Self {
+        self.credentials = credentials;
+        self
     }
 }
 
@@ -85,7 +106,7 @@ impl Host for RealHost {
     }
 
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
-        http::request(&self.agent, request)
+        http::request(&self.agent, request, &self.credentials)
     }
 
     fn env(&mut self, name: &str) -> Option<String> {
@@ -99,5 +120,9 @@ impl Host for RealHost {
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             })
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
     }
 }
