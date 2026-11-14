@@ -2,7 +2,7 @@
 
 Deeper and longer-form documentation that doesn't belong in the top-level files.
 
-The four root docs (`README`, `DESIGN`, `ROADMAP`, `PROGRESS`) stay lean and
+The three root docs (`README`, `DESIGN`, `ROADMAP`) stay lean and
 authoritative. Everything long-form lives here.
 
 ## The foundational design suite (source of truth)
