@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+wyrd-store.workspace = true
 wyrd-syntax.workspace = true
 wyrd-check.workspace = true
 serde.workspace = true

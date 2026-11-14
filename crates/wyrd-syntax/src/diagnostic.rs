@@ -92,6 +92,11 @@ pub mod codes {
     /// repair is a flag for the operator, not an edit to the program: what a run may
     /// touch is their decision.
     pub const UNGRANTED_CAPABILITY: &str = "W2108";
+    /// A call inside an `as` block relies on a grant context from outside it. A grant
+    /// context does not cross into code running as another principal (§9.4): where
+    /// trust changes hands, authority is passed as an argument, in plain sight. The
+    /// repair writes the argument out.
+    pub const GRANT_CROSSES_PRINCIPAL: &str = "W2109";
 }
 
 /// How serious a diagnostic is.

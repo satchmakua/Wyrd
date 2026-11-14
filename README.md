@@ -15,18 +15,24 @@ every external interaction lands in a replayable journal.
 
 **Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
 broker (M6), a language you can write real programs in (M7), honest effect rows with
-a compiler that answers other languages' habits (M7.5), function literals (M7.6), and
-operator-granted authority with real file and network I/O (M8) have shipped. A Wyrd
-program reads files and makes HTTP requests only through capabilities, and a run gets
-only the capabilities its operator grants on the command line: nothing by default. Wyrd
+a compiler that answers other languages' habits (M7.5), function literals (M7.6),
+operator-granted authority with real file and network I/O (M8), the journal (M9), and
+principals with authorship on the record (M10) have shipped. A Wyrd program reads files
+and makes HTTP requests only through capabilities, and a run gets only the capabilities
+its operator grants on the command line: nothing by default. A run can be recorded to a
+hash-chained journal of every external interaction, checked link by link, and replayed
+offline with the server gone and the files deleted. Every run acts as a principal —
+`human:satchel`, `agent:patchbot` acting for them, a model acting for that — and every
+interaction it records says which; and a change enters a codebase through `wyrd admit`,
+which checks it and records who wrote it, against what instruction. Wyrd
 has control flow, records, enums, `Result`/`Option` with `?`, maps, function literals
 (`xs.map(fn(x) { x * 2 })`), and a standard library; effects are answered by one-shot
 handlers that resume or abort; a function's effect row counts everything it performs,
 including through function values, and the runtime holds a run to its entry point's
 row; integer arithmetic is checked; and every compile-time rejection carries a
 machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
-coverage** over 37 tasks, gated in CI. Next: **M9**, the journal — record a run, replay
-it offline, verify it.
+coverage** over 38 tasks, gated in CI. Next: **M11**, `libweft` and the Python SDK
+slice.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -51,6 +57,11 @@ cargo run -q --bin wyrd -- run    examples/wordfreq.wy        # a complete progr
 cargo run -q --bin wyrd -- run    examples/report.wy          # refused: it asks for files, and none were granted
 cargo run -q --bin wyrd -- run    examples/report.wy --grant fs.read=examples/data --grant fs.write=out
 cargo run -q --bin wyrd -- run    examples/broker.wy --grant net=*   # a narrowed capability, refused past its limit
+cargo run -q --bin wyrd -- run    examples/report.wy --grant fs.read=examples/data --grant fs.write=out --record run.wyj
+cargo run -q --bin wyrd -- journal show run.wyj               # what that run did, and under which grant
+cargo run -q --bin wyrd -- replay run.wyj                     # do it again offline: same output, nothing touched
+cargo run -q --bin wyrd -- run    examples/delegate.wy --grant fs.read=examples/data --as human:satchel
+cargo run -q --bin wyrd -- elaborate examples/delegate.wy     # the grant context, written out as arguments
 cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
@@ -79,14 +90,20 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- tokens <file>` | Tokenize a `.wy` source file |
 | `cargo run --bin wyrd -- parse <file>` | Parse a `.wy` file to a module AST |
 | `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form |
+| `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--real-clock`, `--entry`, `--seed`, `--max-steps`) |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--as`, `--real-clock`, `--record`, `--entry`, `--seed`, `--max-steps`) |
+| `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
+| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
+| `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
+| `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
+| `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (309 passing) |
+| `cargo test --all` | Run the tests (358 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -129,6 +146,107 @@ grant was missing: `repair: … grant it: --grant fs.read=data/in.json`. Whether
 it is the operator's decision. `--json` reports carry the same information, along with
 the grants a run ran under.
 
+### Every run, on the record
+
+`--record` writes a journal of everything a run did to the world outside it: each path
+it resolved, each file it read, wrote, or listed, each HTTP request and response, each
+environment variable and real-clock reading — and, for each, the capability it went
+through and the grant that capability came from.
+
+```bash
+wyrd run job.wy --grant fs.read=data --grant net=api.example.com --env TOKEN --record run.wyj
+wyrd journal verify run.wyj              # is every link intact?
+wyrd journal show run.wyj                # what did the run do, and on whose authority?
+wyrd replay run.wyj                      # again, offline: the same output, nothing touched
+wyrd replay run.wyj --program job.wy     # an edited program against the recorded world
+```
+
+- **Hash-chained.** Each line is a record and its link: BLAKE3 over the previous link
+  and the record's own bytes. Changing, dropping, or reordering anything breaks the
+  chain there, and `verify` names the first record that no longer fits. That is tamper *evidence*, not tamper
+  resistance: whoever can rewrite the file can rewrite the whole chain. Nothing signs
+  a journal yet.
+- **Replay is offline.** Every interaction is answered from the record: no file is
+  read, no request sent, nothing written. What the program asks for is compared with
+  what it asked for when recorded, so a faithful replay reproduces the output exactly,
+  and one that is not stops at the first interaction that differs, says what was
+  recorded and what was asked instead, and names the definitions whose hashes changed.
+  A refactor that behaves the same replays as `matched`.
+- **Only what cannot be re-derived is recorded** (design §13.2): the seed and the
+  virtual clock are in the header, and where a path points as written is recomputed.
+- **Secrets stay out of sight.** A value given with `--env`, and the headers a program
+  sends, are kept only because replay needs them, and are marked secret: `show` prints
+  their size and nothing else — not their text, not their hash. The file itself does
+  hold them, so treat a journal like the credentials in it (`*.wyj` is ignored here).
+
+**What recording costs (G3).** Measured by
+[`crates/weft-journal/tests/overhead.rs`](crates/weft-journal/tests/overhead.rs) in a
+release build on Windows 11: about **8 µs per interaction** with no I/O underneath, and
+**16–24 µs** alongside real I/O, plus about 3 ms per recorded run. On the pessimistic
+workloads measured — HTTP over loopback, 0.3 ms a request, and reading 2 KiB local
+files, 0.07 ms each — that is **+7.6%** and **+23%**. A request to a real service takes
+tens or hundreds of milliseconds, against which the same cost is well under 1% — but
+that is arithmetic from the measured cost per interaction, not a measurement, since the
+tests never touch the public internet. The journal keeps every payload so that replay
+can run offline, which is more than the always-on ledger of design §13.3 keeps (hashes
+only), so these figures bound that ledger's cost from above.
+
+### Who did what: principals and authorship
+
+Every run acts as a **principal** — a human, a service, an agent, or a model — and the
+operator says which: `--as human:satchel`, or `--as human:satchel/agent:patchbot` for an
+agent acting for a person. Unnamed, a run is `human:operator`. A program gets its
+principal the way it gets authority, as an entry-point parameter, and can derive others
+from it and run code as them ([`examples/delegate.wy`](examples/delegate.wy)):
+
+```wyrd
+fn main(me: Principal, fs: Fs) uses { io.fs.read } {
+    let analyst = me.derive("agent:analyst")
+    as analyst {
+        // everything done here is done as human:satchel/agent:analyst
+    }
+    analyst.revoke() // and everything derived from it: none of them acts again
+}
+```
+
+- **Delegation runs one way.** Code acts only as its own principal or one derived from
+  it — an agent cannot act as the person it acts for, nor as a sibling — and only a
+  principal's ancestors can revoke it, which takes its whole subtree with it.
+- **The lineage is bound into the identity.** A principal's id is a hash over its
+  parent's id and its own name, so the same agent under another person is another
+  principal, and a chain edited after it was recorded no longer derives its id. Nothing
+  signs a chain yet: it shows how a principal was derived, not that its root agreed.
+- **The journal says who.** Every recorded interaction names the principal it was done
+  as, and replay holds a run to it: moving a read from the person to the agent is a
+  divergence.
+
+**Grant contexts** save threading capabilities through every call:
+`grant { fs: readable } in { load("a.txt") }` passes `fs: readable` to each call that
+leaves it off. It is surface syntax — `wyrd elaborate` prints the explicit passing it
+stands for, and that is what runs — and it stops at an `as` block: code running as
+another principal is handed what it uses, in plain sight. A call there that leans on a
+grant from outside is rejected (`W2109`), with the argument written out as the repair.
+
+**Authorship.** A change enters a codebase on the record through `wyrd admit`:
+
+```bash
+wyrd admit weather.wy --author human:satchel                  # adopt the module as it stands
+wyrd admit weather.wy --patch fix.wy --instruction ticket.md \
+    --author human:satchel/agent:patchbot/model:claude-x@2026-05
+wyrd authors weather.wy --by model:claude-x                   # what that model wrote, reachable from main
+```
+
+A patch is a file of definitions, each replacing the module's of the same name or
+added. The patched module is checked: rejected, nothing changes, and the diagnostics say
+why, each with its repair. Accepted, the store (`.wyrd/store.wys`, hash-chained like the
+journal) records for each definition that changed its content hash, its author's chain,
+the hash of the instruction it was written against, what was checked and what was not
+(types and contracts are not, yet), and what it replaced — and then the module is
+written, with the patch spliced in where the old definition was. `wyrd authors` follows
+what an entry point reaches and says who wrote each definition; one edited outside
+`wyrd admit` is reported as not on the record. The author is whoever the operator
+names: the store keeps that claim faithfully, and does not verify it.
+
 ### A taste of the language
 
 ```wyrd
@@ -167,8 +285,13 @@ only; a `net` grant names an exact host, with no wildcard for subdomains; proxie
 not supported; and HTTPS is built in but the tests, which never touch the public
 internet, do not verify a real certificate chain. File confinement holds against the
 program — it has no way to make a link or move a directory — and not against another
-process racing it inside a granted directory. Nothing is recorded yet: the journal is
-M9.
+process racing it inside a granted directory. A journal is tamper-evident, not signed;
+it holds the secret values replay needs; and it replays on the operating system it was
+recorded on, since the real paths it records are that system's. Principal chains are
+bound by hashes, not signed, and an author is the operator's word. Authorship is on the
+record only for what came in through `wyrd admit`. And without a type checker a call's
+arity is checked when it runs, so a call that leaves off a capability no grant supplies
+fails then rather than at compile time.
 
 ---
 
@@ -196,8 +319,8 @@ Every milestone in [ROADMAP.md](ROADMAP.md) ends with explicit **Test** steps.
 ## Tech stack
 
 **Rust** (edition 2021, pinned 1.96) Cargo workspace. `clap` for the CLI, `blake3` for
-content addressing, `serde`/`serde_json` for the `--json` faces, `thiserror`/`anyhow`
-for errors. Cranelift, wasmtime, and PyO3-class bindings enter in later phases
+content addressing and the journal's chain, `serde`/`serde_json` for the `--json` faces
+and the journal, `ureq` with `rustls` for HTTP, `thiserror`/`anyhow` for errors. Cranelift, wasmtime, and PyO3-class bindings enter in later phases
 (design §16.2). See [DESIGN.md §5](DESIGN.md).
 
 ## License

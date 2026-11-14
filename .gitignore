@@ -40,3 +40,7 @@ tmp/
 
 # What the examples write when run from here (`wyrd run examples/report.wy … --grant fs.write=out`)
 /out/
+
+# Run journals (`wyrd run --record`): a journal holds the values a run was given with
+# `--env`, which may be secrets, so none is committed by accident
+*.wyj

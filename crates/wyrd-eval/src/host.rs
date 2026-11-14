@@ -10,7 +10,50 @@
 //! [`NoWorld`] is the host a run gets unless it is given another: a program can
 //! compute, print, and draw seeded random numbers, and can reach nothing.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Where `path` points as written, relative to `cwd` if it is not absolute: `.` and `..`
+/// are removed from the text, and the filesystem is not consulted.
+///
+/// Every host locates paths this way, so a replay locates them exactly as the run it
+/// replays did, given the same `cwd`.
+#[must_use]
+pub fn locate(cwd: &Path, path: &str) -> PathBuf {
+    let mut place = PathBuf::new();
+    for component in cwd.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            // At the root there is nothing above to go to, and `pop` leaves it there.
+            Component::ParentDir => {
+                place.pop();
+            }
+            other => place.push(other),
+        }
+    }
+    place
+}
+
+/// What the interpreter knows about the interactions it is about to have the host
+/// perform, that the host's own arguments do not say: the operation the program asked
+/// for, what it named, and the authority it used (§13.4). A host that keeps no record
+/// ignores it; a journal records it as the provenance of each interaction.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Provenance {
+    /// What is being done: a capability operation (`Fs.read`, `Net.get`), an ambient
+    /// one (`env.get`, `clock.now`), or `grant` while the runtime resolves where a
+    /// granted directory really is.
+    pub operation: String,
+    /// What the program named: a path or URL as written, a variable's name, a grant.
+    pub target: String,
+    /// The capability's derivation, from the operator's grant down: each step as the
+    /// broker describes it (see [`crate::Broker::lineage`]). Empty for an ambient
+    /// operation, which no capability governs.
+    pub authority: Vec<String>,
+    /// Who it is done as: the acting principal's chain, root first (§9.5). Empty in a
+    /// record made before principals were recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub principal: String,
+}
 
 /// One HTTP request, to be made as written: no redirects followed, nothing added but
 /// what the transport needs.
@@ -113,6 +156,64 @@ pub trait Host {
 
     /// The real time, in milliseconds since the Unix epoch.
     fn now_ms(&mut self) -> i64;
+
+    /// The provenance of the interactions that follow, until the next call to this. A
+    /// host that keeps no record ignores it.
+    fn provenance(&mut self, _provenance: &Provenance) {}
+
+    /// Whether the run has to stop, and why: a replay that has diverged from its
+    /// record, or a journal that can no longer be written. The interpreter asks after
+    /// every interaction, and stops the run with the reason.
+    fn halted(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A host borrowed is a host, so one host can wrap another it does not own.
+impl<H: Host + ?Sized> Host for &mut H {
+    fn fs_locate(&mut self, path: &str) -> PathBuf {
+        (**self).fs_locate(path)
+    }
+
+    fn fs_resolve(&mut self, path: &str) -> Result<PathBuf, String> {
+        (**self).fs_resolve(path)
+    }
+
+    fn fs_read(&mut self, real: &Path) -> Result<String, String> {
+        (**self).fs_read(real)
+    }
+
+    fn fs_write(&mut self, real: &Path, text: &str) -> Result<(), String> {
+        (**self).fs_write(real, text)
+    }
+
+    fn fs_list(&mut self, real: &Path) -> Result<Vec<String>, String> {
+        (**self).fs_list(real)
+    }
+
+    fn fs_exists(&mut self, real: &Path) -> bool {
+        (**self).fs_exists(real)
+    }
+
+    fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
+        (**self).http(request)
+    }
+
+    fn env(&mut self, name: &str) -> Option<String> {
+        (**self).env(name)
+    }
+
+    fn now_ms(&mut self) -> i64 {
+        (**self).now_ms()
+    }
+
+    fn provenance(&mut self, provenance: &Provenance) {
+        (**self).provenance(provenance);
+    }
+
+    fn halted(&mut self) -> Option<String> {
+        (**self).halted()
+    }
 }
 
 /// A host with no world behind it: every interaction fails. A run on it can compute

@@ -10,12 +10,19 @@
 //! - `wyrd tokens  <file>` — lex a `.wy` file to a token stream + diagnostics.
 //! - `wyrd parse   <file>` — parse a `.wy` file to a module AST + diagnostics.
 //! - `wyrd fmt     <file>` — render the one canonical form (§6.1).
+//! - `wyrd elaborate <file>` — the program as it runs: grant contexts written out (§9.4).
 //! - `wyrd defs    <file>` — list per-definition content hashes (§6.2).
 //! - `wyrd holes   <file>` — open holes and the obligations a fill must meet (§6.6).
 //! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
 //! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
 //! - `wyrd run     <file>` — run it, with the authority `--grant` gives it and no
-//!   more (§9.4); effects go to installed handlers (§9.3).
+//!   more (§9.4), as the principal `--as` names (§9.5); effects go to installed
+//!   handlers (§9.3). `--record` journals it.
+//! - `wyrd replay  <journal>` — run a recorded run again, offline, from its record (§13).
+//! - `wyrd journal verify|show <journal>` — check a journal's chain; show what the run did.
+//! - `wyrd admit   <file>` — admit a patch on the record: checked, with its author,
+//!   instruction, and verification status kept in the store (§6.5).
+//! - `wyrd authors <file>` — who wrote each definition an entry point reaches (§6.5).
 //! - `wyrd bench`          — `WyrdBench`: repair coverage and convergence (§7.1).
 //! - `wyrd hash    <file>` — the content address of a source file.
 //! - `wyrd version`        — toolchain identity and current phase.
@@ -23,6 +30,12 @@
 //! The command *logic* lives here as functions returning strings, so it is unit- and
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
 //! does the file IO and printing.
+
+mod journal;
+mod store;
+
+pub use journal::{replay_report, show_report, verify_report};
+pub use store::{admit_report, authors_report, Admit, Admitted};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -42,7 +55,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M8 shipped; next: M9, the journal: record, replay, verify)";
+    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M10 shipped; next: M11, libweft and the Python SDK slice)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -71,6 +84,12 @@ pub enum Command {
     },
     /// Render a `.wy` file in canonical form (§6.1).
     Fmt {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Print a program as it runs: each grant context written out as the explicit
+    /// arguments it stands for (§9.4).
+    Elaborate {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -120,6 +139,68 @@ pub enum Command {
         /// Let `clock.now()` read the real clock rather than the virtual one.
         #[arg(long)]
         real_clock: bool,
+        /// Record the run to a journal: every external interaction, hash-chained,
+        /// so it can be verified and replayed offline (§13).
+        #[arg(long, value_name = "JOURNAL")]
+        record: Option<String>,
+        /// Run as this principal: a chain, root first — `human:satchel`, or
+        /// `human:satchel/agent:patchbot` for an agent acting for a person. Defaults
+        /// to `human:operator` (§9.5).
+        #[arg(long = "as", value_name = "PRINCIPAL")]
+        act_as: Option<String>,
+    },
+    /// Run a recorded run again, offline, answering every interaction from its
+    /// journal, and say where it parts from the record if it does (§13.1).
+    Replay {
+        /// Path to a journal written by `wyrd run --record`.
+        journal: String,
+        /// Replay this program in place of the recorded one, against the recorded
+        /// interactions.
+        #[arg(long, value_name = "FILE")]
+        program: Option<String>,
+    },
+    /// Read a journal: check its chain, or show what the run did.
+    Journal {
+        #[command(subcommand)]
+        action: JournalAction,
+    },
+    /// Admit a change to a module on the record (§6.5): apply the patch, check the
+    /// result, and record who wrote each definition it changes, against what
+    /// instruction, and what was checked. Without `--patch`, record the module's
+    /// definitions as they stand.
+    Admit {
+        /// Path to the module.
+        module: String,
+        /// A file of definitions, each replacing the module's of the same name, or
+        /// added if it has none.
+        #[arg(long, value_name = "FILE")]
+        patch: Option<String>,
+        /// Who wrote it, as a principal chain, root first: `human:satchel`, or
+        /// `human:satchel/agent:patchbot/model:claude-x@2026-05`.
+        #[arg(long, value_name = "PRINCIPAL")]
+        author: String,
+        /// The instruction or specification it was written against.
+        #[arg(long, value_name = "FILE")]
+        instruction: Option<String>,
+        /// The store's directory.
+        #[arg(long, value_name = "DIR", default_value = ".wyrd")]
+        store: String,
+    },
+    /// Who wrote what: each definition an entry point reaches, with its author as the
+    /// store records it (§6.5).
+    Authors {
+        /// Path to the module.
+        module: String,
+        /// The entry point to start from.
+        #[arg(long, default_value = "main")]
+        entry: String,
+        /// Only definitions whose author's chain this names: `model:claude-x` (every
+        /// version), `model:claude-x@2026-05`, `human:satchel`, `agent:patchbot`.
+        #[arg(long, value_name = "PRINCIPAL")]
+        by: Option<String>,
+        /// The store's directory.
+        #[arg(long, value_name = "DIR", default_value = ".wyrd")]
+        store: String,
     },
     /// Run `WyrdBench` and report repair coverage and convergence (§7.1, G9).
     Bench,
@@ -130,6 +211,148 @@ pub enum Command {
     },
     /// Print version and phase information.
     Version,
+}
+
+/// `wyrd replay`: read the journal, and the program to replay in place of the recorded
+/// one if there is one.
+fn replay_command(journal: &str, program: Option<&str>, json: bool) -> Result<(String, i32)> {
+    let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+    let source = match program {
+        Some(file) => {
+            Some(std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?)
+        }
+        None => None,
+    };
+    let program = program.zip(source.as_deref());
+    let (report, failed) = replay_report(journal, &bytes, program, json);
+    Ok((report, i32::from(failed)))
+}
+
+/// Read `file` and report on its text: what most commands do.
+fn on_source(
+    file: &str,
+    json: bool,
+    report: fn(&str, &str, bool) -> (String, bool),
+) -> Result<(String, i32)> {
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let (report, failed) = report(file, &source, json);
+    Ok((report, i32::from(failed)))
+}
+
+/// `wyrd authors`.
+fn authors_command(
+    module: &str,
+    entry: &str,
+    by: Option<&str>,
+    store: &str,
+    json: bool,
+) -> Result<(String, i32)> {
+    let source = std::fs::read_to_string(module).with_context(|| format!("reading {module}"))?;
+    let log = read_store(store)?;
+    let (report, failed) = authors_report(module, &source, entry, by, log.as_deref(), json);
+    Ok((report, i32::from(failed)))
+}
+
+/// The file a store directory keeps its log in.
+fn store_log(dir: &str) -> std::path::PathBuf {
+    Path::new(dir).join("store.wys")
+}
+
+/// A store's log, or `None` if there is no store there yet.
+fn read_store(dir: &str) -> Result<Option<String>> {
+    let path = store_log(dir);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// `wyrd admit`. The record is written before the module: a change never lands
+/// without its admission on the record.
+fn admit_command(
+    module: &str,
+    patch: Option<&str>,
+    author: &str,
+    instruction: Option<&str>,
+    store: &str,
+    json: bool,
+) -> Result<(String, i32)> {
+    use std::io::Write as _;
+    let read =
+        |path: &str| std::fs::read_to_string(path).with_context(|| format!("reading {path}"));
+    let module_text = read(module)?;
+    let patch_text = patch.map(read).transpose()?;
+    let instruction_text = instruction.map(read).transpose()?;
+    let author =
+        wyrd_eval::Principal::parse(author).map_err(|why| anyhow::anyhow!("--author: {why}"))?;
+    let log = read_store(store)?;
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    let admitted = admit_report(
+        &Admit {
+            module_path: module,
+            module: &module_text,
+            patch: patch.zip(patch_text.as_deref()),
+            author: &author,
+            instruction: instruction.zip(instruction_text.as_deref()),
+            store: log.as_deref(),
+            at_ms,
+        },
+        json,
+    );
+    if !admitted.failed {
+        if let Some(lines) = &admitted.store {
+            let log_path = store_log(store);
+            std::fs::create_dir_all(store).with_context(|| format!("creating {store}"))?;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+                .with_context(|| format!("opening {}", log_path.display()))?;
+            file.write_all(lines.as_bytes())
+                .and_then(|()| file.flush())
+                .with_context(|| format!("writing {}", log_path.display()))?;
+        }
+        if let Some(text) = &admitted.module {
+            std::fs::write(module, text).with_context(|| format!("writing {module}"))?;
+        }
+    }
+    Ok((admitted.report, i32::from(admitted.failed)))
+}
+
+/// `wyrd journal verify|show`.
+fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> {
+    let (journal, verify) = match action {
+        JournalAction::Verify { journal } => (journal, true),
+        JournalAction::Show { journal } => (journal, false),
+    };
+    let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+    let (report, failed) = if verify {
+        verify_report(journal, &bytes, json)
+    } else {
+        show_report(journal, &bytes, json)
+    };
+    Ok((report, i32::from(failed)))
+}
+
+/// What `wyrd journal` does with a journal.
+#[derive(Subcommand, Debug)]
+pub enum JournalAction {
+    /// Check every link of a journal's chain, and that it holds what it refers to.
+    Verify {
+        /// Path to a journal.
+        journal: String,
+    },
+    /// Show what a recorded run was and did: its program, grants, interactions,
+    /// and how it ended. Secret values are never shown.
+    Show {
+        /// Path to a journal.
+        journal: String,
+    },
 }
 
 /// Execute a parsed [`Cli`], returning the text to print and a process exit code.
@@ -147,30 +370,11 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let bytes = std::fs::read(file).with_context(|| format!("reading {file}"))?;
             Ok((hash_report(file, &bytes, cli.json), 0))
         }
-        Command::Tokens { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = tokens_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
-        Command::Parse { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = parse_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
-        Command::Fmt { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = fmt_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
-        Command::Defs { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = defs_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
+        Command::Tokens { file } => on_source(file, cli.json, tokens_report),
+        Command::Parse { file } => on_source(file, cli.json, parse_report),
+        Command::Fmt { file } => on_source(file, cli.json, fmt_report),
+        Command::Elaborate { file } => on_source(file, cli.json, elaborate_report),
+        Command::Defs { file } => on_source(file, cli.json, defs_report),
         Command::Run {
             file,
             entry,
@@ -179,40 +383,53 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             grant,
             env,
             real_clock,
+            record,
+            act_as,
         } => {
             let source =
                 std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
             let mut options = RunOptions::new(entry)
                 .with_flags(grant, env)
+                .and_then(|options| options.acting_as(act_as.as_deref()))
                 .map_err(anyhow::Error::msg)?;
             options.seed = *seed;
             options.max_steps = *max_steps;
             options.real_clock = *real_clock;
+            options.record = record.as_ref().map(std::path::PathBuf::from);
             // The one place the toolchain takes hold of the real world, to hand to
             // the run — which reaches it only as far as the grants above allow.
             let mut host = weft_host::RealHost::new().context("finding the current directory")?;
             let (report, failed) = run_report(file, &source, &options, &mut host, cli.json);
             Ok((report, i32::from(failed)))
         }
+        Command::Replay { journal, program } => {
+            replay_command(journal, program.as_deref(), cli.json)
+        }
+        Command::Journal { action } => journal_command(action, cli.json),
+        Command::Admit {
+            module,
+            patch,
+            author,
+            instruction,
+            store,
+        } => admit_command(
+            module,
+            patch.as_deref(),
+            author,
+            instruction.as_deref(),
+            store,
+            cli.json,
+        ),
+        Command::Authors {
+            module,
+            entry,
+            by,
+            store,
+        } => authors_command(module, entry, by.as_deref(), store, cli.json),
         Command::Bench => Ok(bench_report(cli.json)),
-        Command::Holes { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = holes_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
-        Command::Effects { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = effects_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
-        Command::Check { file } => {
-            let source =
-                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
-            let (report, had_errors) = check_report(file, &source, cli.json);
-            Ok((report, i32::from(had_errors)))
-        }
+        Command::Holes { file } => on_source(file, cli.json, holes_report),
+        Command::Effects { file } => on_source(file, cli.json, effects_report),
+        Command::Check { file } => on_source(file, cli.json, check_report),
     }
 }
 
@@ -446,6 +663,49 @@ pub fn fmt_report(path: &str, source: &str, json: bool) -> (String, bool) {
         return (value.to_string(), false);
     }
     (formatted, false)
+}
+
+/// Print a program as it runs: its canonical form with each grant context written out
+/// as the explicit arguments it stands for (§9.4). A program that does not check is not
+/// elaborated — what it would run is not defined — and its diagnostics are reported.
+///
+/// Returns the report and whether it was refused.
+#[must_use]
+pub fn elaborate_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let parsed = parse(source);
+    let mut diagnostics = parsed.diagnostics.clone();
+    diagnostics.extend(wyrd_check::check_module(&parsed.module).diagnostics);
+    if !diagnostics.is_empty() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.elaborate.v0",
+                "file": path,
+                "elaborated": serde_json::Value::Null,
+                "changed": false,
+                "diagnostics": diagnostics,
+            });
+            return (value.to_string(), true);
+        }
+        let mut out = String::from("not elaborated — the program was rejected:\n");
+        for diag in &diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return (out, true);
+    }
+    let (elaborated, _) = wyrd_check::grants::elaborate(&parsed.module);
+    let text = format_module(&elaborated);
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.elaborate.v0",
+            "file": path,
+            "elaborated": text,
+            "changed": text != format_module(&parsed.module),
+            "diagnostics": [],
+        });
+        return (value.to_string(), false);
+    }
+    (text, false)
 }
 
 /// List each definition's content hash (§6.2), ingesting them into an append-only
@@ -767,11 +1027,15 @@ pub struct RunOptions<'a> {
     pub env: BTreeMap<String, Option<String>>,
     /// Whether `clock.now()` reads the real clock rather than the virtual one.
     pub real_clock: bool,
+    /// Where to journal the run, if anywhere (§13).
+    pub record: Option<std::path::PathBuf>,
+    /// Who the run acts as (§9.5).
+    pub principal: wyrd_eval::Principal,
 }
 
 impl<'a> RunOptions<'a> {
     /// A run of `entry` with nothing granted, an empty environment, and the virtual
-    /// clock.
+    /// clock, acting as the operator.
     #[must_use]
     pub fn new(entry: &'a str) -> Self {
         RunOptions {
@@ -781,7 +1045,22 @@ impl<'a> RunOptions<'a> {
             grants: Grants::default(),
             env: BTreeMap::new(),
             real_clock: false,
+            record: None,
+            principal: wyrd_eval::operator(),
         }
+    }
+
+    /// Act as the principal `--as` names, if it names one.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with the chain.
+    pub fn acting_as(mut self, chain: Option<&str>) -> Result<Self, String> {
+        if let Some(chain) = chain {
+            self.principal =
+                wyrd_eval::Principal::parse(chain).map_err(|why| format!("--as: {why}"))?;
+        }
+        Ok(self)
     }
 
     /// Add the `--grant` and `--env` flags, as the operator wrote them.
@@ -829,6 +1108,7 @@ fn run_facts(
         "grants": options.grants.written,
         "env": options.env.keys().collect::<Vec<_>>(),
         "clock": clock,
+        "principal": options.principal.to_string(),
         "diagnostics": [],
     });
     match facts {
@@ -898,9 +1178,64 @@ pub fn run_report(
         grants: options.grants.clone(),
         env: options.env.clone(),
         real_clock: options.real_clock,
+        principal: options.principal.clone(),
         ..wyrd_eval::RunConfig::default()
     };
-    match wyrd_eval::run_in_world(&parsed.module, entry, config, host) {
+    let (outcome, recorded) = match &options.record {
+        None => (
+            wyrd_eval::run_in_world(&parsed.module, entry, config, host),
+            None,
+        ),
+        Some(journal) => {
+            let recording =
+                journal::record_run(path, source, &parsed.module, options, config, host, journal);
+            match recording {
+                Ok((outcome, summary)) => (outcome, Some((journal.as_path(), summary))),
+                Err(problem) => {
+                    if json {
+                        let mut facts = run_facts(path, options, "error");
+                        facts.insert("error".into(), problem.into());
+                        return (serde_json::Value::Object(facts).to_string(), true);
+                    }
+                    return (format!("not recorded: {problem}\n"), true);
+                }
+            }
+        }
+    };
+    let (report, failed) = outcome_report(path, source, options, &outcome, json);
+    match recorded {
+        None => (report, failed),
+        Some((journal, summary)) => (with_journal(report, json, journal, &summary), failed),
+    }
+}
+
+/// Add to a run's report the journal it was recorded to.
+fn with_journal(
+    report: String,
+    json: bool,
+    journal: &Path,
+    summary: &weft_journal::RecordSummary,
+) -> String {
+    if json {
+        if let Ok(serde_json::Value::Object(mut facts)) = serde_json::from_str(&report) {
+            facts.insert("journal".into(), journal::recorded_json(journal, summary));
+            return serde_json::Value::Object(facts).to_string();
+        }
+        return report;
+    }
+    format!("{report}{}\n", journal::recorded_line(journal, summary))
+}
+
+/// The report of a run that started: what it printed, and how it ended.
+fn outcome_report(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    outcome: &Result<wyrd_eval::Run, wyrd_eval::RuntimeError>,
+    json: bool,
+) -> (String, bool) {
+    let entry = options.entry;
+    match outcome {
         Ok(run) => {
             if json {
                 let mut facts = run_facts(path, options, "ok");
@@ -913,9 +1248,15 @@ pub fn run_report(
             for line in &run.output {
                 let _ = writeln!(out, "{line}");
             }
+            // Who it ran as is said when it was someone other than the operator.
+            let acting = if options.principal == wyrd_eval::operator() {
+                String::new()
+            } else {
+                format!(", as {}", options.principal)
+            };
             let _ = writeln!(
                 out,
-                "\n{entry} -> {}  ({}, seed {})",
+                "\n{entry} -> {}  ({}, seed {}{acting})",
                 run.value,
                 count(
                     usize::try_from(run.performances).unwrap_or(usize::MAX),
@@ -925,10 +1266,7 @@ pub fn run_report(
             );
             (out, false)
         }
-        Err(err) => (
-            runtime_error_report(path, source, options, &err, json),
-            true,
-        ),
+        Err(err) => (runtime_error_report(path, source, options, err, json), true),
     }
 }
 

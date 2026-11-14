@@ -132,18 +132,21 @@ never created empty ahead of their phase.
 
 ```
 crates/
-  wyrd-store/    content-addressed store primitive (BLAKE3)              → §6.2, §15.1
+  wyrd-store/    content addressing (BLAKE3), principals and their
+                 hash-bound lineage, the authorship log                  → §6.2, §6.5, §9.5
   wyrd-syntax/   lexer, parser, AST, canonical form, name erasure,
                  structured diagnostics (repair law)                    → §6, §9.9, §16.2
   wyrd-check/    name resolution, effect inference, capability possession,
-                 body rules; the prelude's signatures and other
-                 languages' habits as data                               → §6.3, §9.3, §9.4
+                 body rules, grant-context elaboration; the prelude's
+                 signatures and other languages' habits as data          → §6.3, §9.3, §9.4
   wyrd-eval/     tree-walking interpreter: one-shot handlers, the
                  capability broker, grants, the `Host` interface, the
                  prelude's implementations. Performs no I/O itself        → §9.3, §9.4, §13
   weft-host/     the real world behind a run: confined files, HTTP,
                  environment, clock. The one crate that does I/O for a
                  program                                                  → §9.4, §12, §15.1
+  weft-journal/  the journal: a recording host, a replaying host, the
+                 hash chain and its reader                                → §13.2–§13.4
   wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
   wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere       → §16.5
 examples/
@@ -152,6 +155,7 @@ examples/
   report.wy      reads under one granted directory, writes under another
   fetch.wy       an HTTP GET of a URL the operator names
   broker.wy      a narrowed capability, refused past its limit
+  delegate.wy    a person hands part of a job to an agent; the record shows who
 docs/            the foundational design suite + ADRs
 ```
 
@@ -180,7 +184,7 @@ root `Cargo.toml`; `Cargo.lock` is committed; the toolchain is pinned in
 |---|---|---|
 | Language | **Rust** (edition 2021, pinned 1.96) | Mandated (§16.2): ownership discipline, no-GC embeddable runtime, mature FFI. |
 | CLI | **clap 4** (derive) | The toolchain is an API for agents first (§16.5); derive keeps the surface declarative. |
-| Hashing | **blake3 1.x** | Content addressing (§6.2); keyed hashing for journal payload refs (§13.4). |
+| Hashing | **blake3 1.x** | Content addressing (§6.2); the journal's chain and its payload references (§13.4, [ADR-0005](docs/adr/0005-journal-format.md)). Keyed hashing of payload references arrives with labels (Phase 4). |
 | Serialization | **serde + serde_json 1.x** | Every subcommand's `--json` face has a versioned schema (§16.5). |
 | Errors | **thiserror 2** (libs), **anyhow 1** (CLI) | Structured library errors; ergonomic top-level handling. |
 | HTTP | **ureq 3.5** with **rustls** and bundled roots | Blocking, to match direct mode (§9.6); no system OpenSSL, so builds are the same on every platform. Used only by `weft-host`, one request at a time ([ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). |
@@ -254,8 +258,45 @@ The load-bearing data structures, all rooted in content addressing:
   per external interaction, called after the broker has authorized it. The interpreter
   owns no file handle, socket, clock, or environment; `weft-host` implements the
   interface for the real world, and a run given no host can reach nothing. It is the
-  interface a journal will record and a replay will answer (§13.2;
-  [ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)).
+  interface the journal records and replay answers (§13.2;
+  [ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). Before each call the
+  interpreter tells the host on whose authority it is made — the capability operation,
+  its target, and the capability's lineage back to its grant — and after each call asks
+  whether to stop.
+- **The journal** (`weft-journal`) — one file per run, one record per line: a BLAKE3
+  link over the previous link and the record's bytes as written, then the record as
+  JSON. A `run` header (definition hashes, grants, environment names, seed, clock
+  policy, working directory); one `event` per external interaction (operation,
+  provenance, arguments, result); `blob` records holding each payload once, by hash,
+  before anything refers to it; and an `end`. Events reference payloads by hash, which
+  is T0's shape (§13.4); the blobs are what let replay run with nothing but the file.
+  Secret payloads — `--env` values and the headers a program sends — are marked, and
+  nothing that displays a journal prints them or their hashes. Only what cannot be
+  re-derived is recorded (§13.2): the seed and virtual clock are in the header, and
+  where a path points as written is recomputed
+  ([ADR-0005](docs/adr/0005-journal-format.md)). Each event also names the principal it
+  was done as, and replay holds a run to it.
+- **Principals** (`wyrd-store`, §9.5) — `human:`, `service:`, `agent:`, or
+  `model:name@version`, with the principal each was derived from; written root first,
+  `human:satchel/agent:patchbot`. A principal's id is a BLAKE3 hash over its parent's
+  id and its own link, so it commits to the whole lineage and a recorded chain that was
+  edited no longer derives its id. A run's principal comes from `--as` and reaches the
+  program as an entry-point parameter, as capabilities do; the program derives others
+  and runs code `as` them. Delegation runs one way: code acts only as its own principal
+  or a descendant, and only an ancestor revokes, taking the subtree with it.
+- **Grant contexts** (`wyrd-check`, §9.4) — `grant { k: v } in { … }` is elaborated, not
+  interpreted: each direct call of a module function in the block gets its missing
+  trailing capability parameters from the context by name, each value bound once.
+  `wyrd elaborate` prints the result, which is what runs. An `as` block suspends the
+  context; a call there that would have used it is `W2109`, repaired by writing the
+  argument out. No kernel primitive was added (§8.1).
+- **Authorship** (`wyrd-store`, §6.5) — an append-only log, `wyrd.store.v0`, chained
+  like the journal: `text` entries keep content by hash (a definition's canonical text,
+  an instruction), and `admitted` entries record a definition's content hash, name,
+  author chain, instruction hash, the verification classes checked and not checked, and
+  what it replaced. `wyrd admit` writes it — before the module, so no change lands
+  unrecorded — and `wyrd authors` reads it against what an entry point reaches
+  ([ADR-0006](docs/adr/0006-principals-and-authorship.md)).
 - **Paths and URLs are checked as what they are.** A path is held against the granted
   directories twice: as written, before the filesystem is consulted at all, and then
   as the operating system resolves it, links and `..` followed; the operation is
@@ -291,7 +332,9 @@ for adversarial review (§20.3). The ones that bear on early building:
   with a *partial* correctness oracle is the largest unpriced item. Gated by G1.
 - **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
   convenient without leaking ambient authority is answerable only by writing real
-  code — which the early milestones start doing.
+  code. They exist now (M10), in the narrowest form that is still useful — trailing
+  capability parameters of direct calls, by name, stopping at every `as` block — so
+  the question can be asked of real programs, and the form widened only on evidence.
 - **Second-class borrows (§9.2, G8).** May not survive contact with real programs; the
   region-scoped extension is designed but held until evidence demands it.
 - **What confinement holds against.** File confinement is built for the program as
@@ -308,6 +351,26 @@ for adversarial review (§20.3). The ones that bear on early building:
 - **Methods without types.** An unknown method is rejected at compile time only when
   the method meant can be named; any other is a runtime error until a type checker can
   say what the receiver is. The same gap leaves the effect row's one blind spot.
+- **What the journal proves, and what it costs.** A hash chain is tamper *evidence*:
+  whoever can rewrite the file can rewrite the chain, and nothing signs a journal yet
+  (§13.4 wants a runtime key; journal signing is Phase 4). The file holds
+  the secrets replay needs, so it is as sensitive as they are; a secret a program puts
+  in a URL, a body, or its output is recorded as ordinary text. A journal replays on
+  the operating system that recorded it. Recording costs about 8 µs per interaction
+  with no I/O underneath and 16–24 µs alongside real I/O: +7.6% on HTTP over loopback
+  and +23% on small local file reads, which misses G3's low-single-digit target for
+  sub-millisecond local I/O. By arithmetic from the cost per interaction, not by
+  measurement, it meets the target wherever an interaction takes a millisecond or more,
+  as a model call or a remote API does. Because the journal keeps payloads, these
+  figures bound a hash-only T0 ledger from above; recording less (§18) is the lever if
+  the always-on tier proves too costly.
+- **What a principal chain and an authorship record prove.** A chain is bound by
+  hashes, not signed: it shows how a principal was derived, not that its root agreed,
+  and an author is the operator's word, which the store keeps faithfully and does not
+  verify. Signing both waits for the key custody that journal signing needs (Phase 4).
+  Authorship exists only for what came in through `wyrd admit`; an edit made around it
+  shows as not on the record rather than as anyone's. Reachability in `wyrd authors`
+  follows names, so it can only over-count.
 - **`wyrd fmt` drops comments.** The canonical form is currently comment-free, so
   `fmt` prints a file's code without its comments. Attaching comments to the tree as
   trivia, so they survive formatting, is required before `fmt` can safely rewrite

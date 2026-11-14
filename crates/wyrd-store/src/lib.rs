@@ -19,8 +19,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod authorship;
+pub mod principal;
 pub mod store;
 
+pub use principal::{Kind, Link, Principal, PrincipalError, PrincipalRecord};
 pub use store::Store;
 
 /// The number of hex characters shown in the abbreviated form (`7f3a91…`).

@@ -235,9 +235,46 @@ struct CapState {
     granted: bool,
     /// Remaining uses; `None` means unmetered.
     remaining: Option<u64>,
+    /// The budget it was metered with, for describing how it came to be.
+    budget: Option<u64>,
     revoked: bool,
     /// The capability this was derived from, if any — the derivation chain.
     parent: Option<CapId>,
+}
+
+impl CapState {
+    /// What this step of a derivation did, in words.
+    fn describe(&self) -> String {
+        let name = &self.name;
+        let places = |roots: &[Root]| -> String {
+            let described: Vec<String> = roots.iter().map(Root::describe).collect();
+            described.join(", ")
+        };
+        let hosts = |hosts: &BTreeSet<String>| -> String {
+            hosts.iter().cloned().collect::<Vec<_>>().join(", ")
+        };
+        match (self.parent, &self.limit) {
+            (None, _) if !self.granted => format!("`{name}` minted for the entry point"),
+            (None, None) => format!("`{name}` granted in full"),
+            (None, Some(Limit::Hosts(allowed))) if allowed.is_empty() => {
+                format!("`{name}` not granted")
+            }
+            (None, Some(Limit::Roots(roots))) if roots.is_empty() => {
+                format!("`{name}` not granted")
+            }
+            (None, Some(Limit::Hosts(allowed))) => {
+                format!("`{name}` granted for {}", hosts(allowed))
+            }
+            (None, Some(Limit::Roots(roots))) => format!("`{name}` granted for {}", places(roots)),
+            (_, Some(Limit::Hosts(allowed))) => format!("narrowed to {}", hosts(allowed)),
+            (_, Some(Limit::Roots(roots))) => format!("confined to {}", places(roots)),
+            (_, Some(Limit::ReadOnly)) => "made read-only".to_string(),
+            (_, None) => match self.budget {
+                Some(budget) => format!("metered to {budget} uses"),
+                None => "derived".to_string(),
+            },
+        }
+    }
 }
 
 /// The broker: it issues, attenuates, meters, and revokes, and it is consulted at
@@ -266,6 +303,7 @@ impl Broker {
             limit,
             granted,
             remaining: None,
+            budget: None,
             revoked: false,
             parent: None,
         });
@@ -279,10 +317,24 @@ impl Broker {
             limit,
             granted: false,
             remaining,
+            budget: remaining,
             revoked: false,
             parent: Some(id),
         });
         self.caps.len() - 1
+    }
+
+    /// How a capability came to be, from the operator's grant down: one entry per step
+    /// of its derivation, `#id` and what that step did. A journal records this as the
+    /// authority behind each interaction (§13.4).
+    #[must_use]
+    pub fn lineage(&self, id: CapId) -> Vec<String> {
+        let mut steps: Vec<String> = self
+            .chain(id)
+            .map(|(id, cap)| format!("#{id} {}", cap.describe()))
+            .collect();
+        steps.reverse();
+        steps
     }
 
     /// Mint an unrestricted root. Only the runtime does this — there is no way for
@@ -823,5 +875,43 @@ mod tests {
             Some("api.weather.gov")
         );
         assert_eq!(host_of(""), None);
+    }
+
+    #[test]
+    fn a_lineage_reads_from_the_grant_down() {
+        let mut b = Broker::new();
+        let fs = b.grant(
+            "Fs",
+            Some(Limit::Roots(vec![
+                root("data", true, false),
+                root("out", true, true),
+            ])),
+        );
+        let reports = b.confine(fs, root("out/reports", true, true));
+        let frozen = b.read_only(reports);
+        let metered = b.meter(frozen, 20);
+        assert_eq!(
+            b.lineage(metered),
+            [
+                "#0 `Fs` granted for data (read), out (read, write)",
+                "#1 confined to out/reports (read, write)",
+                "#2 made read-only",
+                "#3 metered to 20 uses",
+            ]
+        );
+
+        let net = b.grant("Net", None);
+        let narrow = b.narrow(net, &["API.example".to_string()]);
+        assert_eq!(
+            b.lineage(narrow),
+            ["#4 `Net` granted in full", "#5 narrowed to api.example"]
+        );
+        let declared = b.root("Mail");
+        assert_eq!(
+            b.lineage(declared),
+            ["#6 `Mail` minted for the entry point"]
+        );
+        let withheld = b.grant("Net", Some(Limit::Hosts(BTreeSet::new())));
+        assert_eq!(b.lineage(withheld), ["#7 `Net` not granted"]);
     }
 }

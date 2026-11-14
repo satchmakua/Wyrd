@@ -39,6 +39,7 @@ fn receiver_of(value: &Value) -> Option<Receiver> {
         Value::Float { .. } => Receiver::Float,
         Value::Variant { owner, .. } if &**owner == OPTION => Receiver::Option,
         Value::Variant { owner, .. } if &**owner == RESULT => Receiver::Result,
+        Value::Principal { .. } => Receiver::Principal,
         _ => return None,
     })
 }
@@ -650,7 +651,10 @@ fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
                 .collect(),
             ),
         },
-        Value::Fn { .. } | Value::Closure { .. } | Value::Capability { .. } => {
+        Value::Fn { .. }
+        | Value::Closure { .. }
+        | Value::Capability { .. }
+        | Value::Principal { .. } => {
             return Err(error(format!("a {} has no JSON form", value.type_name())))
         }
     })
@@ -670,6 +674,9 @@ mod tests {
             Receiver::Float => Value::Float { value: 2.5 },
             Receiver::Option => Value::some(Value::int(1)),
             Receiver::Result => Value::ok(Value::int(1)),
+            Receiver::Principal => Value::Principal {
+                principal: wyrd_store::Principal::parse("human:operator").unwrap(),
+            },
         }
     }
 
@@ -681,6 +688,10 @@ mod tests {
                 let args = vec![Value::int(0); arity];
                 let implemented = if is_higher_order(m.name) {
                     true // run by the interpreter, which needs a function to call
+                } else if m.receiver == Receiver::Principal {
+                    // Run by the interpreter, which keeps the revocations; the
+                    // interpreter's own tests call each of these.
+                    true
                 } else if m.mutating {
                     call_mutating(&mut receiver, m.name, &args).is_some()
                 } else {

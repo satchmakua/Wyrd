@@ -163,6 +163,8 @@ impl Parser {
                 | TokenKind::Handle
                 | TokenKind::While
                 | TokenKind::For
+                | TokenKind::As
+                | TokenKind::Grant
                 | TokenKind::Return
                 | TokenKind::Break
                 | TokenKind::Continue
@@ -1106,6 +1108,8 @@ impl Parser {
             TokenKind::If => self.if_expr(),
             TokenKind::While => self.while_expr(),
             TokenKind::For => self.for_expr(),
+            TokenKind::As => self.as_expr(),
+            TokenKind::Grant => self.grant_expr(),
             TokenKind::Return => {
                 self.bump();
                 let value = self.starts_expr().then(|| Box::new(self.expr()));
@@ -1548,6 +1552,49 @@ impl Parser {
             var,
             mutable,
             iter,
+            body,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `as principal { … }`
+    fn as_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `as`
+        let principal = Box::new(self.expr_no_struct());
+        let body = self.block();
+        Expr::As {
+            principal,
+            body,
+            span: join(start, self.prev_span()),
+        }
+    }
+
+    /// `grant { name: value, … } in { … }`
+    fn grant_expr(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `grant`
+        self.expect(&TokenKind::LBrace);
+        let mut grants = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let g_start = self.cur_span();
+            let name = self.ident();
+            self.expect(&TokenKind::Colon);
+            let value = self.expr_delimited();
+            grants.push(FieldInit {
+                name,
+                value,
+                span: join(g_start, self.prev_span()),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        self.expect(&TokenKind::In);
+        let body = self.block();
+        Expr::Grant {
+            grants,
             body,
             span: join(start, self.prev_span()),
         }

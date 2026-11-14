@@ -18,18 +18,8 @@ const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// Where `path` points as written, relative to `cwd` if it is not absolute: `.` and
 /// `..` are removed from the text, and the filesystem is not consulted.
 pub(crate) fn locate(cwd: &Path, path: &str) -> PathBuf {
-    let mut place = PathBuf::new();
-    for component in cwd.join(path).components() {
-        match component {
-            Component::CurDir => {}
-            // At the root there is nothing above to go to, and `pop` leaves it there.
-            Component::ParentDir => {
-                place.pop();
-            }
-            other => place.push(other),
-        }
-    }
-    place
+    // One definition for every host, so a replay locates paths as the recording did.
+    wyrd_eval::host::locate(cwd, path)
 }
 
 /// The real location `path` names, relative to `cwd` if it is not absolute.

@@ -346,6 +346,12 @@ impl Eraser {
                 body: self.block(body),
                 span: *span,
             },
+            Expr::As {
+                principal,
+                body,
+                span,
+            } => self.acting(principal, body, *span),
+            Expr::Grant { grants, body, span } => self.grant(grants, body, *span),
             Expr::For {
                 var,
                 mutable,
@@ -367,6 +373,32 @@ impl Eraser {
             Expr::Lit { .. } | Expr::Break { .. } | Expr::Continue { .. } | Expr::Error { .. } => {
                 expr.clone()
             }
+        }
+    }
+
+    /// `as principal { … }`: both parts are ordinary expressions.
+    fn acting(&mut self, principal: &Expr, body: &Block, span: Span) -> Expr {
+        Expr::As {
+            principal: Box::new(self.expr(principal)),
+            body: self.block(body),
+            span,
+        }
+    }
+
+    /// A grant's names are the parameters it fills, which belong to the callees: they
+    /// stay as written. Its values are expressions like any other.
+    fn grant(&mut self, grants: &[FieldInit], body: &Block, span: Span) -> Expr {
+        Expr::Grant {
+            grants: grants
+                .iter()
+                .map(|g| FieldInit {
+                    name: g.name.clone(),
+                    value: self.expr(&g.value),
+                    span: g.span,
+                })
+                .collect(),
+            body: self.block(body),
+            span,
         }
     }
 

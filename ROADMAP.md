@@ -285,7 +285,7 @@ genuine work to attribute.
   but a handler; and the `wyrd.run.v0` report gained a `refused` status and the fields
   `grants`, `env`, `clock`, `refusals`, and `repair`, with nothing removed.)_
 
-- [ ] **M9 — The journal: record, replay, verify.** The T0 ledger (§13.2, §13.3):
+- [x] **M9 — The journal: record, replay, verify.** The T0 ledger (§13.2, §13.3):
   `wyrd run --record run.wyj` writes a hash-chained journal — a header (definition
   hashes, grants, seed, configuration) and one event per external interaction
   (operation, arguments, result, capability lineage). `wyrd replay run.wyj` re-executes
@@ -302,8 +302,47 @@ genuine work to attribute.
   journal makes `verify` name the broken link; editing the program and replaying
   reports a divergence naming the definition whose hash changed; recording overhead on
   an I/O-bound workload is measured and published (G3).
+  _(Verified 2026-11-13: 325 tests, plus one benchmark run on demand; clippy/fmt clean;
+  WyrdBench 37/37 tasks converge and 49/49 diagnostics carry a repair. The Test steps
+  are `crates/wyrd-cli/tests/journal.rs`, run against the built binary, real files, and
+  an HTTP server on a loopback port: a run that reads a file, sends a request carrying
+  a token from `--env`, and writes a report is recorded; the server is stopped and the
+  files deleted; the replay prints the same output and touches nothing. One flipped
+  byte makes `verify` — and `replay`, which refuses a broken journal — name the record
+  whose link broke. An edited program replays to a divergence at the first interaction
+  that differs, naming `main`, whose hash changed; a refactor that behaves the same
+  replays as `matched`. `show` never prints the token, though the journal holds it.
+  **How it is built:** a new crate, `weft-journal`. The recorder is a `Host` that wraps
+  the real one and writes each interaction before handing back its answer; replay is a
+  `Host` that answers from the record and compares each call's operation, arguments,
+  and provenance with the recorded one, then the output and the result. The format —
+  hash-chained JSON lines, payloads stored once by hash beside the events — is
+  [ADR-0005](docs/adr/0005-journal-format.md). The interpreter gained two hooks: it
+  tells the host on whose authority each call is made, with the capability's lineage
+  from the broker, and asks after each call whether to stop. **G3, measured and
+  published** (`crates/weft-journal/tests/overhead.rs`, release build): about 8 µs per
+  interaction with no I/O underneath, 16–24 µs alongside real I/O, and 3 ms per
+  recorded run — +7.6% on HTTP over loopback (0.3 ms a request) and +23% on reading
+  2 KiB local files (0.07 ms each). That misses the low-single-digit target for
+  sub-millisecond local I/O; against a model call or a remote API, at a millisecond or
+  more, the same cost is a few percent at most — by arithmetic, not measurement, since
+  tests never touch the public internet. The journal keeps every payload, which a
+  hash-only T0 ledger would not, so these figures bound T0 from above. **Found while
+  measuring:** a first reading of +414 µs per request was the machine, not the journal
+  — the same plain run varied several-fold between sittings — so the benchmark now
+  interleaves its arms in a rotating order and takes the median of each round's own
+  difference, and reads the per-interaction cost off a host that answers from memory.
+  And each record was flushed separately, so a payload and its event cost two system
+  calls; now one per interaction, with the guarantee unchanged — an interaction is in
+  the file before the program sees its answer. **Boundaries, stated plainly:**
+  tamper-evident, not signed; the journal holds the secrets replay needs, so `*.wyj`
+  is ignored by git, and a secret a program puts in a URL, a body, or its output is
+  recorded as ordinary text; a journal replays on the operating system that recorded
+  it; a divergence or a broken link is reported with no repair, as runtime errors are;
+  provenance is per interaction, not per value — that needs labels (Phase 4); and
+  there is no hash-only mode yet.)_
 
-- [ ] **M10 — Principals & authorship provenance.** First-class principal values with
+- [x] **M10 — Principals & authorship provenance.** First-class principal values with
   cryptographically-bound delegation lineage (§9.5); per-definition authorship records
   (which principal, instruction hash, verification status) in the store (§6.5); scoped
   `grant … in` sugar, forbidden across principal boundaries.
@@ -311,6 +350,39 @@ genuine work to attribute.
   principal (flagship beat 2); "every definition authored by model X reachable from
   main" is a store query; a grant context does not cross into code running as another
   principal.
+  _(Verified 2026-11-13: 358 tests, plus one benchmark run on demand; clippy/fmt clean;
+  WyrdBench 38/38 tasks converge and 50/50 diagnostics carry a repair. The Test steps
+  are `crates/wyrd-cli/tests/provenance.rs`, against the built binary: an agent's patch
+  that reaches for a filesystem it was never handed is rejected with repairs and changes
+  nothing; the corrected patch is accepted, and the store records it as written by
+  `model:claude-x@2026-05` for `agent:patchbot` for `human:satchel`, with the
+  instruction's hash, the hash it replaced, and what was and was not checked;
+  `wyrd authors --by model:claude-x` returns the one definition of the model's that
+  `main` reaches, and not the helper it also wrote; and a call inside an `as` block
+  that leans on a grant from outside is `W2109`, whose repair writes the argument out,
+  after which the run's journal shows the agent's reads as the agent's. **How it is
+  built:** principals live in `wyrd-store` beside content hashes: `human:`, `service:`,
+  `agent:`, or `model:name@version`, chained root first, each id a BLAKE3 hash over the
+  parent's id and the link, so the lineage is bound into the identity. A program gets
+  its principal as an entry-point parameter — the runtime mints it from `--as`, as it
+  mints capabilities from `--grant` — and has `derive`, `revoke`, and `as p { … }`; the
+  interpreter refuses acting as anyone but yourself or a principal derived from you, and
+  revoking anyone but a descendant. Every journaled interaction carries the acting
+  principal, and replay compares it. `grant … in` is a checker-side elaboration
+  (`wyrd elaborate` prints it) into explicit arguments, applied by `run_in_world`; no
+  kernel primitive was added. The store is a hash-chained log, `wyrd.store.v0`, of kept
+  texts and admissions, written by `wyrd admit` before the module itself, so a change
+  never lands unrecorded ([ADR-0006](docs/adr/0006-principals-and-authorship.md)).
+  **Beyond the plan:** `--as` on `run`, a new example (`examples/delegate.wy`), a
+  WyrdBench task for `W2109`, and admission that splices a patch in by span, so the
+  module's comments survive. **Boundaries, stated plainly:** chains are bound by hashes,
+  not signed — they show how a principal was derived, not that its root agreed — and an
+  author is the operator's word, recorded faithfully and not verified; authorship is on
+  the record only for what came in through `wyrd admit`; `authors` follows names, so a
+  local that shares a module item's name counts as a use of it; a grant fills only
+  trailing parameters typed as capabilities, on direct calls of module functions; a
+  handler arm runs as the principal that performed the operation it answers; and, with
+  no type checker yet, a call's arity is checked when it runs.)_
 
 - [ ] **M11 — `libweft` & the Python SDK slice.** The broker and journal embeddable in
   direct mode (§9.6, §15.3); a Python SDK slice at process granularity, honestly labeled

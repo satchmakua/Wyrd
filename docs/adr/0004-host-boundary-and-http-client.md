@@ -1,6 +1,7 @@
 # 4. One host boundary for all real I/O, and `ureq` behind it
 
-- **Status:** Accepted
+- **Status:** Accepted; one consequence corrected by
+  [ADR-0005](0005-journal-format.md) (the journal needed two small interpreter hooks)
 - **Date:** 2026-11-11
 
 ## Context

@@ -249,10 +249,34 @@ impl Block {
     }
 }
 
+impl Block {
+    /// [`Block::for_each_expr`], for a pass that rewrites what it visits.
+    pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        for stmt in &mut self.stmts {
+            stmt.for_each_expr_mut(f);
+        }
+        if let Some(tail) = &mut self.tail {
+            f(tail);
+        }
+    }
+}
+
 impl Stmt {
     /// Call `f` on each expression in this statement, in source order. An assignment
     /// contributes its target and then its value.
     pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
+        match self {
+            Stmt::Let { value, .. } => f(value),
+            Stmt::Expr { expr, .. } => f(expr),
+            Stmt::Assign { target, value, .. } => {
+                f(target);
+                f(value);
+            }
+        }
+    }
+
+    /// [`Stmt::for_each_expr`], for a pass that rewrites what it visits.
+    pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
             Stmt::Let { value, .. } => f(value),
             Stmt::Expr { expr, .. } => f(expr),
@@ -341,13 +365,113 @@ impl Expr {
                     f(value);
                 }
             }
+            Expr::As {
+                principal, body, ..
+            } => {
+                f(principal);
+                body.for_each_expr(f);
+            }
+            Expr::Grant { grants, body, .. } => {
+                for grant in grants {
+                    f(&grant.value);
+                }
+                body.for_each_expr(f);
+            }
             Expr::Closure { body, .. } => body.for_each_expr(f),
         }
     }
 
+    /// [`Expr::for_each_child`], for a pass that rewrites what it visits: the same
+    /// children, in the same order.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Expr::Lit { .. }
+            | Expr::Name { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. }
+            | Expr::Error { .. } => {}
+            Expr::Field { base, .. } => f(base),
+            Expr::Call { callee, args, .. } => {
+                f(callee);
+                for arg in args {
+                    f(&mut arg.value);
+                }
+            }
+            Expr::Unary { expr, .. } | Expr::Try { expr, .. } => f(expr),
+            Expr::Binary { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Expr::List { elems, .. } => {
+                for elem in elems {
+                    f(elem);
+                }
+            }
+            Expr::Record { fields, .. } => {
+                for field in fields {
+                    f(&mut field.value);
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                f(scrutinee);
+                for arm in arms {
+                    f(&mut arm.body);
+                }
+            }
+            Expr::Handle { body, arms, .. } => {
+                f(body);
+                for arm in arms {
+                    f(&mut arm.body);
+                }
+            }
+            Expr::If {
+                cond,
+                then_block,
+                else_branch,
+                ..
+            } => {
+                f(cond);
+                then_block.for_each_expr_mut(f);
+                if let Some(other) = else_branch {
+                    f(other);
+                }
+            }
+            Expr::Block { block, .. } => block.for_each_expr_mut(f),
+            Expr::While { cond, body, .. } => {
+                f(cond);
+                body.for_each_expr_mut(f);
+            }
+            Expr::For { iter, body, .. } => {
+                f(iter);
+                body.for_each_expr_mut(f);
+            }
+            Expr::Return { value, .. } => {
+                if let Some(value) = value {
+                    f(value);
+                }
+            }
+            Expr::As {
+                principal, body, ..
+            } => {
+                f(principal);
+                body.for_each_expr_mut(f);
+            }
+            Expr::Grant { grants, body, .. } => {
+                for grant in grants {
+                    f(&mut grant.value);
+                }
+                body.for_each_expr_mut(f);
+            }
+            Expr::Closure { body, .. } => body.for_each_expr_mut(f),
+        }
+    }
+
     /// Whether this is a block-like expression — `if`, `match`, `while`, `for`,
-    /// `handle`, or a bare block. One that begins a statement ends it, as in Rust, so
-    /// `for x in xs { … }` followed by a line `-1` is two statements, not a subtraction.
+    /// `handle`, `as`, `grant`, or a bare block. One that begins a statement ends it, as
+    /// in Rust, so `for x in xs { … }` followed by a line `-1` is two statements, not a
+    /// subtraction.
     #[must_use]
     pub fn is_block_like(&self) -> bool {
         matches!(
@@ -357,6 +481,8 @@ impl Expr {
                 | Expr::While { .. }
                 | Expr::For { .. }
                 | Expr::Handle { .. }
+                | Expr::As { .. }
+                | Expr::Grant { .. }
                 | Expr::Block { .. }
         )
     }
@@ -397,6 +523,8 @@ impl Expr {
             | Expr::Continue { span }
             | Expr::Record { span, .. }
             | Expr::Handle { span, .. }
+            | Expr::As { span, .. }
+            | Expr::Grant { span, .. }
             | Expr::Closure { span, .. }
             | Expr::Error { span } => *span,
         }
@@ -576,6 +704,23 @@ pub enum Expr {
     Handle {
         body: Box<Expr>,
         arms: Vec<HandlerArm>,
+        span: Span,
+    },
+    /// `as principal { … }` — the block runs as `principal` (§9.5): everything it does is
+    /// done as that principal, which has to be the one acting or one derived from it.
+    /// Like a handler, it holds for the block's dynamic extent, calls included.
+    As {
+        principal: Box<Expr>,
+        body: Block,
+        span: Span,
+    },
+    /// `grant { net: api, fs: dir } in { … }` — capabilities made available to the
+    /// calls in the block without threading them through each (§9.4). Surface syntax:
+    /// it elaborates to explicit arguments, and it does not reach into an `as` block,
+    /// where trust changes hands and the arguments have to be written out.
+    Grant {
+        grants: Vec<FieldInit>,
+        body: Block,
         span: Span,
     },
     /// `fn(x) { x * 2 }` — a function literal: a function with no name, written the

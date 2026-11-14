@@ -538,6 +538,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "weft-journal"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "weft-host",
+ "wyrd-check",
+ "wyrd-eval",
+ "wyrd-syntax",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -651,6 +664,7 @@ dependencies = [
  "serde",
  "serde_json",
  "weft-host",
+ "weft-journal",
  "wyrd-bench",
  "wyrd-check",
  "wyrd-eval",
@@ -666,6 +680,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "wyrd-check",
+ "wyrd-store",
  "wyrd-syntax",
 ]
 
@@ -675,6 +690,8 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

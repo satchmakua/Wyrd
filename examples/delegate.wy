@@ -1,0 +1,36 @@
+// delegate: a person hands part of a job to an agent, and the record shows who did what.
+//
+//     wyrd run examples/delegate.wy --grant fs.read=examples/data --as human:satchel --record run.wyj
+//     wyrd journal show run.wyj
+//
+// The run acts as whoever `--as` names. The program derives an agent from that
+// principal and runs part of the job as it, inside `as analyst { … }`; every file the
+// agent reads is on the record as read by `human:satchel/agent:analyst`. The grant
+// context saves passing the filesystem to each call — and stops at the `as` block,
+// where trust changes hands: the agent's code is handed what it uses, in plain sight.
+
+module delegate
+
+fn load(path: Str, fs: Fs) -> Str uses { io.fs.read } {
+    fs.read(path).unwrap_or("")
+}
+
+fn count_sites(text: Str) -> Int {
+    match json.parse(text) {
+        Ok(observations) -> observations.len(),
+        Err(why) -> 0,
+    }
+}
+
+fn main(me: Principal, fs: Fs) uses { io.fs.read, io.print } {
+    let analyst = me.derive("agent:analyst")
+    let readable = fs.read_only()
+    grant { fs: readable } in {
+        let raw = load("examples/data/observations.json")
+        io.print("loaded " ++ raw.len() ++ " bytes, as " ++ me)
+        let sites = as analyst {
+            count_sites(load("examples/data/observations.json", fs: readable))
+        }
+        io.print("counted " ++ sites ++ " sites, as " ++ analyst)
+    }
+}

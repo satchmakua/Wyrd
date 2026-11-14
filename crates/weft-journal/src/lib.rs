@@ -1,0 +1,198 @@
+//! Weft's journal: the record of a run (§13).
+//!
+//! > Journal only what cannot be re-derived. (§13.2)
+//!
+//! A run's journal holds what it would take to run it again, offline, exactly: the
+//! program, the configuration it ran under, and every *external* interaction — each
+//! path resolved, file read or written, HTTP request made, real-clock reading, and
+//! environment variable passed through — with what the world answered. Everything else
+//! is re-derived: pure computation is re-executed, random draws come again from the
+//! recorded seed, the virtual clock from its recorded start. One record then serves
+//! three purposes (§13.1): **audit** (`journal show`: what this run touched, under what
+//! authority), **verification** (`journal verify`: has the record been changed), and
+//! **replay** (`wyrd replay`: run it again from the record, and say where it parts from
+//! it).
+//!
+//! # The format, `wyrd.journal.v0`
+//!
+//! A text file. The first line is `wyrd.journal.v0`. Every line after it is one
+//! *record*: 64 hexadecimal characters, a space, and a JSON object on one line.
+//!
+//! ```text
+//! wyrd.journal.v0
+//! 5d41…02 {"kind":"blob","hash":"9a0c…","text":"…"}
+//! c3f9…7e {"kind":"run","program":{…},"grants":["fs.read=data"],…}
+//! 0b8e…11 {"kind":"event","index":0,"op":"fs.resolve",…}
+//! 7f02…aa {"kind":"end","status":"ok",…}
+//! ```
+//!
+//! The 64 characters are the record's *link*: `BLAKE3(link of the record before ‖ the
+//! JSON's bytes)`, where the link before the first record is `BLAKE3("wyrd.journal.v0")`.
+//! So each record commits to its own bytes and to every record before it, and changing
+//! any byte breaks the record that holds it — the record `journal verify` names. The
+//! last record's link is the journal's *head*: a run's whole record in 64 characters.
+//!
+//! Records come in four kinds:
+//!
+//! - `blob` — a payload, stored once and referred to by the BLAKE3 hash of its text:
+//!   the program's source, a file's contents, an HTTP body, a set of headers, an
+//!   environment variable's value (§13.4: large payloads by hash, not inline). Each
+//!   blob appears before the first record that refers to it. A blob marked `secret`
+//!   (an environment value, the headers a program sent) is kept because a replay needs
+//!   it to answer with, and `show` never prints it — nor its hash, which for a
+//!   low-entropy value would give it away.
+//! - `run` — the header, once, before any event: the program (its source and the hash
+//!   of every definition, §6.2), the entry point, the grants, the environment by name,
+//!   the seed, the step budget, the clock, and the directory relative paths start from.
+//! - `event` — one external interaction, numbered from 0: the operation, its
+//!   arguments, the world's answer, and its *provenance* — the program operation it
+//!   served, what the program named, and the capability that authorized it, from the
+//!   operator's grant down (§13.4).
+//! - `end` — how the run finished: its value or its error, its output, and its count of
+//!   effect performances. A journal without one is the record of a run that stopped
+//!   before it could finish recording, and is verifiable as far as it goes.
+//!
+//! # What this does and does not promise
+//!
+//! A hash chain gives tamper *evidence*, not tamper *resistance* (§13.4): anyone who can
+//! rewrite the file can rewrite it consistently, from any record onward. `verify` finds
+//! every change made without recomputing the links, and a consistent rewrite is caught
+//! only by comparing the head with one kept elsewhere. Signing journals is later work
+//! (Phase 4). The journal holds what replay needs, so it holds what the run read —
+//! including secrets passed in the environment — and has to be kept as carefully as
+//! they are.
+
+mod chain;
+mod encode;
+mod record;
+mod replay;
+
+pub use chain::{read, Broken, Journal, Writer, MAGIC};
+pub use encode::{describe, describe_provenance, shown};
+pub use record::{RecordSummary, Recorder, Recording};
+pub use replay::{run_config, Divergence, Replay};
+
+use serde::{Deserialize, Serialize};
+use wyrd_eval::Provenance;
+
+/// One record of a journal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Record {
+    Blob(Blob),
+    Run(Header),
+    Event(Event),
+    End(End),
+}
+
+/// A payload, by the BLAKE3 hash of its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blob {
+    pub hash: String,
+    /// Kept for replay, never shown (see the crate docs).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    pub text: String,
+}
+
+/// What a run was: the program, and everything it ran under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    /// The toolchain version that recorded it.
+    pub wyrd: String,
+    /// When, in milliseconds since the Unix epoch.
+    pub recorded_at_ms: i64,
+    pub program: Program,
+    pub entry: String,
+    /// The grants, as the operator wrote them.
+    pub grants: Vec<String>,
+    /// The environment the program could see, by name.
+    pub env: Vec<EnvVar>,
+    pub seed: u64,
+    pub max_steps: u64,
+    pub clock: Clock,
+    /// The directory relative paths started from.
+    pub cwd: String,
+    /// Who the run acted as (§9.5). Absent from a journal recorded before principals
+    /// were, which replays as the operator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<PrincipalRecord>,
+}
+
+/// A principal as a journal keeps it: its chain, and the id that chain derives (§9.5).
+pub use wyrd_eval::PrincipalRecord;
+
+/// The program a run ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Program {
+    /// The path it was run from, as given.
+    pub path: String,
+    /// The blob holding its source.
+    pub source: String,
+    /// Each definition and its content hash (§6.2), in source order.
+    pub definitions: Vec<Definition>,
+}
+
+/// A definition and the hash of its name-erased canonical form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Definition {
+    pub kind: String,
+    pub name: String,
+    pub hash: String,
+}
+
+/// An environment variable the operator let the program see.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvVar {
+    pub name: String,
+    /// The blob holding the value the operator gave it, or `None` if it was passed
+    /// through from the real environment — in which case each reading of it is an
+    /// event.
+    pub value: Option<String>,
+}
+
+/// The clock a run saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clock {
+    /// Whether it was the real clock, each reading of which is an event.
+    pub real: bool,
+    /// The virtual clock's time, when it was not.
+    pub start_ms: i64,
+}
+
+/// One external interaction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Its position in the run, from 0.
+    pub index: usize,
+    /// When it happened, in microseconds after the run started.
+    pub at_us: u64,
+    /// `fs.resolve`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `http`, `env`, or
+    /// `clock`.
+    pub op: String,
+    /// The program operation it served, and the authority behind it.
+    pub provenance: Provenance,
+    pub args: serde_json::Value,
+    /// `{"ok": …}` or `{"err": "…"}`.
+    pub result: serde_json::Value,
+}
+
+/// How a run finished.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct End {
+    /// How many events the run had.
+    pub events: usize,
+    /// `ok` or `error`.
+    pub status: String,
+    /// The entry point's value, as `wyrd run --json` reports it, if it returned one.
+    pub value: Option<serde_json::Value>,
+    /// The runtime error, if it stopped with one.
+    pub error: Option<String>,
+    /// The blob holding its output: a JSON array of the lines it printed.
+    pub output: String,
+    /// Its count of effect performances, for a run that returned a value; a run that
+    /// stopped with an error does not report one.
+    pub performances: Option<u64>,
+    /// How long it took, in microseconds.
+    pub duration_us: u64,
+}

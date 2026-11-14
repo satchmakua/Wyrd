@@ -76,6 +76,12 @@ pub enum Value {
         name: String,
         id: usize,
     },
+    /// A **principal**: who code runs as, with the lineage it was derived through
+    /// (§9.5). A program cannot make one from text — only the runtime mints the one a
+    /// run acts as, and a program derives others from it.
+    Principal {
+        principal: wyrd_store::Principal,
+    },
 }
 
 /// A map key: the values with a total order that is stable across runs.
@@ -211,6 +217,7 @@ impl Value {
             Value::Variant { owner, .. } => owner,
             Value::Fn { .. } | Value::Closure { .. } => "Fn",
             Value::Capability { .. } => "Capability",
+            Value::Principal { .. } => "Principal",
         }
     }
 
@@ -281,6 +288,8 @@ impl Value {
             Value::Fn { name } => write!(f, "<fn {name}>"),
             Value::Closure { .. } => f.write_str("<fn>"),
             Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
+            // The chain is how a person reads a principal: `human:satchel/agent:bot`.
+            Value::Principal { principal } => write!(f, "{principal}"),
         }
     }
 }
@@ -375,6 +384,11 @@ impl Serialize for Value {
                 map.serialize_entry("kind", "capability")?;
                 map.serialize_entry("name", name)?;
                 map.serialize_entry("id", id)?;
+            }
+            Value::Principal { principal } => {
+                map.serialize_entry("kind", "principal")?;
+                map.serialize_entry("chain", &principal.to_string())?;
+                map.serialize_entry("id", &principal.id().to_hex())?;
             }
         }
         map.end()
@@ -480,6 +494,15 @@ pub enum EvalError {
         parameter: String,
         grant: String,
     },
+    /// The run's host stopped it: a replay that diverged from its record, a journal
+    /// that could no longer be written. The reason says which.
+    #[error("the run was stopped: {0}")]
+    Halted(String),
+    /// Something a principal may not do (§9.5): act as a principal that is neither
+    /// itself nor derived from it, revoke one it did not derive, or act at all once it
+    /// or a principal it descends from has been revoked.
+    #[error("principal refused: {0}")]
+    PrincipalRefused(String),
     /// An operation of a capability the module declares, with no handler to answer
     /// it. Nothing outside the program implements such a capability.
     #[error(

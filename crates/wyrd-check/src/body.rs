@@ -240,6 +240,18 @@ impl<'a> Walker<'a, '_> {
                 self.block(body);
                 self.loops -= 1;
             }
+            Expr::As {
+                principal, body, ..
+            } => {
+                self.expr(principal);
+                self.block(body);
+            }
+            Expr::Grant { grants, body, .. } => {
+                for grant in grants {
+                    self.expr(&grant.value);
+                }
+                self.block(body);
+            }
             Expr::For {
                 var,
                 mutable,

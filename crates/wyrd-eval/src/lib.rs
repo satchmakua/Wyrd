@@ -30,8 +30,11 @@ mod stdlib;
 pub mod url;
 pub mod value;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+
+use wyrd_store::ContentHash;
+pub use wyrd_store::{Principal, PrincipalError, PrincipalRecord};
 
 use crate::broker::{Access, Limit, Root};
 use crate::url::Url;
@@ -45,7 +48,7 @@ use wyrd_syntax::Span;
 pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
-pub use host::{Host, HttpRequest, HttpResponse, NoWorld};
+pub use host::{Host, HttpRequest, HttpResponse, NoWorld, Provenance};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
@@ -85,6 +88,23 @@ pub struct RunConfig {
     /// Whether `clock.now()` reads the host's real clock rather than the virtual one
     /// fixed at `clock_start_ms`.
     pub real_clock: bool,
+    /// Who the run acts as (§9.5): [`OPERATOR`] unless the operator names a principal.
+    /// An entry-point parameter of type `Principal` receives it.
+    pub principal: Principal,
+}
+
+/// The principal a run acts as when its operator names none: the person who ran it,
+/// unnamed.
+pub const OPERATOR: &str = "human:operator";
+
+/// The principal [`OPERATOR`] names.
+///
+/// # Panics
+///
+/// Never: [`OPERATOR`] is a well-formed principal, which a test holds it to.
+#[must_use]
+pub fn operator() -> Principal {
+    Principal::parse(OPERATOR).expect("`human:operator` is a valid principal")
 }
 
 impl Default for RunConfig {
@@ -99,6 +119,7 @@ impl Default for RunConfig {
             grants: Grants::default(),
             env: BTreeMap::new(),
             real_clock: false,
+            principal: operator(),
         }
     }
 }
@@ -159,6 +180,15 @@ pub fn run_in_world(
     config: RunConfig,
     host: &mut (dyn Host + Send),
 ) -> Result<Run, RuntimeError> {
+    // A grant context is surface syntax: what runs is the explicit passing it stands
+    // for (§9.4), the same tree `wyrd elaborate` prints.
+    let elaborated;
+    let module = if wyrd_check::grants::has_grants(module) {
+        elaborated = wyrd_check::grants::elaborate(module).0;
+        &elaborated
+    } else {
+        module
+    };
     let stack = config.stack_bytes.unwrap_or_else(|| {
         config
             .depth_limit
@@ -287,6 +317,12 @@ struct Interpreter<'a> {
     resume_stack: Vec<u32>,
     /// Authority lives here, not in the values that reference it (§9.4).
     broker: Broker,
+    /// Who is acting: the run's principal at the bottom, each enclosing `as` block's
+    /// above it, the innermost on top (§9.5).
+    acting: Vec<Principal>,
+    /// The principals revoked during this run, by id. A principal derived from any of
+    /// them is revoked with it.
+    revoked: HashSet<ContentHash>,
     rng: SplitMix64,
     config: RunConfig,
     output: Vec<String>,
@@ -353,6 +389,8 @@ impl<'a> Interpreter<'a> {
             next_handler: 0,
             resume_stack: Vec::new(),
             broker: Broker::new(),
+            acting: vec![config.principal.clone()],
+            revoked: HashSet::new(),
             rng: SplitMix64::new(config.seed),
             config,
             output: Vec::new(),
@@ -597,7 +635,15 @@ impl<'a> Interpreter<'a> {
             }
             let mut roots = Vec::new();
             for grant in self.config.grants.fs.clone() {
-                let real = self.host.fs_resolve(&grant.path).map_err(|why| {
+                let kind = match (grant.read, grant.write) {
+                    (true, true) => "fs",
+                    (true, false) => "fs.read",
+                    _ => "fs.write",
+                };
+                self.tell("grant", &format!("{kind}={}", grant.path), None, span)?;
+                let resolved = self.host.fs_resolve(&grant.path);
+                self.halt_check(span)?;
+                let real = resolved.map_err(|why| {
                     other(
                         format!("the granted path `{}` cannot be used: {why}", grant.path),
                         span,
@@ -667,6 +713,11 @@ impl<'a> Interpreter<'a> {
                         fields: Arc::new(fields),
                     }
                 }
+                // Who the run acts as: minted by the runtime, from what the operator said,
+                // like a capability — a program cannot write one (§9.5).
+                Some("Principal") if !self.defined.contains("Principal") => Value::Principal {
+                    principal: self.config.principal.clone(),
+                },
                 Some(name) => match self.prelude_capability(name) {
                     Some(capability) => match self.granted(capability, param.span)? {
                         Some(value) => value,
@@ -802,6 +853,10 @@ impl<'a> Interpreter<'a> {
         let receiver = self.eval(base)?;
         if let Value::Capability { name, id } = &receiver {
             return self.capability_op(name, *id, field, args, span);
+        }
+        if let Value::Principal { principal } = &receiver {
+            let values = self.eval_args(args)?;
+            return self.principal_op(principal, field, &values, span);
         }
         let values = self.eval_args(args)?;
         self.call_method(&receiver, field, &values, span)
@@ -1019,6 +1074,7 @@ impl<'a> Interpreter<'a> {
                 // of it is refused, as written, by the limit it tried to step outside.
                 let lexical = self.host.fs_locate(dir);
                 let real = if self.broker.reaches(id, &lexical) {
+                    self.tell("Fs.narrow", dir, Some(id), span)?;
                     self.resolve(dir, span)?
                 } else {
                     lexical.clone()
@@ -1060,6 +1116,126 @@ impl<'a> Interpreter<'a> {
                 None => self.declared_op(cap_name, id, op, args, span),
             },
         }
+    }
+
+    /// The principal acting now.
+    fn acting(&self) -> &Principal {
+        self.acting.last().unwrap_or(&self.config.principal)
+    }
+
+    /// The first principal in `principal`'s lineage, root first, that has been revoked.
+    fn revoked_in(&self, principal: &Principal) -> Option<Principal> {
+        if self.revoked.is_empty() {
+            return None;
+        }
+        principal
+            .lineage()
+            .into_iter()
+            .find(|p| self.revoked.contains(&p.id()))
+    }
+
+    /// A method of a principal (§9.5). Each is a row of the prelude, with the
+    /// interpreter as its implementation, since revocation is the interpreter's state.
+    fn principal_op(
+        &mut self,
+        principal: &Principal,
+        name: &str,
+        args: &[Value],
+        span: Span,
+    ) -> Flowing {
+        let Some(sig) = prelude::METHODS
+            .iter()
+            .find(|m| m.receiver == prelude::Receiver::Principal && m.name == name)
+        else {
+            return Err(other(
+                format!("`.{name}` is not a method of Principal"),
+                span,
+            ));
+        };
+        if !sig.arity.contains(&args.len()) {
+            return Err(fail(
+                EvalError::Arity {
+                    name: name.to_string(),
+                    expected: sig.arity.first().copied().unwrap_or(0),
+                    got: args.len(),
+                },
+                span,
+            ));
+        }
+        let link = principal.link();
+        Ok(match name {
+            "derive" => {
+                let Some(spec) = args.first().and_then(Value::as_str) else {
+                    return Err(other(
+                        "`derive` takes the principal to derive as text: \
+                         me.derive(\"agent:patchbot\")",
+                        span,
+                    ));
+                };
+                let derived = principal
+                    .derive(spec)
+                    .map_err(|why| other(format!("cannot derive `{spec}`: {why}"), span))?;
+                Value::Principal { principal: derived }
+            }
+            "revoke" => {
+                let acting = self.acting().clone();
+                if !principal.descends_from(&acting) {
+                    return Err(fail(
+                        EvalError::PrincipalRefused(format!(
+                            "code acting as `{acting}` can revoke only a principal derived \
+                             from it, and `{principal}` is not"
+                        )),
+                        span,
+                    ));
+                }
+                self.revoked.insert(principal.id());
+                Value::Unit
+            }
+            "is_revoked" => Value::bool(self.revoked_in(principal).is_some()),
+            "chain" => Value::str(principal.to_string()),
+            "kind" => Value::str(link.kind().label()),
+            "name" => Value::str(link.name()),
+            "version" => Value::option(link.version().map(Value::str)),
+            _ => Value::str(principal.id().to_hex()),
+        })
+    }
+
+    /// `as principal { … }`: run the block as `principal`, which has to be the principal
+    /// acting now or one derived from it, none of whose lineage is revoked (§9.5). A
+    /// principal can narrow who it acts as, never widen it: code acting as an agent
+    /// cannot act as the person it acts for, nor as a sibling.
+    fn eval_as(&mut self, principal: &'a Expr, body: &'a Block, span: Span) -> Flowing {
+        let target = match self.eval(principal)? {
+            Value::Principal { principal } => principal,
+            value => {
+                return Err(other(
+                    format!("`as` takes a Principal, not {}", value.type_name()),
+                    span,
+                ))
+            }
+        };
+        let acting = self.acting().clone();
+        if !target.is_or_descends_from(&acting) {
+            return Err(fail(
+                EvalError::PrincipalRefused(format!(
+                    "code acting as `{acting}` cannot act as `{target}`: a principal acts \
+                     only as itself or as one derived from it"
+                )),
+                span,
+            ));
+        }
+        if let Some(revoked) = self.revoked_in(&target) {
+            return Err(fail(
+                EvalError::PrincipalRefused(format!(
+                    "`{target}` cannot act: `{revoked}` was revoked"
+                )),
+                span,
+            ));
+        }
+        self.acting.push(target);
+        let result = self.eval_block(body);
+        self.acting.pop();
+        result
     }
 
     /// Ask the broker, turning a refusal into the failure that stops the run. A
@@ -1108,7 +1284,9 @@ impl<'a> Interpreter<'a> {
     /// The real location of a path, or the failure that stops the run: a path with no
     /// single real location cannot be checked against any grant.
     fn resolve(&mut self, path: &str, span: Span) -> Result<std::path::PathBuf, Flow> {
-        self.host.fs_resolve(path).map_err(|why| {
+        let resolved = self.host.fs_resolve(path);
+        self.halt_check(span)?;
+        resolved.map_err(|why| {
             fail(
                 EvalError::Denied {
                     message: format!("`{path}` cannot be resolved: {why}"),
@@ -1117,6 +1295,44 @@ impl<'a> Interpreter<'a> {
                 span,
             )
         })
+    }
+
+    /// Tell the host what the interactions that follow are for: the operation, what
+    /// the program named, the authority it used, and who is acting (§13.4) — after
+    /// making sure that whoever is acting may still act at all.
+    fn tell(
+        &mut self,
+        operation: &str,
+        target: &str,
+        capability: Option<usize>,
+        span: Span,
+    ) -> Result<(), Flow> {
+        let acting = self.acting().clone();
+        if let Some(revoked) = self.revoked_in(&acting) {
+            return Err(fail(
+                EvalError::PrincipalRefused(format!(
+                    "`{acting}` cannot act: `{revoked}` was revoked"
+                )),
+                span,
+            ));
+        }
+        let authority = capability.map_or_else(Vec::new, |id| self.broker.lineage(id));
+        self.host.provenance(&Provenance {
+            operation: operation.to_string(),
+            target: target.to_string(),
+            authority,
+            principal: acting.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Stop the run if its host says it has to stop: a replay that has diverged,
+    /// a journal that can no longer be written.
+    fn halt_check(&mut self, span: Span) -> Result<(), Flow> {
+        match self.host.halted() {
+            Some(reason) => Err(fail(EvalError::Halted(reason), span)),
+            None => Ok(()),
+        }
     }
 
     /// An operation is about to reach the world: hold it to the entry point's row,
@@ -1235,6 +1451,7 @@ impl<'a> Interpreter<'a> {
             write,
         };
         self.check(id, as_written, span)?;
+        self.tell(path, &written, Some(id), span)?;
         // Then where it really is: a symbolic link or a `..` that leads out of the
         // granted directory is seen for what it is.
         let real = self.resolve(&written, span)?;
@@ -1248,6 +1465,11 @@ impl<'a> Interpreter<'a> {
             return self.perform(path, values, span);
         }
         self.reach(operation.effect, span)?;
+        if operation.name == "exists" {
+            let there = self.host.fs_exists(&real);
+            self.halt_check(span)?;
+            return Ok(Value::bool(there));
+        }
         let outcome = match operation.name {
             "read" => self.host.fs_read(&real).map(Value::str),
             "write" => {
@@ -1256,12 +1478,12 @@ impl<'a> Interpreter<'a> {
                 };
                 self.host.fs_write(&real, text).map(|()| Value::Unit)
             }
-            "list" => self
+            _ => self
                 .host
                 .fs_list(&real)
                 .map(|names| Value::list(names.into_iter().map(Value::str).collect())),
-            _ => return Ok(Value::bool(self.host.fs_exists(&real))),
         };
+        self.halt_check(span)?;
         Ok(as_result(outcome))
     }
 
@@ -1317,6 +1539,7 @@ impl<'a> Interpreter<'a> {
         if self.has_handler(path) {
             return self.perform(path, values, span);
         }
+        self.tell(path, text, Some(id), span)?;
         for hop in 0..=MAX_REDIRECTS {
             if hop > 0 {
                 // A redirect is a new request to wherever it points, so it is
@@ -1335,7 +1558,9 @@ impl<'a> Interpreter<'a> {
                 headers: headers.clone(),
                 body: body.clone(),
             };
-            let response = match self.host.http(&request) {
+            let answered = self.host.http(&request);
+            self.halt_check(span)?;
+            let response = match answered {
                 Ok(response) => response,
                 Err(why) => return Ok(as_result(Err(why))),
             };
@@ -1486,18 +1711,26 @@ impl<'a> Interpreter<'a> {
                 let bound = args.first().and_then(Value::as_int).unwrap_or(0);
                 Ok(Value::int(self.rng.next_int(bound)))
             }
-            "clock.now" => Ok(Value::int(if self.config.real_clock {
-                self.host.now_ms()
-            } else {
-                self.config.clock_start_ms
-            })),
+            "clock.now" if self.config.real_clock => {
+                self.tell("clock.now", "", None, span)?;
+                let now = self.host.now_ms();
+                self.halt_check(span)?;
+                Ok(Value::int(now))
+            }
+            "clock.now" => Ok(Value::int(self.config.clock_start_ms)),
             // The program's environment is what the operator named for this run, and
             // nothing else: a variable they did not name does not exist (§13.8).
             "env.get" => {
                 let name = args.first().and_then(Value::as_str).unwrap_or_default();
                 let value = match self.config.env.get(name) {
                     Some(Some(value)) => Some(value.clone()),
-                    Some(None) => self.host.env(name),
+                    Some(None) => {
+                        let name = name.to_string();
+                        self.tell("env.get", &name, None, span)?;
+                        let value = self.host.env(&name);
+                        self.halt_check(span)?;
+                        value
+                    }
                     None => None,
                 };
                 Ok(Value::option(value.map(Value::str)))
@@ -1643,6 +1876,16 @@ impl<'a> Interpreter<'a> {
             Expr::Break { .. } => Err(Flow::Break),
             Expr::Continue { .. } => Err(Flow::Continue),
             Expr::Handle { body, arms, .. } => self.eval_handle(body, arms),
+            Expr::As {
+                principal,
+                body,
+                span,
+            } => self.eval_as(principal, body, *span),
+            // Elaborated into explicit arguments before a run (§9.4); never evaluated.
+            Expr::Grant { span, .. } => Err(other(
+                "a grant context is elaborated into explicit arguments before a run",
+                *span,
+            )),
             Expr::Error { span } => Err(other("cannot run a program with parse errors", *span)),
         }
     }

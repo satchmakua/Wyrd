@@ -20,6 +20,8 @@ pub enum Receiver {
     Float,
     Option,
     Result,
+    /// Who a run acts as (§9.5).
+    Principal,
     /// Any value at all (`to_str`).
     Any,
 }
@@ -271,6 +273,56 @@ pub const METHODS: &[Method] = &[
     ),
     pure(Receiver::Result, "ok", &[0], "Some(Ok value), or None"),
     pure(Receiver::Result, "err", &[0], "Some(Err value), or None"),
+    // --- Principal (§9.5): who a run acts as. The interpreter runs these, since it
+    // keeps which principals have been revoked. ---
+    pure(
+        Receiver::Principal,
+        "derive",
+        &[1],
+        "a principal derived from this one: me.derive(\"agent:patchbot\")",
+    ),
+    pure(
+        Receiver::Principal,
+        "revoke",
+        &[0],
+        "revoke this principal and every one derived from it; only code acting as a principal it was derived from may",
+    ),
+    pure(
+        Receiver::Principal,
+        "is_revoked",
+        &[0],
+        "whether this principal, or one it was derived from, has been revoked",
+    ),
+    pure(
+        Receiver::Principal,
+        "chain",
+        &[0],
+        "the chain, root first: human:satchel/agent:patchbot",
+    ),
+    pure(
+        Receiver::Principal,
+        "kind",
+        &[0],
+        "human, service, agent, or model",
+    ),
+    pure(
+        Receiver::Principal,
+        "name",
+        &[0],
+        "the name, without the kind or a model's version",
+    ),
+    pure(
+        Receiver::Principal,
+        "version",
+        &[0],
+        "Some(a model's version), or None",
+    ),
+    pure(
+        Receiver::Principal,
+        "id",
+        &[0],
+        "the identity: a hash committing to the whole lineage",
+    ),
     // --- Anything ---
     pure(Any, "to_str", &[0], "the value rendered as text"),
 ];

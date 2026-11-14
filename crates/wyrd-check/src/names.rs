@@ -340,6 +340,20 @@ impl<'a> Walker<'a, '_> {
                 self.expr(cond);
                 self.block(body);
             }
+            Expr::As {
+                principal, body, ..
+            } => {
+                self.expr(principal);
+                self.block(body);
+            }
+            // A grant's names are parameters of the functions it fills; only its values
+            // are resolved here.
+            Expr::Grant { grants, body, .. } => {
+                for grant in grants {
+                    self.expr(&grant.value);
+                }
+                self.block(body);
+            }
             Expr::For {
                 var, iter, body, ..
             } => {

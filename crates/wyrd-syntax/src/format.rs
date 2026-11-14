@@ -460,11 +460,39 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             scrutinee, arms, ..
         } => (format_match(scrutinee, arms, ctx), PREC_ATOM),
         Expr::Handle { body, arms, .. } => (format_handle(body, arms, ctx), PREC_ATOM),
+        Expr::As {
+            principal, body, ..
+        } => (format_as(principal, body, ctx), PREC_ATOM),
+        Expr::Grant { grants, body, .. } => (format_grant(grants, body, ctx), PREC_ATOM),
         Expr::Closure {
             params, ret, body, ..
         } => (format_closure(params, ret.as_ref(), body, ctx), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
+}
+
+/// `as principal { body }`.
+fn format_as(principal: &Expr, body: &Block, ctx: Ctx) -> String {
+    format!(
+        "as {} {}",
+        format_expr(principal, 0, ctx.bodyless()),
+        format_block(body, ctx.indent)
+    )
+}
+
+/// `grant { net: api, fs: dir } in { body }`.
+fn format_grant(grants: &[FieldInit], body: &Block, ctx: Ctx) -> String {
+    let inner = ctx.delimited();
+    let grants: Vec<String> = grants
+        .iter()
+        .map(|g| format!("{}: {}", g.name.text, format_expr(&g.value, 0, inner)))
+        .collect();
+    let grants = if grants.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{ {} }}", grants.join(", "))
+    };
+    format!("grant {grants} in {}", format_block(body, ctx.indent))
 }
 
 /// `fn(x, y) -> T { body }`. A body that is one expression fitting on a line stays on

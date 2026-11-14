@@ -17,6 +17,7 @@ members = [
     "crates/wyrd-check",    # name resolution + effect inference (the checker)
     "crates/wyrd-eval",     # tree-walking interpreter + one-shot effect handlers
     "crates/weft-host",     # the real world behind a run: confined files, HTTP, env, clock
+    "crates/weft-journal",  # the journal: record a run, verify it, replay it offline
     "crates/wyrd-bench",    # WyrdBench: the learnability harness (§7.1)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
 ]
@@ -49,6 +50,7 @@ wyrd-check = { path = "crates/wyrd-check" }
 wyrd-eval = { path = "crates/wyrd-eval" }
 wyrd-bench = { path = "crates/wyrd-bench" }
 weft-host = { path = "crates/weft-host" }
+weft-journal = { path = "crates/weft-journal" }
 
 # Lints applied across the workspace. `wyrd fmt` is identity on canonical code
 # (§6.1), so the codebase itself holds to a strict, warning-free bar.

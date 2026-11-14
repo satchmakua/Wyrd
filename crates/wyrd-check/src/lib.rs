@@ -32,6 +32,7 @@
 
 mod body;
 mod collect;
+pub mod grants;
 pub mod habits;
 mod names;
 pub mod prelude;
@@ -160,6 +161,9 @@ pub fn check_module(module: &Module) -> Checked {
     check_capability_grants(&decls, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
     names::check_names(module, &mut diagnostics);
+    // A grant context elaborates to explicit arguments; a call that would take one
+    // across into code running as another principal is the one thing it refuses.
+    diagnostics.extend(grants::elaborate(module).1);
     // Two rules can report one mistake from two sides (`fs` is not defined; the
     // function holds no `Fs`), and then they propose the same edit. One report of it
     // is enough, and two would have a reader apply the edit twice.

@@ -1,0 +1,23 @@
+[package]
+name = "weft-journal"
+description = "Weft's journal: a hash-chained record of a Wyrd run's external interactions, verifiable and replayable offline."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-eval.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+weft-host.workspace = true
+wyrd-check.workspace = true
+wyrd-syntax.workspace = true
+
+[lints]
+workspace = true

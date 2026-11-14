@@ -132,6 +132,16 @@ pub const TASKS: &[Task] = &[
                  fn send(api, body: Str) -> Result { api.post(\"https://a.example\", body) }",
     },
     Task {
+        name: "grant-crosses-principal",
+        category: Category::Capabilities,
+        description: "code running as another principal leans on a grant context from outside",
+        source: "module m
+                 fn load(path: Str, fs: Fs) -> Str uses { io.fs.read } { fs.read(path).unwrap_or(\"\") }
+                 fn main(me: Principal, fs: Fs) uses { io.fs.read } {
+                     grant { fs: fs } in { as me.derive(\"agent:a\") { load(\"x\") } }
+                 }",
+    },
+    Task {
         name: "continuation-resumed-twice",
         category: Category::Affinity,
         description: "a handler arm resumes its continuation more than once",
