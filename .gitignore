@@ -44,3 +44,6 @@ tmp/
 # Run journals (`wyrd run --record`): a journal holds the values a run was given with
 # `--env`, which may be secrets, so none is committed by accident
 *.wyj
+
+# The learnability harness's progress file, superseded by the report it finishes with
+bench/results/*.partial.json
