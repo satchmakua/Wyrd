@@ -9,7 +9,10 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(&cli) {
         Ok((output, code)) => {
-            println!("{output}");
+            // A command that streamed its own output (`wyrd session`) leaves nothing here.
+            if !output.is_empty() {
+                println!("{output}");
+            }
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         Err(err) => {

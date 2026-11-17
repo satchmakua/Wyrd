@@ -331,3 +331,133 @@ fn a_journal_that_cannot_be_created_stops_the_run_before_it_starts() {
     );
     assert!(!text.contains("hi\n"), "the program did not run: {text}");
 }
+
+/// Answer one request, naming the account in a response header as some services do,
+/// then close the port.
+fn serve_once_naming_the_account(body: &'static str) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
+    let authority = listener.local_addr().expect("a local address").to_string();
+    let handle = std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => bytes.extend_from_slice(&buffer[..n]),
+            }
+        }
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nX-Account-Id: acct-5150\r\nX-Request-Id: req-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(reply.as_bytes());
+    });
+    (authority, handle)
+}
+
+#[test]
+fn redact_writes_a_copy_fit_to_publish_that_replays_as_the_recording() {
+    let dir = sandbox("journal-redact");
+    put(&dir.join("data/names.txt"), "ada\nalan\n");
+    let (authority, server) = serve_once_naming_the_account("42");
+    put(&dir.join("job.wy"), &job(&authority));
+    let recorded = wyrd()
+        .current_dir(&dir)
+        .args(["run", "--json", "job.wy", "--record", "run.wyj"])
+        .args(["--grant", "fs.read=data", "--grant", "fs.write=out"])
+        .args(["--grant", &format!("net={authority}")])
+        .args(["--env", "TOKEN=t"])
+        .output()
+        .expect("spawn wyrd");
+    assert_eq!(json(&recorded)["status"], "ok");
+    server.join().expect("the server thread");
+    assert!(fs::read_to_string(dir.join("run.wyj"))
+        .unwrap()
+        .contains("acct-5150"));
+
+    let out = wyrd()
+        .current_dir(&dir)
+        .args([
+            "journal",
+            "redact",
+            "run.wyj",
+            "--json",
+            "--out",
+            "public.wyj",
+        ])
+        .args(["--drop-response-header", "X-Account-Id"])
+        .output()
+        .expect("spawn wyrd");
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let v = json(&out);
+    assert_eq!(v["schema"], "wyrd.journal.redact.v0");
+    assert_eq!(v["ok"], true);
+    assert_eq!(
+        (v["responses"].as_u64(), v["headers"].as_u64()),
+        (Some(1), Some(1))
+    );
+    assert_eq!(
+        v["dropped_response_headers"],
+        serde_json::json!(["x-account-id"])
+    );
+    let public = fs::read_to_string(dir.join("public.wyj")).unwrap();
+    assert!(
+        !public.contains("acct-5150"),
+        "the copy holds no trace of it"
+    );
+    assert!(public.contains("req-1"), "the other headers stay");
+
+    // It verifies on its own, and says what it was derived from.
+    let verified = json(
+        &wyrd()
+            .current_dir(&dir)
+            .args(["journal", "verify", "--json", "public.wyj"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(verified["ok"], true);
+    assert_eq!(verified["derived_from"], v["from_head"]);
+    assert_eq!(verified["head"], v["head"]);
+    let shown = wyrd()
+        .current_dir(&dir)
+        .args(["journal", "show", "public.wyj"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout(&shown).contains("derived from"),
+        "{}",
+        stdout(&shown)
+    );
+
+    // It replays as the recording does, with the server gone.
+    let replayed = wyrd()
+        .current_dir(&dir)
+        .args(["replay", "public.wyj"])
+        .output()
+        .unwrap();
+    assert_eq!(replayed.status.code(), Some(0), "{}", stdout(&replayed));
+    assert!(
+        stdout(&replayed).contains("the same"),
+        "{}",
+        stdout(&replayed)
+    );
+
+    // And nothing replaces a journal: the copy is left as it was.
+    let again = wyrd()
+        .current_dir(&dir)
+        .args(["journal", "redact", "run.wyj", "--out", "public.wyj"])
+        .args(["--drop-response-header", "x-request-id"])
+        .output()
+        .unwrap();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        stdout(&again).contains("exists already"),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(fs::read_to_string(dir.join("public.wyj")).unwrap(), public);
+}

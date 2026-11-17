@@ -2192,8 +2192,10 @@ const TRANSPORT_HEADERS: &[&str] = &[
     "proxy-connection",
 ];
 
-/// Why a header a program gave cannot be sent, if it cannot.
-fn header_problem(name: &str, value: &str) -> Option<String> {
+/// Why a header a program gave cannot be sent, if it cannot: shared with a session
+/// embedding Weft, so a process is held to the same rules as a program.
+#[must_use]
+pub fn header_problem(name: &str, value: &str) -> Option<String> {
     let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
     if name.is_empty() || !name.chars().all(token) {
         return Some(format!("`{name}` is not a header name"));

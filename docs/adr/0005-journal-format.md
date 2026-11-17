@@ -131,7 +131,7 @@ chain back to its grant.
 
 ## Amendments
 
-**2026-11-13 (M13).** Two additions. Both are additive: a journal written before them
+**2026-11-13 (M13).** Three additions. All are additive: a journal written before them
 reads, verifies, and replays as before.
 
 - An event `sleep`, with arguments `{"ms": N}`: a real wait, asked for with
@@ -140,3 +140,18 @@ reads, verifies, and replays as before.
   only moves that clock, and is re-derived like any virtual reading.
 - The header lists the credentials the host attached (ADR-0007): each one's header,
   authority, and environment variable name, never its value.
+- A journal can be *derived* from a recording, to publish it: `wyrd journal redact`
+  leaves named headers out of every recorded response — a model service names the
+  account that made each request in two of them — writes the kept headers as new blobs,
+  and links the chain again. The copy's header carries `redacted`: the recording's head
+  and the headers left out. It is a different journal with a different head, and
+  `verify` and `show` say so; replay answers with a response and never compares one, so
+  the copy replays as the recording does, unless the program read a header that was
+  left out.
+
+**2026-11-17 (M11).** Two more, both additive. A `tool` event: a process's own tool,
+called through a session (ADR-0008) — its name, and its arguments and answer as blobs;
+replay answers it from the record without running it. And the header's `process` note,
+on a process's journal and absent on a run's: the SDK that recorded it, the ceiling of
+what the journal guarantees, row by row of §5.2's ladder, and the request budget the
+session's network had.

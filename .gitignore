@@ -44,6 +44,13 @@ tmp/
 # Run journals (`wyrd run --record`): a journal holds the values a run was given with
 # `--env`, which may be secrets, so none is committed by accident
 *.wyj
+# ...except the published G1 journal: derived with `wyrd journal redact`, it holds no
+# secret and no account identifier (bench/results/README.md)
+!bench/results/learnability.public.wyj
 
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json
+
+# Python's byte-code caches (the SDK in sdk/python)
+__pycache__/
+*.pyc

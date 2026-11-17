@@ -16,8 +16,10 @@ every external interaction lands in a replayable journal.
 **Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
 broker (M6), a language you can write real programs in (M7), honest effect rows with
 a compiler that answers other languages' habits (M7.5), function literals (M7.6),
-operator-granted authority with real file and network I/O (M8), the journal (M9), and
-principals with authorship on the record (M10) have shipped. A Wyrd program reads files
+operator-granted authority with real file and network I/O (M8), the journal (M9),
+principals with authorship on the record (M10), Weft for processes in any language —
+`libweft` and a Python SDK (M11) — and the first learnability measurement (M13) have
+shipped. A Wyrd program reads files
 and makes HTTP requests only through capabilities, and a run gets only the capabilities
 its operator grants on the command line: nothing by default. A run can be recorded to a
 hash-chained journal of every external interaction, checked link by link, and replayed
@@ -32,15 +34,17 @@ including through function values, and the runtime holds a run to its entry poin
 row; integer arithmetic is checked; and every compile-time rejection carries a
 machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
 coverage** over 38 tasks, gated in CI. What that number does not show is whether a
-*model* can write Wyrd from diagnostics alone. The harness that measures it is built
-(M13): a Wyrd program that puts a model in the repair loop, holds it to a budget, and
-records the run so the number can be replayed — with the model's API key held by the
-host, never by the program or the journal. It has run end to end against a scripted
-model in CI, but **not yet against a real one**, so there is no G1 number yet; that
-measurement comes before anything adds to the language. Next: **M11**, `libweft` and
-the Python SDK slice; then `wyrd why`, the causal answer (M12), M13's measurement with
-a frontier model, and the authority-safety theorem (M14), which together close
-Phase 1. After that comes the first
+*model* can write Wyrd from diagnostics alone, so M13 measured it, with a Wyrd program
+that puts a model in the repair loop and records the run so the number can be replayed.
+**G1 is met:** with `claude-opus-5-5`, all 38 WyrdBench tasks reach a program that
+checks within five rounds of the compiler's diagnostics, cold — 35 in the first round.
+Writing new code costs more: cold, 1 of 12 authoring tasks was right the first time and
+10 of 12 within five rounds; with a one-page card, all 12 the first time. One model, one
+run, and a suite near its ceiling — [the results](bench/results/README.md) say what that
+does and does not show, and their journal replays offline to the same report. Next:
+**M12**, `wyrd why`, the causal answer; then repairs where the measurement found a model
+stuck (M13.5); static types (M13.6); the authority-safety theorem (M14); and the flagship
+demonstration end to end (M14.5), which closes Phase 1. After that comes the first
 application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
 accounts under a warrant they approve.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
@@ -108,12 +112,14 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
+| `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
+| `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
 | `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (376 passing) |
+| `cargo test --all` | Run the tests (388 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -191,6 +197,12 @@ wyrd replay run.wyj --program job.wy     # an edited program against the recorde
   hold them, so treat a journal like the credentials in it (`*.wyj` is ignored here).
   A credential the host attaches with `--credential` is not in the journal at all: the
   program never had it, and the header names only the variable it came from.
+- **A copy fit to publish.** A recorded response keeps everything the server sent,
+  including any identifiers of the account that made the request.
+  `wyrd journal redact run.wyj --drop-response-header <name> --out public.wyj` writes
+  the same run without those headers, links the chain again, and names the recording's
+  head in its header, so `verify` and `show` say it is derived. Replay answers with a
+  response and never compares one, so the copy replays exactly as the recording does.
 
 **What recording costs (G3).** Measured by
 [`crates/weft-journal/tests/overhead.rs`](crates/weft-journal/tests/overhead.rs) in a
@@ -260,6 +272,43 @@ what an entry point reaches and says who wrote each definition; one edited outsi
 `wyrd admit` is reported as not on the record. The author is whoever the operator
 names: the store keeps that claim faithfully, and does not verify it.
 
+### Weft from Python
+
+A process in any language can have the slice of Weft a process can have: its calls held
+to grants, journaled, and replayed — at call granularity, and saying so (design §5.2,
+§15.4). `wyrd session` serves one session over JSON lines, and
+[`sdk/python`](sdk/python) is a client of it, with nothing but the standard library:
+
+```python
+import weft
+
+with weft.Session(grants=["fs.read=issues", "fs.write=out"],
+                  principal="human:operator/agent:triage", record="triage.wyj") as session:
+    @session.tool
+    def label(text):
+        return "bug" if "crash" in text.lower() else "question"
+
+    for name in session.list("issues"):
+        print(name, label(session.read(f"issues/{name}")))
+```
+
+`weft.Session(replay="triage.wyj")` runs the same code from the journal alone: every call
+answered from the record, `label` not run, nothing read or written.
+
+- **One enforcement path.** A session is a run without a program (`libweft`): the same
+  broker holds each call to the same grants, in the same order, and the same journal
+  records it — tool calls included, which replay answers without running.
+- **A refusal ends the session**, as it ends a run, and is not an ordinary exception in
+  Python: `except Exception` does not swallow `weft.Denied`.
+- **It says what it is.** The session's greeting, `session.ceiling`, and every journal it
+  records state its ceiling row by row: per call, per process, the main file by hash.
+  Python's own `open` is not brokered; only what goes through the session is.
+  `wyrd journal show` prints the ceiling, and `wyrd replay` explains that a process
+  replays by running again under the SDK.
+
+[ADR-0008](docs/adr/0008-weft-for-processes.md) has the design;
+[`sdk/python/README.md`](sdk/python/README.md) the API.
+
 ### Can a model write Wyrd? (G1)
 
 The design's kill criterion (§18, G1): at least 80% of tasks reach a program that
@@ -298,8 +347,12 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
   leaves G1 without a verdict.
 
 The whole loop runs in CI against a scripted model on a loopback port
-([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)). It
-has **not yet run against a real model**, so there is no G1 number yet.
+([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)).
+**The first real run** (2026-11-17, `claude-opus-5-5`, $1.61): **G1 met**, 38 of 38
+WyrdBench tasks within five rounds, cold; authoring 10 of 12 cold and 12 of 12 with the
+card. [`bench/results/README.md`](bench/results/README.md) has the numbers, what they do
+and do not show, what failed, and the journal to replay them:
+`wyrd replay bench/results/learnability.public.wyj`.
 
 ### A taste of the language
 

@@ -32,9 +32,11 @@
 //! does the file IO and printing.
 
 mod journal;
+mod session;
 mod store;
 
-pub use journal::{replay_report, show_report, verify_report};
+pub use journal::{redact_report, replay_report, show_report, verify_report};
+pub use session::{session_command, SessionArgs};
 pub use store::{admit_report, authors_report, Admit, Admitted};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,6 +118,10 @@ pub enum Command {
     },
     /// Run a `.wy` program (§9.3 — effects are answered by installed handlers).
     Run(RunArgs),
+    /// Serve Weft to a process in any language, over JSON lines on standard input and
+    /// output (`wyrd.session.v0`): its calls brokered under the grants given, and
+    /// journaled or replayed at call granularity (§15.4).
+    Session(SessionArgs),
     /// Run a recorded run again, offline, answering every interaction from its
     /// journal, and say where it parts from the record if it does (§13.1).
     Replay {
@@ -432,11 +438,16 @@ fn admit_command(
     Ok((admitted.report, i32::from(admitted.failed)))
 }
 
-/// `wyrd journal verify|show`.
+/// `wyrd journal verify|show|redact`.
 fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> {
     let (journal, verify) = match action {
         JournalAction::Verify { journal } => (journal, true),
         JournalAction::Show { journal } => (journal, false),
+        JournalAction::Redact {
+            journal,
+            drop_response_header,
+            out,
+        } => return redact_command(journal, drop_response_header, out, json),
     };
     let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
     let (report, failed) = if verify {
@@ -444,6 +455,57 @@ fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> 
     } else {
         show_report(journal, &bytes, json)
     };
+    Ok((report, i32::from(failed)))
+}
+
+/// `wyrd journal redact`: a new file, never one that exists — a journal is evidence,
+/// and nothing here replaces one.
+fn redact_command(journal: &str, drop: &[String], out: &str, json: bool) -> Result<(String, i32)> {
+    let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+    let refuse = |why: String| {
+        let report = if json {
+            serde_json::json!({
+                "schema": "wyrd.journal.redact.v0",
+                "journal": journal,
+                "out": out,
+                "ok": false,
+                "refused": why,
+            })
+            .to_string()
+        } else {
+            format!("{out}: not written: {why}\n")
+        };
+        Ok((report, 1))
+    };
+    if std::path::Path::new(out) == std::path::Path::new(journal) {
+        return refuse(
+            "--out names the journal itself; redact writes a new journal beside it".to_string(),
+        );
+    }
+    let file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return refuse(format!(
+                "{out} exists already; redact never replaces a journal — choose another --out"
+            ));
+        }
+        Err(error) => return Err(error).with_context(|| format!("creating {out}")),
+    };
+    let (report, failed) = redact_report(
+        journal,
+        &bytes,
+        drop,
+        out,
+        std::io::BufWriter::new(file),
+        json,
+    );
+    if failed {
+        let _ = std::fs::remove_file(out); // nothing half-written is left behind
+    }
     Ok((report, i32::from(failed)))
 }
 
@@ -460,6 +522,19 @@ pub enum JournalAction {
     Show {
         /// Path to a journal.
         journal: String,
+    },
+    /// Write a copy fit to publish: the same run with the named response headers left
+    /// out of every recorded response, its chain linked again, and its header naming
+    /// the recording it came from. It replays as the recording does.
+    Redact {
+        /// Path to a journal.
+        journal: String,
+        /// A response header to leave out, in any case; repeat for more.
+        #[arg(long = "drop-response-header", value_name = "NAME", required = true)]
+        drop_response_header: Vec<String>,
+        /// Where to write the copy. It must not exist.
+        #[arg(long, value_name = "JOURNAL")]
+        out: String,
     },
 }
 
@@ -484,6 +559,13 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Elaborate { file } => on_source(file, cli.json, elaborate_report),
         Command::Defs { file } => on_source(file, cli.json, defs_report),
         Command::Run(args) => run_command(args, cli.json),
+        Command::Session(args) => {
+            // The session streams its answers itself; nothing is left to print after.
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let code = session_command(args, &mut stdin.lock(), &mut stdout.lock())?;
+            Ok((String::new(), code))
+        }
         Command::Replay { journal, program } => {
             replay_command(journal, program.as_deref(), cli.json)
         }

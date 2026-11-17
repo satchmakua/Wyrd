@@ -177,6 +177,15 @@ impl Host for FakeWorld {
         self.slept.push(ms);
         self.now += i64::try_from(ms).unwrap();
     }
+
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
 }
 
 /// Check and run `src` in `world` under `grants`, as `wyrd run` does: the entry

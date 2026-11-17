@@ -303,6 +303,18 @@ impl Host for Replay<'_> {
         let _ = self.answer(&Call::Sleep(ms), encode::slept);
     }
 
+    fn tool(
+        &mut self,
+        name: &str,
+        args: &str,
+        _run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        // The tool ran when the session was recorded: a replay answers with what it
+        // answered then, and runs nothing.
+        self.answer(&Call::Tool { name, args }, encode::tool)
+            .unwrap_or_else(|| Err("the replay has parted from its record".to_string()))
+    }
+
     fn provenance(&mut self, provenance: &Provenance) {
         self.provenance = provenance.clone();
     }

@@ -73,6 +73,7 @@ pub(crate) fn record_run(
         cwd,
         principal: options.principal.clone(),
         credentials: options.credentials.clone(),
+        process: None,
     };
     let mut recorder = Recorder::start(host, BufWriter::new(file), recording)
         .map_err(|e| format!("could not write the journal `{shown}`: {e}"))?;
@@ -152,6 +153,7 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
                     "records": journal.records,
                     "events": journal.events.len(),
                     "head": journal.head,
+                    "derived_from": journal.header.redacted.as_ref().map(|r| &r.from_head),
                     "broken": null,
                 });
                 return (value.to_string(), false);
@@ -161,12 +163,15 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
             } else {
                 "the recording stops before the run finished"
             };
-            let out = format!(
+            let mut out = format!(
                 "{path}: intact — {}, {}; {finished}\nhead {}\n",
                 plural(journal.records, "record"),
                 plural(journal.events.len(), "interaction"),
                 journal.head
             );
+            if let Some(redaction) = &journal.header.redacted {
+                out.push_str(&derived_line(redaction));
+            }
             (out, false)
         }
         Err(broken) => {
@@ -180,6 +185,100 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
                 return (value.to_string(), true);
             }
             (format!("{path}: broken at {broken}\n"), true)
+        }
+    }
+}
+
+/// A process recorded through a session, in words: which SDK, and its ceiling, row by
+/// row — so a reader never mistakes a process's journal for a run's (§15.4).
+fn ceiling_lines(process: &weft_journal::ProcessNote) -> String {
+    let mut out = format!(
+        "recorded by {} — a process, not a Wyrd run; what this journal holds, and how finely:\n",
+        process.sdk
+    );
+    for row in &process.ceiling {
+        let _ = writeln!(out, "  {:<14} {}", row.guarantee, row.granularity);
+    }
+    out
+}
+
+/// A derived journal, in words: the recording it came from and what was left out.
+fn derived_line(redaction: &weft_journal::Redaction) -> String {
+    format!(
+        "derived from {} by `wyrd journal redact`, without the response headers {}\n",
+        redaction.from_head,
+        redaction.dropped_response_headers.join(", ")
+    )
+}
+
+// --- wyrd journal redact -------------------------------------------------------------
+
+/// Write a copy of a journal fit to publish to `out`: the same run, with the response
+/// headers named in `drop` left out of every recorded response. A broken journal is not
+/// copied — what it holds can no longer be vouched for. The flag on the result says
+/// whether nothing was written.
+pub fn redact_report<W: std::io::Write>(
+    path: &str,
+    bytes: &[u8],
+    drop: &[String],
+    out_path: &str,
+    out: W,
+    json: bool,
+) -> (String, bool) {
+    let journal = match open(bytes) {
+        Ok(journal) => journal,
+        Err(broken) => {
+            if json {
+                let value = json!({
+                    "schema": "wyrd.journal.redact.v0",
+                    "journal": path,
+                    "out": out_path,
+                    "ok": false,
+                    "broken": broken_json(&broken),
+                });
+                return (value.to_string(), true);
+            }
+            return (format!("{path}: broken at {broken}; not copied\n"), true);
+        }
+    };
+    match weft_journal::redact(&journal, drop, out) {
+        Ok(done) => {
+            if json {
+                let value = json!({
+                    "schema": "wyrd.journal.redact.v0",
+                    "journal": path,
+                    "out": out_path,
+                    "ok": true,
+                    "from_head": done.from_head,
+                    "head": done.head,
+                    "dropped_response_headers": done.dropped,
+                    "responses": done.responses,
+                    "headers": done.headers,
+                });
+                return (value.to_string(), false);
+            }
+            let text = format!(
+                "{out_path}: {path} without {} ({}), left out of {}\nhead {}\nderived from {}\n",
+                plural(done.headers, "response header"),
+                done.dropped.join(", "),
+                plural(done.responses, "recorded response"),
+                done.head,
+                done.from_head
+            );
+            (text, false)
+        }
+        Err(error) => {
+            if json {
+                let value = json!({
+                    "schema": "wyrd.journal.redact.v0",
+                    "journal": path,
+                    "out": out_path,
+                    "ok": false,
+                    "error": error.to_string(),
+                });
+                return (value.to_string(), true);
+            }
+            (format!("{out_path}: not written: {error}\n"), true)
         }
     }
 }
@@ -274,6 +373,8 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "cwd": header.cwd,
             "principal": header.principal,
             "credentials": header.credentials,
+            "redacted": header.redacted,
+            "process": header.process,
         },
         "events": journal.events.iter().map(|event| shown(event, journal)).collect::<Vec<_>>(),
         "end": end,
@@ -301,31 +402,48 @@ fn show_text(path: &str, journal: &Journal) -> String {
         header.wyrd,
         header.cwd
     );
-    let _ = writeln!(
-        out,
-        "program  {} ({})",
-        header.program.path,
-        plural(header.program.definitions.len(), "definition")
-    );
-    for def in &header.program.definitions {
+    if let Some(redaction) = &header.redacted {
+        out.push_str(&derived_line(redaction));
+    }
+    if let Some(process) = &header.process {
+        out.push_str(&ceiling_lines(process));
+    }
+    if header.process.is_some() {
+        // A process: its main file is its only identity, and its clock is the real one.
         let _ = writeln!(
             out,
-            "  {:<6} {:<20} {}",
-            def.kind,
-            def.name,
-            &def.hash[..16]
+            "program  {}, its main file, by hash {}",
+            header.program.path,
+            &header.program.source[..16]
+        );
+        let _ = writeln!(out, "clock    real");
+    } else {
+        let _ = writeln!(
+            out,
+            "program  {} ({})",
+            header.program.path,
+            plural(header.program.definitions.len(), "definition")
+        );
+        for def in &header.program.definitions {
+            let _ = writeln!(
+                out,
+                "  {:<6} {:<20} {}",
+                def.kind,
+                def.name,
+                &def.hash[..16]
+            );
+        }
+        let clock = if header.clock.real {
+            "real".to_string()
+        } else {
+            format!("virtual, at {} ms", header.clock.start_ms)
+        };
+        let _ = writeln!(
+            out,
+            "entry    {} · seed {} · max steps {} · clock {clock}",
+            header.entry, header.seed, header.max_steps
         );
     }
-    let clock = if header.clock.real {
-        "real".to_string()
-    } else {
-        format!("virtual, at {} ms", header.clock.start_ms)
-    };
-    let _ = writeln!(
-        out,
-        "entry    {} · seed {} · max steps {} · clock {clock}",
-        header.entry, header.seed, header.max_steps
-    );
     let grants = if header.grants.is_empty() {
         "nothing".to_string()
     } else {
@@ -517,6 +635,15 @@ pub fn replay_report(
             return not_replayed(path, "broken", &reason, json);
         }
     };
+    if let Some(process) = &journal.header.process {
+        let reason = format!(
+            "`{path}` is the journal of a process recorded by {}, not of a Wyrd run: it \
+             replays by running that program again under the SDK, with this journal as its \
+             record (`wyrd session --replay {path}`)",
+            process.sdk
+        );
+        return not_replayed(path, "process", &reason, json);
+    }
     if journal.end.is_none() {
         let reason = "the recording stops before the run finished, so there is no ending to \
                       compare a replay with";

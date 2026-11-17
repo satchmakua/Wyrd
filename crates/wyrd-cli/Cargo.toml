@@ -27,6 +27,7 @@ wyrd-eval.workspace = true
 wyrd-bench.workspace = true
 weft-host.workspace = true
 weft-journal.workspace = true
+libweft.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -130,14 +130,17 @@ program — decides what a run may touch, a recorded run has nothing real to rec
 grant protects nothing real. Principals and authorship (M10) matter most once there is
 genuine work to attribute.
 
-**Closing Phase 1.** Four milestones remain, and each answers to the gate. M11 makes the
-kernel embeddable. M12 ships the gate's fifth beat, the causal answer. M13 measures G1,
-the kill criterion for the whole thesis, which §18 sets for the end of this phase: if a
-frontier model cannot reach checking Wyrd within five repair rounds, §18's response is to
-simplify the surface *before adding features*, so the measurement comes before anything
-that adds surface — including what the first application needs (M15–M17). M14 writes
-down the authority-safety theorem the gate names. Phase 1 exits when all four are done
-and the flagship demonstration runs end to end, published with the learnability number.
+**Closing Phase 1.** Four milestones close it, and each answers to the gate. M11 makes
+the kernel embeddable. M12 ships the gate's fifth beat, the causal answer. M13 measures
+G1, the kill criterion for the whole thesis, which §18 sets for the end of this phase: if
+a frontier model cannot reach checking Wyrd within five repair rounds, §18's response is
+to simplify the surface *before adding features*, so the measurement came before
+anything that adds surface — including what the first application needs (M15–M17).
+**It is in: G1 is met** (M13, below). M14 writes down the authority-safety theorem the
+gate names, and M14.5 runs the flagship demonstration end to end, published with the
+learnability number: Phase 1 exits with it. Between them, M13.5 fixes what the
+measurement found where a model got stuck, and M13.6 pays what Phase 0 left owing —
+static types (§17).
 
 - [x] **M6 — Capabilities & the broker.** `capability Name { fn op(…) uses { … } }`
   declarations: authority as a value (§9.4). **Static half:** a function performing an
@@ -393,11 +396,28 @@ and the flagship demonstration runs end to end, published with the learnability 
   handler arm runs as the principal that performed the operation it answers; and, with
   no type checker yet, a call's arity is checked when it runs.)_
 
-- [ ] **M11 — `libweft` & the Python SDK slice.** The broker and journal embeddable in
+- [x] **M11 — `libweft` & the Python SDK slice.** The broker and journal embeddable in
   direct mode (§9.6, §15.3); a Python SDK slice at process granularity, honestly labeled
   as coarser than the language (§15.4).
   **Test:** a Python program records a journaled, replayable run of its tool calls
   through the SDK; the SDK's trace states its own granularity ceiling.
+  **How it is built** ([ADR-0008](docs/adr/0008-weft-for-processes.md)): a new crate,
+  `libweft`, whose `Session` is a run without a program — `Fs` and `Net` minted from the
+  operator's grants as a run's are, every call held by the same broker with the same
+  checks in the same order, and the host the embedder gives it: the real one, the
+  journal's recorder around it, or a replay. `Host` gained `tool`: a live host runs the
+  process's code, the recorder journals the call, and a replay answers it without
+  running it. A denial ends the session, as it ends a run. `wyrd session` serves one over
+  JSON lines (`wyrd.session.v0`), live, `--record`ed, or `--replay`ed under the journal's
+  own grants; its greeting, and the `process` note every journal it records carries,
+  state the ceiling row by row — per call, per process, the main file by hash.
+  `journal show` prints it, and `wyrd replay` says a process replays by running again
+  under the SDK. The Python SDK (`sdk/python`) is the standard library and nothing else:
+  `weft.Session`, `@session.tool`, and `Denied`/`Stopped` that `except Exception` does not
+  swallow. **Shown:** `crates/wyrd-cli/tests/python_sdk.rs` runs the SDK's seven tests
+  and a triage example — recorded, then replayed with its issues deleted, the same report
+  from the journal alone and no tool run — and checks the journal names the SDK and its
+  ceiling; CI installs Python for it.
 
 - [ ] **M12 — `wyrd why`: the causal answer (flagship beat 5).** For any output of a
   recorded run — a file it wrote (`--output PATH`), any interaction (`--event N`), or its
@@ -422,7 +442,7 @@ and the flagship demonstration runs end to end, published with the learnability 
   program, the definitions named are the ones that ran; a journal with a flipped byte
   is refused; the `--json` report round-trips through `serde_json`.
 
-- [ ] **M13 — G1, measured: a frontier model in the repair loop.** The learnability
+- [x] **M13 — G1, measured: a frontier model in the repair loop.** The learnability
   number §7.1 and §18 call for, measured before anything adds surface. The protocol:
   each task gives a model the task's specification — the broken program and what it
   should do, or a signature with a hole and its obligations — and the model returns a
@@ -456,6 +476,72 @@ and the flagship demonstration runs end to end, published with the learnability 
   run contains no trace of its value; the real measurement's report states the model and
   version, the date, the suite's hash, pass@1-with-repair at N ∈ {1, 3, 5} for both
   conditions, and the rounds distribution, and its journal replays to it.
+  **How it is built:** the harness never starts a request whose worst case could pass
+  its budget, nor one past the meter the broker holds it to (the broker would stop the
+  whole run there, before the report); it waits out a busy service with `clock.sleep`,
+  a new ambient operation that really waits only under `--real-clock` and is answered at
+  once on replay. The report names the suite and card by BLAKE3 (`wyrd.hash`), the model
+  that answered, and the date, and counts a task an API error cut short as unfinished,
+  not failed. A recorded response keeps the identifiers a server sends with it, so the
+  journal is published through `wyrd journal redact`, which leaves named response
+  headers out, links the chain again, and names the recording's head in the copy's
+  header; replay never compares a response, so the copy replays as the recording does.
+  **G1, measured and published** (2026-11-17, `claude-opus-5-5` at effort `medium`, 133
+  requests, $1.61; [`bench/results/README.md`](bench/results/README.md)): **met** — all
+  38 WyrdBench tasks converge within five rounds, cold, 35 in the first. Authoring costs
+  more: cold, 1 of 12 first time, 8 within three rounds, 10 within five; with the card,
+  12 of 12 first time. The journal, `bench/results/learnability.public.wyj`, replays to
+  the same report. What it does not show: one model, one run, and a suite near its
+  ceiling, whose repairs are judged by checking, not by behavior — every converged
+  repair was read against its original, and each makes the change its defect calls for.
+  **Found while measuring:** both cold authoring failures were runtime errors with no
+  repair — `counts = counts.set(…)` left the map `()`, and `get` printed `Some(10)` —
+  which puts repairs on runtime errors, and static catches for those two forms, first in
+  line for the next learnability work. And the harness refuses a new hole in a repair,
+  though the compiler's repair for an undefined name declares one (`W0207`): three
+  trials spent a round on it, and a later suite should allow a hole for a definition the
+  program never had.
+
+- [ ] **M13.5 — What G1 found: repairs where the model got stuck.** M13's failures,
+  fixed where they happened ([`bench/results/README.md`](bench/results/README.md)).
+  **Runtime errors carry repairs** (§6.3): a runtime error becomes a structured
+  diagnostic — a code, its span, and a machine-applicable repair wherever one can be
+  named — first for the classes the measurement hit: a method the value does not have
+  (name the value's kind, and the method of that kind nearest the name used), and an
+  `Option` or `Result` used where its contents were meant (`.unwrap_or(…)`, `?`). Two
+  checks the checker can decide without types: **`x = x.set(…)`** — a method that
+  changes a `var` in place returns `()`, so assigning its result back loses the value
+  (repair: drop the assignment); and **an `Option` turned into text** by `to_str` or `++`
+  straight from a method that returns one (repair: `.unwrap_or(…)`). **A function
+  literal takes what a named function's signature takes** — parameter types, `-> T`, and
+  a `uses` row, the row checked as a named function's is — because that is the form the
+  model wrote first. **The harness** allows a repair to add a hole for a definition the
+  program never had, which is the compiler's own repair for an undefined name
+  (`W0207`). Then G1 is measured again, cold and with the card, and published beside the
+  first, with the harness's change stated.
+  **Test:** the two programs that never converged — `counts = counts.set(…)` and
+  `items.get(k).to_str()` — each get a diagnostic whose repair, applied, makes `main`
+  return the expected value; the annotated literal from the calibration run checks;
+  WyrdBench gains a task for each new diagnostic and its coverage stays at 100%; the
+  re-measurement's report and journal are published.
+
+- [ ] **M13.6 — Static types (Phase 0's debt).** The design puts types in Phase 0 (§17);
+  M3 deferred them because there were no standard-library signatures to check against,
+  and since M7 there are. A checker over the kernel's types — `Int`, `Float`, `Bool`,
+  `Str`, `List`, `Map`, `Option`, `Result`, records, enums, function types, capabilities,
+  and `Principal` — with inference inside a body and annotated signatures as the
+  contract between definitions. **Gradual where the program is silent:** an unannotated
+  parameter has the unknown type and what flows through it is checked at run time, as
+  everything is today, and the report says how much of a program was typed statically
+  (§11.1). Every type error carries a repair: a conversion, `.unwrap_or(…)` or `?` for an
+  `Option` used as its contents, the method the value does have. A static arity check for
+  calls to module functions comes with it (outstanding since M8), and M13.5's two checks
+  become type rules.
+  **Test:** every example, every WyrdBench program, and every authoring reference
+  checks; the M13 failures are caught before they run, each with its repair; a corpus of
+  seeded type errors is each caught with a repair that, applied, checks; no program that
+  runs today is rejected unless it would fail at run time; the `--json` report counts
+  the expressions typed statically and those left to run time.
 
 - [ ] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
   over Stratum 0 as built: a run's external interactions are contained in the authority
@@ -470,6 +556,19 @@ and the flagship demonstration runs end to end, published with the learnability 
   **Test:** `docs/authority-safety.md` states the theorem, sketches each lemma's proof,
   and cites for each the code that enforces it and the test that exercises it — and every
   cited test exists and passes.
+
+- [ ] **M14.5 — The flagship, end to end (Phase 1's exit).** The demonstration Phase 1's
+  gate names (§1.5, Appendix A), run as one script: a change written by a model is
+  **rejected by grant** — it reaches for authority its routine was not granted, and the
+  refusal names the grant; it is **repaired from the diagnostic** and **accepted,
+  verified**, on the record with its author's chain (`wyrd admit`); the routine runs
+  **recorded**; the record **replays** offline; and `wyrd why` gives the **causal
+  answer** for its output. Published as a transcript beside the learnability number. The
+  interpreter's version, stated as such: on compiled code it is Phase 2's.
+  **Test:** with the model's turns scripted, a CI test runs the demonstration end to end
+  and checks each beat against the published transcript; a run that skips a beat — an
+  unpermitted grant, an unrepaired change, an edited journal — stops at that beat with
+  the diagnostic it should.
 
 ## The first application: Reeve (alongside Phase 2)
 

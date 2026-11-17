@@ -125,4 +125,14 @@ impl Host for RealHost {
     fn sleep_ms(&mut self, ms: u64) {
         std::thread::sleep(Duration::from_millis(ms));
     }
+
+    /// The tool is the embedding process's own code: the real host runs it as it is.
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
 }

@@ -150,6 +150,9 @@ crates/
                  program                                                  → §9.4, §12, §15.1
   weft-journal/  the journal: a recording host, a replaying host, the
                  hash chain and its reader                                → §13.2–§13.4
+  libweft/       Weft embedded in a process: a session holds a process's
+                 calls to its grants and journals them; `wyrd session`
+                 serves one over JSON lines (`wyrd.session.v0`)            → §9.6, §15.3, §15.4
   wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
   wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere       → §16.5
 examples/
@@ -334,11 +337,13 @@ The foundational document keeps an honest risk register (§20) and 15 numbered t
 for adversarial review (§20.3). The ones that bear on early building:
 
 - **Learnability cost (§7.5, §20.2.2).** The corpus program's price for a language
-  with a *partial* correctness oracle is the largest unpriced item. Gated by G1, which
-  no model has been measured against yet. M13's harness (`bench/learnability.wy`) is
-  built and runs end to end against a scripted model in CI; the measurement itself,
-  cold and with a one-page language card, comes before anything adds surface: if it
-  misses, §18's response is to simplify the language first.
+  with a *partial* correctness oracle is the largest unpriced item. Gated by G1,
+  measured once (M13, 2026-11-17, `claude-opus-5-5`): **met**, 38 of 38 WyrdBench tasks
+  within five rounds, cold. The price shows in writing new code — cold, 1 of 12
+  authoring tasks right first time and 10 of 12 within five rounds; with a one-page
+  card, 12 of 12 first time — and both cold failures were runtime errors, which carry no
+  repair yet. One model, one run, a suite near its ceiling: the number is a floor to
+  build on, not a settled question ([results](bench/results/README.md)).
 - **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
   convenient without leaking ambient authority is answerable only by writing real
   code. They exist now (M10), in the narrowest form that is still useful — trailing

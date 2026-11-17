@@ -58,18 +58,23 @@
 //! rewrite the file can rewrite it consistently, from any record onward. `verify` finds
 //! every change made without recomputing the links, and a consistent rewrite is caught
 //! only by comparing the head with one kept elsewhere. Signing journals is later work
-//! (Phase 4). The journal holds what replay needs, so it holds what the run read —
+//! (Phase 4). A journal *derived* from a recording — by [`redact`], to publish it
+//! without the account identifiers a server put in its responses — is a different
+//! journal with a different head, and its header names the recording's head and what
+//! was left out. The journal holds what replay needs, so it holds what the run read —
 //! including secrets passed in the environment — and has to be kept as carefully as
 //! they are.
 
 mod chain;
 mod encode;
 mod record;
+mod redact;
 mod replay;
 
 pub use chain::{read, Broken, Journal, Writer, MAGIC};
 pub use encode::{describe, describe_provenance, shown};
 pub use record::{RecordSummary, Recorder, Recording};
+pub use redact::{redact, Redacted};
 pub use replay::{run_config, Divergence, Replay};
 
 use serde::{Deserialize, Serialize};
@@ -80,7 +85,8 @@ use wyrd_eval::Provenance;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Record {
     Blob(Blob),
-    Run(Header),
+    /// Boxed: the header is far larger than the records that follow it.
+    Run(Box<Header>),
     Event(Event),
     End(End),
 }
@@ -121,6 +127,49 @@ pub struct Header {
     /// never in the journal: the program never had them, and replay does not need them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<CredentialNote>,
+    /// Set on a journal derived from a recording by `wyrd journal redact`, and absent on
+    /// a recording: it says which recording this came from and what was left out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted: Option<Redaction>,
+    /// Set on the journal of a process recorded through a session (`libweft`), and
+    /// absent on a Wyrd run's: which SDK recorded it, and the ceiling of what it
+    /// guarantees, which is coarser than a run's (§5.2, §15.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessNote>,
+}
+
+/// A process recorded through an SDK, and what its journal can and cannot vouch for.
+/// The session writes the ceiling, not the SDK: a client cannot claim more than the
+/// session can see (§15.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessNote {
+    /// The SDK that recorded it, with its version: `weft-python 0.1.0`.
+    pub sdk: String,
+    /// What the journal guarantees, row by row of the published ladder (§5.2), each at
+    /// the granularity a session reaches.
+    pub ceiling: Vec<Ceiling>,
+    /// The request budget the session's network had, if it was metered — so a replay is
+    /// held to the same, and refused where the recording was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net_requests: Option<u64>,
+}
+
+/// One row of a ceiling: a guarantee, and the granularity it holds at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ceiling {
+    pub guarantee: String,
+    pub granularity: String,
+}
+
+/// Where a derived journal came from: the head of the recording, and the response
+/// headers left out of every recorded response. Anyone holding the recording can check
+/// the head; the derived journal verifies and replays on its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redaction {
+    /// The head of the recording this journal was derived from.
+    pub from_head: String,
+    /// The response headers left out, lower-cased and sorted.
+    pub dropped_response_headers: Vec<String>,
 }
 
 /// A credential, as a journal or a report names it: which header the host attached, to

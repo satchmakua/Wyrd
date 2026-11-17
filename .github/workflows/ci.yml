@@ -23,6 +23,13 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
+      # The Python SDK's tests run inside `cargo test` (crates/wyrd-cli/tests/python_sdk.rs),
+      # and in CI they are required rather than skipped.
+      - name: Install Python for the SDK's tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Format
         run: cargo fmt --all --check
 

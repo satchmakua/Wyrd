@@ -57,6 +57,15 @@ impl Host for Desk {
 
     fn sleep_ms(&mut self, _ms: u64) {}
 
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
+
     fn provenance(&mut self, provenance: &Provenance) {
         self.told.push(provenance.clone());
     }

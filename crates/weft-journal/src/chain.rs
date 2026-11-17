@@ -273,7 +273,7 @@ impl Builder {
                 let mut refers = vec![header.program.source.clone()];
                 refers.extend(header.env.iter().filter_map(|var| var.value.clone()));
                 self.refers(record, &refers)?;
-                self.header = Some(header);
+                self.header = Some(*header);
             }
             Record::Event(event) => {
                 if self.header.is_none() {

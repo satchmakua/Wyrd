@@ -23,6 +23,7 @@ pub(crate) enum Call<'a> {
     Env(&'a str),
     Clock,
     Sleep(u64),
+    Tool { name: &'a str, args: &'a str },
 }
 
 /// Where a call's payloads go: a recording stores them, a replay needs only their
@@ -59,6 +60,7 @@ impl Call<'_> {
             Call::Env(_) => "env",
             Call::Clock => "clock",
             Call::Sleep(_) => "sleep",
+            Call::Tool { .. } => "tool",
         }
     }
 
@@ -85,6 +87,9 @@ impl Call<'_> {
             Call::Env(name) => json!({ "name": name }),
             Call::Clock => json!({}),
             Call::Sleep(ms) => json!({ "ms": ms }),
+            Call::Tool { name, args } => {
+                json!({ "name": name, "args": payloads.put(args, false) })
+            }
         }
     }
 
@@ -103,6 +108,9 @@ impl Call<'_> {
             Call::Env(name) => format!("read the environment variable `{name}`"),
             Call::Clock => "read the real clock".to_string(),
             Call::Sleep(ms) => format!("wait {ms} ms"),
+            Call::Tool { name, args } => {
+                format!("call the tool `{name}` with {} bytes", args.len())
+            }
         }
     }
 }
@@ -118,6 +126,7 @@ pub(crate) enum Answer<'a> {
     Env(&'a Option<String>),
     Clock(i64),
     Slept,
+    Tool(&'a Result<String, String>),
 }
 
 /// `{"ok": …}` or `{"err": "…"}`.
@@ -150,6 +159,7 @@ impl Answer<'_> {
             }
             Answer::Clock(now) => json!({ "ok": now }),
             Answer::Slept => json!({ "ok": null }),
+            Answer::Tool(result) => either(result, |text| json!(payloads.put(text, false))),
         }
     }
 }
@@ -222,6 +232,10 @@ pub(crate) fn clock(result: &Value, _journal: &Journal) -> Option<i64> {
     result.get("ok")?.as_i64()
 }
 
+pub(crate) fn tool(result: &Value, journal: &Journal) -> Option<Result<String, String>> {
+    decode(result, |ok| blob_text(journal, ok))
+}
+
 pub(crate) fn slept(result: &Value, _journal: &Journal) -> Option<()> {
     result.get("ok")?.is_null().then_some(())
 }
@@ -237,6 +251,10 @@ pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
     let ok = event.result.get("ok");
     match event.op.as_str() {
         "fs.read" | "env" => take(ok),
+        "tool" => {
+            take(event.args.get("args"));
+            take(ok);
+        }
         "fs.write" => take(event.args.get("text")),
         "http" => {
             take(event.args.get("headers"));
@@ -276,7 +294,7 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
         Some(Err(message)) => format!("failed: {message}"),
         Some(Ok(ok)) => match event.op.as_str() {
             "fs.resolve" => plain(ok.as_str().unwrap_or("?")).to_string(),
-            "fs.read" => blob_size(journal, ok.as_str().unwrap_or("")),
+            "fs.read" | "tool" => blob_size(journal, ok.as_str().unwrap_or("")),
             "fs.list" => format!("{} names", ok.as_array().map_or(0, Vec::len)),
             "fs.exists" => if ok.as_bool() == Some(true) {
                 "yes"
@@ -318,6 +336,11 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
         "sleep" => format!(
             "wait {} ms",
             event.args.get("ms").and_then(Value::as_u64).unwrap_or(0)
+        ),
+        "tool" => format!(
+            "call the tool `{}` with {}",
+            arg("name"),
+            blob_size(journal, arg("args"))
         ),
         other => other.to_string(),
     };

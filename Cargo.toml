@@ -18,6 +18,7 @@ members = [
     "crates/wyrd-eval",     # tree-walking interpreter + one-shot effect handlers
     "crates/weft-host",     # the real world behind a run: confined files, HTTP, env, clock
     "crates/weft-journal",  # the journal: record a run, verify it, replay it offline
+    "crates/libweft",       # Weft embedded in a process: a brokered, journaled session (direct mode)
     "crates/wyrd-bench",    # WyrdBench: the learnability harness (§7.1)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
 ]
@@ -47,6 +48,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"
 wyrd-syntax = { path = "crates/wyrd-syntax" }
 wyrd-store = { path = "crates/wyrd-store" }
 wyrd-check = { path = "crates/wyrd-check" }
+libweft = { path = "crates/libweft" }
 wyrd-eval = { path = "crates/wyrd-eval" }
 wyrd-bench = { path = "crates/wyrd-bench" }
 weft-host = { path = "crates/weft-host" }

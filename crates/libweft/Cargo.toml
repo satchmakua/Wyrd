@@ -1,0 +1,20 @@
+[package]
+name = "libweft"
+description = "Weft embedded in a host process: grants, the capability broker, and the journal, in direct mode, for a process in any language."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-eval.workspace = true
+weft-journal.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+weft-host.workspace = true
+
+[lints]
+workspace = true

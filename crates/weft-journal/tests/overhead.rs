@@ -139,6 +139,15 @@ impl Host for Memory {
     }
 
     fn sleep_ms(&mut self, _ms: u64) {}
+
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
 }
 
 /// The program for a workload: `Some(true)` makes requests, `Some(false)` reads
@@ -222,6 +231,7 @@ impl Bench<'_> {
             cwd: self.dir.display().to_string(),
             principal: wyrd_eval::operator(),
             credentials: Vec::new(),
+            process: None,
         }
     }
 

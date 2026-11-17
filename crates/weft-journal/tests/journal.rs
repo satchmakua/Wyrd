@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use weft_journal::{
-    describe, read, run_config, shown, Clock, Definition, Divergence, Journal, Recorder, Recording,
-    Replay,
+    describe, read, redact, run_config, shown, Clock, Definition, Divergence, Journal, Recorder,
+    Recording, Redaction, Replay,
 };
 use wyrd_eval::{
     run_in_world, Grants, Host, HttpRequest, HttpResponse, Run, RunConfig, RuntimeError, Value,
@@ -107,6 +107,15 @@ impl Host for FakeWorld {
         self.slept.push(ms);
         self.now += i64::try_from(ms).unwrap();
     }
+
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
 }
 
 /// A program that does a little of everything: reads a file twice, makes a request
@@ -170,6 +179,7 @@ fn recording(src: &str) -> Recording {
         cwd: "/work".to_string(),
         principal: wyrd_eval::operator(),
         credentials: Vec::new(),
+        process: None,
     }
 }
 
@@ -543,4 +553,115 @@ fn a_real_wait_is_recorded_and_not_waited_again_on_replay() {
     // A program that waits a different time is not the run that was recorded.
     let (divergence, _) = replay(&journal, &src.replace("25", "40"));
     assert!(divergence.is_some(), "a different wait diverges");
+}
+
+#[test]
+fn a_redacted_journal_names_its_recording_and_replays_as_it_does() {
+    // A server that names the account in its answer, as some do.
+    let mut world = FakeWorld::standard();
+    world
+        .responses
+        .get_mut("http://api.example/v1")
+        .expect("the standard response")
+        .headers
+        .push(("X-Org-Id".to_string(), "org-7731".to_string()));
+    let (text, recorded) = record(PROGRAM, &mut world);
+    assert!(
+        text.contains("org-7731"),
+        "the recording keeps what was sent"
+    );
+    let journal = read(&text).unwrap();
+
+    let mut out = Vec::new();
+    let done = redact(&journal, &["x-org-id".to_string()], &mut out).expect("redacted");
+    assert_eq!((done.responses, done.headers), (1, 1));
+    assert_eq!(done.from_head, journal.head);
+    let copy_text = String::from_utf8(out).unwrap();
+    assert!(
+        !copy_text.contains("org-7731"),
+        "the copy holds no trace of it"
+    );
+
+    // The copy is a journal of its own: it verifies, has its own head, and names the
+    // recording it came from.
+    let copy = read(&copy_text).expect("the copy verifies");
+    assert_eq!(copy.head, done.head);
+    assert_ne!(copy.head, journal.head);
+    assert_eq!(
+        copy.header.redacted,
+        Some(Redaction {
+            from_head: journal.head.clone(),
+            dropped_response_headers: vec!["x-org-id".to_string()],
+        })
+    );
+    assert_eq!(copy.events.len(), journal.events.len());
+
+    // And it replays as the recording does.
+    let (divergence, replayed) = replay(&copy, PROGRAM);
+    assert_eq!(divergence, None);
+    let (recorded, replayed) = (recorded.unwrap(), replayed.unwrap());
+    assert_eq!(recorded.value, replayed.value);
+    assert_eq!(recorded.output, replayed.output);
+
+    // Redacted again, it still names the recording, and the list grows.
+    let mut again = Vec::new();
+    let twice = redact(&copy, &["X-Other".to_string()], &mut again).expect("redacted again");
+    assert_eq!(twice.from_head, journal.head);
+    assert_eq!(twice.dropped, vec!["x-org-id", "x-other"]);
+    assert_eq!(twice.responses, 0);
+    assert!(read(&String::from_utf8(again).unwrap()).is_ok());
+}
+
+#[test]
+fn a_tool_call_is_recorded_and_answered_on_replay_without_running() {
+    let mut world = FakeWorld::default();
+    let mut out = Vec::new();
+    let mut recorder = Recorder::start(&mut world, &mut out, recording(PROGRAM)).expect("start");
+    let mut ran = 0;
+    let answer = recorder.tool("summarize", "{\"words\":3}", &mut || {
+        ran += 1;
+        Ok("three words".to_string())
+    });
+    assert_eq!(answer, Ok("three words".to_string()));
+    let failed = recorder.tool("lookup", "{}", &mut || Err("no such entry".to_string()));
+    assert_eq!(failed, Err("no such entry".to_string()));
+    let ended: Result<Run, RuntimeError> = Ok(Run {
+        value: Value::Unit,
+        output: Vec::new(),
+        performances: 2,
+    });
+    recorder.finish(&ended).expect("finish");
+    assert_eq!(ran, 1, "the tool ran once, when it was recorded");
+
+    let journal = read(&String::from_utf8(out).unwrap()).unwrap();
+    let calls: Vec<_> = journal.events.iter().filter(|e| e.op == "tool").collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].args["name"], "summarize");
+    assert!(describe(calls[0], &journal).starts_with("call the tool `summarize`"));
+
+    // Replayed, each call is answered from the record, and nothing runs.
+    let mut replay = Replay::new(&journal);
+    let mut never = || -> Result<String, String> { panic!("a replay runs no tool") };
+    assert_eq!(
+        replay.tool("summarize", "{\"words\":3}", &mut never),
+        Ok("three words".to_string())
+    );
+    assert_eq!(
+        replay.tool("lookup", "{}", &mut never),
+        Err("no such entry".to_string())
+    );
+    assert_eq!(
+        replay.finish(&ended),
+        None,
+        "a faithful replay parts from nothing"
+    );
+
+    // A call with other arguments is not the call that was recorded.
+    let mut replay = Replay::new(&journal);
+    let answer = replay.tool("summarize", "{\"words\":4}", &mut never);
+    assert!(answer.is_err());
+    assert!(
+        replay.halted().is_some(),
+        "the replay stops at the call that differs"
+    );
 }

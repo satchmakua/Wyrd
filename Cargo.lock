@@ -257,6 +257,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
+name = "libweft"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "weft-host",
+ "weft-journal",
+ "wyrd-eval",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -663,6 +673,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libweft",
  "serde",
  "serde_json",
  "weft-host",

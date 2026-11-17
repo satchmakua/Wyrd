@@ -10,7 +10,8 @@ use wyrd_eval::{Host, HttpRequest, HttpResponse, Provenance, Run, RuntimeError};
 use crate::chain::{blob_hash, Writer};
 use crate::encode::{Answer, Call, Payloads};
 use crate::{
-    Clock, CredentialNote, Definition, End, EnvVar, Event, Header, PrincipalRecord, Program, Record,
+    Clock, CredentialNote, Definition, End, EnvVar, Event, Header, PrincipalRecord, ProcessNote,
+    Program, Record,
 };
 
 /// What a recording's header says: the program and what it runs under. The caller
@@ -39,6 +40,8 @@ pub struct Recording {
     pub principal: wyrd_eval::Principal,
     /// The credentials the host attaches, by name only.
     pub credentials: Vec<CredentialNote>,
+    /// For a process recorded through a session: which SDK, and its ceiling.
+    pub process: Option<ProcessNote>,
 }
 
 /// What a finished recording holds.
@@ -99,7 +102,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             };
             env.push(EnvVar { name, value });
         }
-        writer.write(&Record::Run(Header {
+        writer.write(&Record::Run(Box::new(Header {
             wyrd: recording.wyrd,
             recorded_at_ms: recording.recorded_at_ms,
             program: Program {
@@ -116,7 +119,9 @@ impl<H: Host, W: Write> Recorder<H, W> {
             cwd: recording.cwd,
             principal: Some(PrincipalRecord::of(&recording.principal)),
             credentials: recording.credentials,
-        }))?;
+            redacted: None,
+            process: recording.process,
+        })))?;
         writer.flush()?;
         Ok(Recorder {
             inner,
@@ -270,6 +275,17 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     fn sleep_ms(&mut self, ms: u64) {
         self.inner.sleep_ms(ms);
         self.note(&Call::Sleep(ms), &Answer::Slept);
+    }
+
+    fn tool(
+        &mut self,
+        name: &str,
+        args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        let answer = self.inner.tool(name, args, run);
+        self.note(&Call::Tool { name, args }, &Answer::Tool(&answer));
+        answer
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

@@ -160,6 +160,23 @@ pub trait Host {
     /// Wait `ms` milliseconds of real time. A host with no real clock returns at once.
     fn sleep_ms(&mut self, ms: u64);
 
+    /// Run one of an embedding process's own tools — code the broker cannot see
+    /// into — named `name` and given `args`, and give back what it answered. A live
+    /// host runs it; a recording host writes the call and its answer down; a
+    /// replaying host answers from the record and runs nothing (§15.4). A Wyrd run
+    /// never calls this: it is how a session embedding Weft journals a process's
+    /// calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns the tool's own failure, or why a replay could not answer it.
+    fn tool(
+        &mut self,
+        name: &str,
+        args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String>;
+
     /// The provenance of the interactions that follow, until the next call to this. A
     /// host that keeps no record ignores it.
     fn provenance(&mut self, _provenance: &Provenance) {}
@@ -212,6 +229,15 @@ impl<H: Host + ?Sized> Host for &mut H {
 
     fn sleep_ms(&mut self, ms: u64) {
         (**self).sleep_ms(ms);
+    }
+
+    fn tool(
+        &mut self,
+        name: &str,
+        args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        (**self).tool(name, args, run)
     }
 
     fn provenance(&mut self, provenance: &Provenance) {
@@ -268,4 +294,13 @@ impl Host for NoWorld {
     }
 
     fn sleep_ms(&mut self, _ms: u64) {}
+
+    fn tool(
+        &mut self,
+        _name: &str,
+        _args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        run()
+    }
 }
