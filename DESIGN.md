@@ -44,7 +44,9 @@ today (§1.5, Appendix A): an agent submits a patch; the compiler **rejects** it
 exceeding its caller's capability; the agent revises **from the diagnostic alone**;
 the accepted patch carries discharged obligations and a full authorship record; it
 runs, every interaction journaled; on another machine `wyrd replay` reproduces the
-run exactly and `wyrd why` answers the full causal chain for any output.
+run exactly and `wyrd why` answers the full causal chain for any output. (Since M12,
+`why` answers at run level — everything that could have contributed, an upper bound;
+which bytes actually flowed into an output needs labels, Phase 4.)
 
 > **The line that defines the discipline (§1.3):** Wyrd guarantees machine-written
 > code is **bounded, auditable, and replayable**. It does **not** guarantee it is
@@ -212,7 +214,13 @@ The load-bearing data structures, all rooted in content addressing:
   by hash and offset, §6.3); line/column derived only for rendering.
 - **`Diagnostic` / `Repair`** (`wyrd-syntax`) — diagnostics are **structured values
   first, prose second** (§6.3). Stable codes are a compatibility surface, versioned
-  like an ABI (§19.1). Every rejection that has a mechanical fix carries a `Repair`.
+  like an ABI (§19.1). Every rejection that has a mechanical fix carries a `Repair`. A
+  runtime error is one too: a code (`W30xx`, or `W21xx` for authority refused at run
+  time), its span, and a repair the runtime names from the value it was handed where
+  one can be named — a map's method for `insert`, `sorted` for `sort` on a temporary,
+  `.unwrap()`, `.unwrap_or(…)`, or `?` for an `Option` where its contents were meant
+  ([ADR-0009](docs/adr/0009-runtime-errors-as-diagnostics.md)). Where no edit is
+  certain, none is offered: a wrong repair costs more than none.
 - **The AST and canonical form** (`wyrd-syntax`) — one canonical rendering per tree
   (§6.1); a definition's hash is taken over its tree with locals erased to `#N`
   placeholders, so renaming a local never changes it (§6.2).
@@ -242,11 +250,21 @@ The load-bearing data structures, all rooted in content addressing:
   on its receiver's type, which is unknown until there is a type checker, and a value
   from outside the module may have methods this module cannot see; so an unknown
   method is rejected (`W0208`) only when the method meant can be named.
+- **What a call gives back** (`wyrd-check`) — each prelude row says whether a call gives
+  back nothing, an `Option`, a `Result`, or a value, and the checker relies on it where
+  every candidate by a name agrees: `x = x.set(…)` keeps the nothing an in-place method
+  gives back (`W0210`), and `m.get(k).to_str()` or `"n: " ++ m.get(k)` renders an
+  `Option` as `Some(…)` (`W0211`). A parameter's declared type, or a `let` of a list, a
+  map, or a literal, narrows the candidates to that kind's. A function literal may
+  declare parameter types, `-> T`, and a `uses` row, checked as a named function's is.
 - **Other languages' habits** — data, like the prelude: a table of names other
   languages use for Wyrd's (`print` → `io.print`, `null` → `None`, `len(xs)` →
   `xs.len()`, `.length()` → `.len()`) drives the resolver's repairs, and the parser
-  reads `let mut`, `=>`, `::`, map literals, and `import` as the Wyrd form they mean
-  (`W0104`), so each habit is one diagnostic with one exact repair rather than a cascade.
+  reads `let mut`, `=>`, `::`, map literals, `import`, a body written `= expr`, `;`, and
+  `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)` when assigned to) as the Wyrd form they
+  mean (`W0104`), so each habit is one diagnostic with one exact repair rather than a
+  cascade. A tree with only such habits in it is whole, so it is checked in the same
+  pass: a model hears about `let mut` and a misnamed method in one round, not two.
 - **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
   the broker, which enforces attenuation, metering, and revocation (§9.4). Every check
   walks from the capability to its root, and an operation goes ahead only if every
@@ -283,7 +301,11 @@ The load-bearing data structures, all rooted in content addressing:
   re-derived is recorded (§13.2): the seed and virtual clock are in the header, and
   where a path points as written is recomputed
   ([ADR-0005](docs/adr/0005-journal-format.md)). Each event also names the principal it
-  was done as, and replay holds a run to it.
+  was done as, and replay holds a run to it. It names, too, the calls that led to it and
+  the definitions that ran since the event before; replay ignores both, and `wyrd why`
+  unions them into the answer for any output — the code that ran before it, each
+  definition's author from the store, the observations before it, and the capability's
+  lineage (§1.5 beat 5, at run level: an upper bound until labels arrive in Phase 4).
 - **Principals** (`wyrd-store`, §9.5) — `human:`, `service:`, `agent:`, or
   `model:name@version`, with the principal each was derived from; written root first,
   `human:satchel/agent:patchbot`. A principal's id is a BLAKE3 hash over its parent's
@@ -338,12 +360,14 @@ for adversarial review (§20.3). The ones that bear on early building:
 
 - **Learnability cost (§7.5, §20.2.2).** The corpus program's price for a language
   with a *partial* correctness oracle is the largest unpriced item. Gated by G1,
-  measured once (M13, 2026-11-17, `claude-opus-5-5`): **met**, 38 of 38 WyrdBench tasks
-  within five rounds, cold. The price shows in writing new code — cold, 1 of 12
-  authoring tasks right first time and 10 of 12 within five rounds; with a one-page
-  card, 12 of 12 first time — and both cold failures were runtime errors, which carry no
-  repair yet. One model, one run, a suite near its ceiling: the number is a floor to
-  build on, not a settled question ([results](bench/results/README.md)).
+  measured twice with `claude-opus-5-5`, **met** both times. The first (M13): 38 of 38
+  WyrdBench tasks within five rounds, cold; the price showed in writing new code — cold,
+  1 of 12 authoring tasks right first time and 10 of 12 within five, the two failures
+  runtime errors that carried no repair then; with a one-page card, 12 of 12 first time.
+  M13.5 repaired what it found, and the second: 49 of 49 within three rounds, cold, and
+  12 of 12 authoring tasks within five ([results](bench/results/README.md)). One model,
+  one run each, a suite near its ceiling: the number is a floor to build on, not a
+  settled question.
 - **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
   convenient without leaking ambient authority is answerable only by writing real
   code. They exist now (M10), in the narrowest form that is still useful — trailing
@@ -370,7 +394,11 @@ for adversarial review (§20.3). The ones that bear on early building:
   (§13.4 wants a runtime key; journal signing is Phase 4). The file holds
   the secrets replay needs, so it is as sensitive as they are; a secret a program puts
   in a URL, a body, or its output is recorded as ordinary text. A journal replays on
-  the operating system that recorded it. Recording costs about 8 µs per interaction
+  the operating system that recorded it, and with the toolchain that recorded it: replay
+  runs the program again, so a program whose computation a later interpreter answers
+  differently — a harness that asks `wyrd.check` for the diagnostics it sends a model —
+  asks different questions, and replay stops where it parts. A journal does not yet
+  name the toolchain that wrote it. Recording costs about 8 µs per interaction
   with no I/O underneath and 16–24 µs alongside real I/O: +7.6% on HTTP over loopback
   and +23% on small local file reads, which misses G3's low-single-digit target for
   sub-millisecond local I/O. By arithmetic from the cost per interaction, not by

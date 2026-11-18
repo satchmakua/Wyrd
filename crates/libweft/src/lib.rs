@@ -171,8 +171,8 @@ impl<H: Host> Session<H> {
                 host.provenance(&Provenance {
                     operation: "grant".to_string(),
                     target: format!("{kind}={}", grant.path),
-                    authority: Vec::new(),
                     principal: principal.clone(),
+                    ..Provenance::default()
                 });
                 let resolved = host.fs_resolve(&grant.path);
                 if let Some(reason) = host.halted() {
@@ -524,11 +524,13 @@ impl<H: Host> Session<H> {
     /// process named, the capability's lineage, and who is acting (§13.4).
     fn tell(&mut self, operation: &str, target: &str, capability: Option<CapId>) {
         let authority = capability.map_or_else(Vec::new, |id| self.broker.lineage(id));
+        // A process's calls between operations are its own, unseen: no call chain.
         self.host.provenance(&Provenance {
             operation: operation.to_string(),
             target: target.to_string(),
             authority,
             principal: self.principal.to_string(),
+            ..Provenance::default()
         });
     }
 }

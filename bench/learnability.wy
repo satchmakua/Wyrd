@@ -198,15 +198,25 @@ fn first_prompt(task: Map, original: Map) -> Str {
     let source = task.get_or("source", "").trim()
     if task.get_or("kind", "repair") == "author" {
         "Fill in every hole (`= ???`) in this Wyrd module so that " ++ task.get_or("spec", "") ++ " Keep every signature as it is.\n\n```wyrd\n" ++ source ++ "\n```"
+    } else if task.contains("expected") {
+        // A fault that shows only when the program runs: it checks, and `main` stops.
+        let ran = match wyrd.run(source, "main") {
+            Err(failure) -> "\n\nIt checks, but running `main` fails. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```",
+            Ok(_) -> "",
+        }
+        "Make this Wyrd program pass the compiler's checks and run, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```" ++ ran
     } else {
         "Make this Wyrd program pass the compiler's checks, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```"
     }
 }
 
 // What a candidate still gets wrong, as feedback for the next round; empty when it
-// converges: it checks cleanly, keeps every definition the task had, adds no hole (a
-// repair) or fills every hole (an authoring task), and — where the task states one —
-// produces the expected result in a world that grants nothing.
+// converges: it checks cleanly, keeps every definition the task had, makes none of them a
+// hole (a repair — though it may declare a hole for a definition the program never had,
+// the compiler's own repair for an undefined name) or fills every hole (an authoring
+// task), and — where the task states one — produces the expected result in a world that
+// grants nothing. A runtime error reaches the model as the runtime's diagnostic, with
+// its repair.
 fn problems(task: Map, original: Map, candidate: Str) -> List {
     let checked = wyrd.check(candidate)
     var found = []
@@ -219,8 +229,18 @@ fn problems(task: Map, original: Map, candidate: Str) -> List {
     if kind == "author" && holes > 0 {
         found.push("It still has " ++ holes ++ " hole(s) (`= ???`) to fill.")
     }
-    if kind != "author" && holes > original.get_or("holes", 0) {
-        found.push("It has more holes (`= ???`) than it started with.")
+    if kind != "author" {
+        let had = original.get_or("definitions", [])
+        let open = original.get_or("hole_names", [])
+        var emptied = []
+        for name in checked.get_or("hole_names", []) {
+            if had.contains(name) && !open.contains(name) {
+                emptied.push(name)
+            }
+        }
+        if emptied.len() > 0 {
+            found.push("These definitions were made holes (`= ???`): " ++ emptied.join(", ") ++ ". Keep what each one does.")
+        }
     }
     var missing = []
     let defined = checked.get_or("definitions", [])
@@ -232,9 +252,9 @@ fn problems(task: Map, original: Map, candidate: Str) -> List {
     if missing.len() > 0 {
         found.push("These definitions are missing: " ++ missing.join(", ") ++ ".")
     }
-    if found.len() == 0 && kind == "author" {
+    if found.len() == 0 && (kind == "author" || task.contains("expected")) {
         match wyrd.run(candidate, "main") {
-            Err(why) -> found.push("Running `main` failed: " ++ why),
+            Err(failure) -> found.push("Running `main` failed. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```"),
             Ok(ran) -> {
                 if ran.get_or("value", "") != task.get_or("expected", "") {
                     found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, which is not what the specification asks for.")
@@ -513,6 +533,7 @@ fn report_of(config: Map, inputs: Map, trials: List, spent: Int, stop: Str, star
         ["condition_order", config.get_or("conditions", ["cold"])],
         ["suite", inputs.get_or("suite", Map.new())],
         ["card", inputs.get_or("card", Map.new())],
+        ["rules", rules()],
         ["measured_on", date_of(started)],
         ["started_at_ms", started],
         ["finished_at_ms", finished],
@@ -588,6 +609,16 @@ fn row(name: Str, tally: Map) -> Str {
     "| " ++ name ++ " | " ++ attempted ++ " | " ++ percent(tally.get_or("converged_within_1", 0), attempted) ++ " | " ++ percent(tally.get_or("converged_within_3", 0), attempted) ++ " | " ++ percent(tally.get_or("converged_within_5", 0), attempted) ++ " | " ++ tally.get_or("unfinished", 0) ++ " |"
 }
 
+// When a trial converges, and what the model is told: stated in the report, so a
+// measurement says what it measured.
+fn rules() -> List {
+    [
+        "A repair task converges when its program checks, keeps every definition it had, and makes none of them a hole; it may declare a hole for a definition it never had, the compiler's own repair for an undefined name (W0207). A repair task whose fault shows only when it runs also has main return the expected value.",
+        "An authoring task converges when its program checks, fills every hole, keeps every definition, and main returns the expected value in a world that grants nothing.",
+        "Feedback is the compiler's diagnostics, each with its repair; a runtime error is sent as the runtime's diagnostic, with its repair where one can be named.",
+    ]
+}
+
 fn markdown(report: Map) -> Str {
     let suite = report.get_or("suite", Map.new())
     let card = report.get_or("card", Map.new())
@@ -596,7 +627,7 @@ fn markdown(report: Map) -> Str {
         "",
         "Model `" ++ report.get_or("model", "") ++ "` (answered by `" ++ report.get_or("answered_by", []).join("`, `") ++ "`), effort `" ++ report.get_or("effort", "") ++ "`, up to " ++ report.get_or("rounds", 5) ++ " rounds per task, measured " ++ report.get_or("measured_on", "") ++ " (UTC). A round is one program the model submits; round 1 is its first answer.",
         "",
-        "Suite `" ++ suite.get_or("path", "") ++ "` (" ++ suite.get_or("tasks", 0) ++ " tasks), BLAKE3 `" ++ suite.get_or("blake3", "") ++ "`; card BLAKE3 `" ++ card.get_or("blake3", "") ++ "`. The run's journal names the same bytes by the same hashes, and replaying it reproduces this report.",
+        "Suite `" ++ suite.get_or("path", "") ++ "` (" ++ suite.get_or("tasks", 0) ++ " tasks), BLAKE3 `" ++ suite.get_or("blake3", "") ++ "`; card BLAKE3 `" ++ card.get_or("blake3", "") ++ "`. The run's journal names the same bytes by the same hashes, and replaying it with the toolchain that recorded it reproduces this report: replay runs the harness again, and the compiler's answers are part of what it asks the model.",
         "",
         "**G1:** " ++ report.get_or("g1", ""),
         "",
@@ -642,6 +673,12 @@ fn markdown(report: Map) -> Str {
     lines.push("Answers cut off at the output limit (" ++ report.get_or("max_tokens", 0) ++ " tokens): " ++ report.get_or("truncated", 0) ++ ".")
     if report.get_or("stopped", "") != "" {
         lines.push("Stopped early: " ++ report.get_or("stopped", "") ++ ".")
+    }
+    lines.push("")
+    lines.push("The rules:")
+    lines.push("")
+    for rule in report.get_or("rules", []) {
+        lines.push("- " ++ rule)
     }
     lines.join("\n")
 }

@@ -20,12 +20,16 @@ fn export() {
     let tasks: Vec<Json> = TASKS
         .iter()
         .map(|task| {
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "name": task.name,
                 "kind": "repair",
                 "category": task.category,
                 "source": task.source,
-            })
+            });
+            if let Some(expected) = task.expected {
+                row["expected"] = expected.into();
+            }
+            row
         })
         .collect();
     println!("{}", serde_json::to_string_pretty(&tasks).unwrap());
@@ -40,7 +44,8 @@ fn suite() -> Vec<Json> {
 
 #[test]
 fn the_suite_holds_every_wyrdbench_task_as_written() {
-    let repair: Vec<(String, String, String)> = suite()
+    type Row = (String, String, String, Option<String>);
+    let repair: Vec<Row> = suite()
         .iter()
         .filter(|task| task["kind"] == "repair")
         .map(|task| {
@@ -48,10 +53,11 @@ fn the_suite_holds_every_wyrdbench_task_as_written() {
                 task["name"].as_str().unwrap().to_string(),
                 task["category"].as_str().unwrap().to_string(),
                 task["source"].as_str().unwrap().to_string(),
+                task["expected"].as_str().map(str::to_string),
             )
         })
         .collect();
-    let bench: Vec<(String, String, String)> = TASKS
+    let bench: Vec<Row> = TASKS
         .iter()
         .map(|task| {
             (
@@ -62,6 +68,7 @@ fn the_suite_holds_every_wyrdbench_task_as_written() {
                     .unwrap()
                     .to_string(),
                 task.source.to_string(),
+                task.expected.map(str::to_string),
             )
         })
         .collect();

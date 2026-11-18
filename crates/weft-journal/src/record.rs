@@ -206,6 +206,12 @@ impl<H: Host, W: Write> Recorder<H, W> {
             output,
             performances,
             duration_us,
+            // What the interpreter said ran after its last operation, if it said.
+            ran: if self.provenance.operation == "end" {
+                self.provenance.ran.clone()
+            } else {
+                Vec::new()
+            },
         }))?;
         self.writer.flush()?;
         let summary = RecordSummary {

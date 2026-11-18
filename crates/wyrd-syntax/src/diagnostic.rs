@@ -40,9 +40,10 @@ pub mod codes {
     pub const INVALID_ASSIGN_TARGET: &str = "W0103";
     /// Another language's syntax for something Wyrd writes differently: `let mut`
     /// (`var`), `=>` in an arm (`->`), `::` in a path (`.`), a map literal
-    /// (`Map.from`), `import` (`use`, or nothing for the prelude). The parser reads it as
-    /// the Wyrd form, so it is reported once rather than as a cascade, and the repair
-    /// rewrites it.
+    /// (`Map.from`), `import` (`use`, or nothing for the prelude), a body written
+    /// `= expr` (a block), a `;` (nothing), `xs[i]` (`xs.get(i).unwrap()`, or `set` when
+    /// assigned to). The parser reads it as the Wyrd form, so it is reported once rather
+    /// than as a cascade, and the repair rewrites it.
     pub const FOREIGN_SYNTAX: &str = "W0104";
 
     // --- Resolver & checker (W02xx) ---
@@ -81,6 +82,15 @@ pub mod codes {
     /// effect (`random.next_float`), or a declared enum (`Risk.Lw`). The repair names
     /// the closest member.
     pub const UNKNOWN_MEMBER: &str = "W0209";
+    /// The nothing a method that changes its receiver in place gives back, assigned
+    /// back over that receiver: `counts = counts.set(k, v)` leaves `counts` as `()`.
+    /// The repair drops the assignment and keeps the call.
+    pub const IN_PLACE_RESULT_ASSIGNED: &str = "W0210";
+    /// An `Option` or a `Result` turned into text straight from the call that gives it
+    /// — `m.get(k).to_str()`, `"n: " ++ m.get(k)` — which renders `Some(…)` rather than
+    /// the value. The repair takes the value out: `?` where the function itself gives
+    /// back the same kind, `.unwrap()` otherwise.
+    pub const WRAPPED_AS_TEXT: &str = "W0211";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is
@@ -97,6 +107,48 @@ pub mod codes {
     /// trust changes hands, authority is passed as an argument, in plain sight. The
     /// repair writes the argument out.
     pub const GRANT_CROSSES_PRINCIPAL: &str = "W2109";
+    /// The broker refused an operation while the program ran: past a narrowed limit,
+    /// past a meter, after a revocation, or outside the operator's grant. When the
+    /// operator's grant is what refused, the repair is the flag that would permit it —
+    /// offered, never assumed, since what a run may touch is their decision.
+    pub const DENIED_AT_RUN_TIME: &str = "W2110";
+    /// Something a principal may not do (§9.5): act as one that is neither itself nor
+    /// derived from it, revoke one it did not derive, or act once revoked.
+    pub const PRINCIPAL_REFUSED: &str = "W2111";
+
+    // --- Run time (W30xx) ---
+    // A run that stops is reported as a diagnostic too: a code, the span that raised
+    // it, and a repair wherever one can be named (§6.3). The runtime knows what the
+    // checker could not — the value a call was made on — and names the edit from it.
+    /// A runtime error of no more specific class.
+    pub const RUNTIME_ERROR: &str = "W3000";
+    /// A method the value it was called on does not have. The repair renames the call
+    /// to that kind's method for it: another language's name for one (a map's
+    /// `insert` is `set`), or a close spelling.
+    pub const NO_SUCH_METHOD: &str = "W3001";
+    /// A method that changes its receiver in place, called on a value that is not a
+    /// variable, so the change would be lost: `items.keys().sort()`. The repair calls
+    /// the method that gives back a changed copy instead (`sorted`, `reversed`).
+    pub const IN_PLACE_ON_A_VALUE: &str = "W3002";
+    /// An `Option` or a `Result` where the value inside it was meant: an operand, the
+    /// receiver of its contents' method, the owner of a field. The repair takes the
+    /// value out: `?` where the function itself gives back the same kind, `.unwrap()`
+    /// where there is a value, a default of the kind needed where there is none.
+    pub const WRAPPED_VALUE_USED: &str = "W3003";
+    /// A field the value does not have.
+    pub const NO_SUCH_FIELD: &str = "W3004";
+    /// An operator applied to values it does not take: `"a" - 1`.
+    pub const BAD_OPERANDS: &str = "W3005";
+    /// Integer arithmetic that overflowed, or a division by zero. Arithmetic is
+    /// checked: a wrong program fails where it went wrong, never with a wrapped value.
+    pub const ARITHMETIC: &str = "W3006";
+    /// A call with the wrong number of arguments.
+    pub const ARITY_AT_RUN_TIME: &str = "W3007";
+    /// A `match` whose arms do not cover the value it was given.
+    pub const NO_MATCHING_ARM: &str = "W3008";
+    /// The run used its budget of evaluation steps, or nested deeper than its stack:
+    /// a long run or a loop that never ends, which the budget alone cannot tell apart.
+    pub const RUN_LIMIT: &str = "W3009";
 }
 
 /// How serious a diagnostic is.

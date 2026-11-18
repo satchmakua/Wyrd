@@ -30,7 +30,7 @@ fn error(message: impl Into<String>) -> EvalError {
 }
 
 /// The receiver kind a value presents to method lookup.
-fn receiver_of(value: &Value) -> Option<Receiver> {
+pub(crate) fn receiver_of(value: &Value) -> Option<Receiver> {
     Some(match value {
         Value::Str { .. } => Receiver::Str,
         Value::List { .. } => Receiver::List,

@@ -51,15 +51,64 @@ pub const MAX_ROUNDS: usize = 5;
 
 /// Every diagnostic a source produces — lexical, syntactic, and checker.
 ///
-/// A parse failure short-circuits the checker: rows computed over a partial tree are
-/// not meaningful, and reporting them would imply a check that did not happen.
+/// A parse failure that left a gap short-circuits the checker: rows computed over a
+/// partial tree are not meaningful, and reporting them would imply a check that did
+/// not happen. A habit read as the Wyrd form it means leaves the tree whole, and is
+/// checked with it ([`wyrd_syntax::Parsed::is_whole`]).
 #[must_use]
 pub fn diagnose(source: &str) -> Vec<Diagnostic> {
     let parsed = parse(source);
-    if !parsed.diagnostics.is_empty() {
+    if !parsed.is_whole() {
         return parsed.diagnostics;
     }
-    wyrd_check::check_module(&parsed.module).diagnostics
+    let mut found = parsed.diagnostics;
+    found.extend(wyrd_check::check_module(&parsed.module).diagnostics);
+    found.sort_by_key(|d| (d.span.start, d.span.end));
+    found
+}
+
+/// What `main` gives back when `source` runs as `wyrd.run` runs it: checked, then run
+/// with nothing granted, seed 0, the virtual clock, and a bounded number of steps. The
+/// value as text, or the runtime error that stopped it.
+///
+/// # Errors
+///
+/// The runtime error that stopped `main`.
+pub fn run_main(source: &str) -> Result<String, wyrd_eval::RuntimeError> {
+    let parsed = parse(source);
+    let checked = wyrd_check::check_module(&parsed.module);
+    let config = wyrd_eval::RunConfig {
+        step_limit: 1_000_000,
+        effect_bound: checked
+            .effects_of("main")
+            .map(|row| row.to_vec().into_iter().collect()),
+        ..wyrd_eval::RunConfig::default()
+    };
+    wyrd_eval::run_in_world(&parsed.module, "main", config, &mut wyrd_eval::NoWorld)
+        .map(|run| run.value.to_string())
+}
+
+/// What `source` still gets wrong as `task`: its diagnostics, and — for a task that
+/// states what `main` returns — once it checks, the runtime's diagnostic if `main` stops.
+#[must_use]
+pub fn diagnose_task(task: &Task, source: &str) -> Vec<Diagnostic> {
+    let found = diagnose(source);
+    if !found.is_empty() || task.expected.is_none() {
+        return found;
+    }
+    match run_main(source) {
+        Err(failure) => vec![failure.diagnostic()],
+        Ok(_) => Vec::new(),
+    }
+}
+
+/// Whether `source` is done as `task`: nothing to report, and `main` returns what the
+/// task expects, where it states that.
+fn done(task: &Task, source: &str, current: &[Diagnostic]) -> bool {
+    current.is_empty()
+        && task
+            .expected
+            .is_none_or(|expected| run_main(source).is_ok_and(|value| value == expected))
 }
 
 /// Apply a repair to `source`, returning the edited text.
@@ -145,7 +194,7 @@ impl BenchReport {
 #[must_use]
 pub fn run_task(task: &Task) -> (TaskOutcome, usize, usize) {
     let mut source = task.source.to_string();
-    let first = diagnose(&source);
+    let first = diagnose_task(task, &source);
     let initial_diagnostics = first.len();
     let initial_with_repair = first.iter().filter(|d| d.repair.is_some()).count();
     let codes: Vec<String> = first.iter().map(|d| d.code.to_string()).collect();
@@ -165,7 +214,7 @@ pub fn run_task(task: &Task) -> (TaskOutcome, usize, usize) {
         }
         source = next_source;
         rounds += 1;
-        current = diagnose(&source);
+        current = diagnose_task(task, &source);
         seen_total += current.len();
         seen_with_repair += current.iter().filter(|d| d.repair.is_some()).count();
     }
@@ -177,7 +226,7 @@ pub fn run_task(task: &Task) -> (TaskOutcome, usize, usize) {
         initial_diagnostics,
         initial_with_repair,
         rounds,
-        converged: current.is_empty(),
+        converged: done(task, &source, &current),
         codes,
     };
     (outcome, seen_total, seen_with_repair)
@@ -279,6 +328,17 @@ mod tests {
         let fixed = apply_repair(source, repair);
         assert_ne!(fixed, source);
         assert!(diagnose(&fixed).len() < diags.len(), "it should help");
+    }
+
+    #[test]
+    fn a_habit_and_a_misnamed_method_are_reported_in_the_same_round() {
+        // Cold G1, word-counts, round 1: `let mut` (the parser) and
+        // `split_whitespace` (the checker) used to take a round each.
+        let found = diagnose(
+            "module m\nfn f(text: Str) -> List {\n    let mut words = text.split_whitespace()\n    words\n}",
+        );
+        let codes: Vec<&str> = found.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["W0104", "W0208"], "{found:#?}");
     }
 
     #[test]

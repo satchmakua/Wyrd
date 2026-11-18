@@ -430,3 +430,144 @@ fn a_function_literal_is_an_ordinary_value_in_any_position() {
     };
     assert!(matches!(*callee, Expr::Closure { .. }), "{callee:#?}");
 }
+
+#[test]
+fn an_expression_body_is_read_as_a_block_and_repaired_to_one() {
+    let fixed =
+        repair_foreign("module m\nfn double(x: Int) -> Int = x * 2\nfn main() { double(2) }");
+    assert!(
+        fixed.contains("fn double(x: Int) -> Int { x * 2 }"),
+        "{fixed}"
+    );
+    // A multi-line expression stays whole, and nothing after it cascades.
+    let fixed = repair_foreign(
+        "module m\nfn area(s: Shape) -> Int = match s {\n    Shape.Square(n) -> n * n,\n}\nfn main() { 1 }",
+    );
+    assert!(fixed.contains("-> Int { match s {"), "{fixed}");
+    // `= { … }`: the block was the body already; only the `=` goes.
+    let fixed = repair_foreign("module m\nfn f() -> Int = { 1 }");
+    assert!(fixed.contains("fn f() -> Int { 1 }"), "{fixed}");
+    // A hole is still a hole.
+    let parsed = parse("module m\nfn f() -> Int = ???");
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+}
+
+#[test]
+fn a_semicolon_is_reported_as_the_habit_it_is() {
+    let fixed = repair_foreign("module m\nfn f() -> Int {\n    let x = 1;\n    x\n}");
+    assert!(fixed.contains("let x = 1\n"), "{fixed}");
+    let parsed = parse("module m\nfn f() {\n    g();\n    h();\n}");
+    assert_eq!(
+        parsed.diagnostics.len(),
+        2,
+        "one each: {:#?}",
+        parsed.diagnostics
+    );
+    assert!(parsed.diagnostics[0].message.contains("there is no `;`"));
+}
+
+#[test]
+fn indexing_is_read_as_get_and_unwrap_and_assigning_one_as_set() {
+    let fixed = repair_foreign("module m\nfn first(xs: List) -> Int { xs[0] }");
+    assert!(fixed.contains("{ xs.get(0).unwrap() }"), "{fixed}");
+    // What `var best = points[0]` used to parse as, two statements, it no longer does.
+    let parsed = parse("module m\nfn f(points: List) {\n    var best = points[0]\n    best\n}");
+    assert_eq!(parsed.diagnostics.len(), 1, "{:#?}", parsed.diagnostics);
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("expected a fn with a block body");
+    };
+    assert_eq!(block.stmts.len(), 1, "one statement: {:#?}", block.stmts);
+    assert!(
+        matches!(
+            &block.stmts[0],
+            Stmt::Let {
+                value: Expr::Call { .. },
+                ..
+            }
+        ),
+        "{:#?}",
+        block.stmts[0]
+    );
+    let fixed =
+        repair_foreign("module m\nfn f() {\n    var m = Map.new()\n    m[\"k\"] = 1\n    m\n}");
+    assert!(fixed.contains("    m.set(\"k\", 1)\n"), "{fixed}");
+    let fixed = repair_foreign("module m\nfn f(var m: Map) {\n    m[\"k\"] += 1\n}");
+    assert!(
+        fixed.contains("m.set(\"k\", m.get(\"k\").unwrap() + 1)"),
+        "{fixed}"
+    );
+    // A `[` that starts a line is a list, as a `(` that starts one is a new statement.
+    let (stmts, _) = body_stmts("module m\nfn f() {\n    g()\n    [1, 2]\n}");
+    assert_eq!(stmts.len(), 1, "{stmts:#?}");
+}
+
+#[test]
+fn a_function_literal_takes_types_a_return_and_a_row() {
+    let src = "module m\nfn f(xs: List) uses { io.print } {\n    xs.map(fn(x: Int) -> Int uses { io.print } {\n        io.print(x.to_str())\n        x\n    })\n}";
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("expected a fn");
+    };
+    let Some(Expr::Call { args, .. }) = block.tail.as_deref() else {
+        panic!("expected a call");
+    };
+    let Expr::Closure {
+        uses,
+        uses_span,
+        ret,
+        ..
+    } = &args[0].value
+    else {
+        panic!("expected a literal");
+    };
+    assert_eq!(uses.len(), 1);
+    assert!(uses_span.is_some() && ret.is_some());
+}
+
+#[test]
+fn a_tree_with_only_habits_in_it_is_whole_and_one_with_a_gap_is_not() {
+    // Read as the Wyrd forms they mean: the tree is the repaired program's.
+    let habits = parse("module m\nfn f() -> Int {\n    let mut x = 1;\n    x\n}");
+    assert_eq!(habits.diagnostics.len(), 2, "{:#?}", habits.diagnostics);
+    assert!(habits.is_whole());
+    // Recovery filled a gap: checking around it would report on code that is not there.
+    let gap = parse("module m\nfn f() { g(1 }");
+    assert!(gap.has_errors() && !gap.is_whole());
+    assert!(parse("module m\nfn f() { 1 }").is_whole());
+}
+
+#[test]
+fn a_hole_left_out_before_the_next_item_is_still_a_missing_hole() {
+    // `=` and then a new line that starts the next function: not an expression body.
+    let parsed = parse("module m\nfn f() -> Int =\nfn g() -> Int { 1 }");
+    assert_eq!(parsed.diagnostics.len(), 1, "{:#?}", parsed.diagnostics);
+    assert_eq!(parsed.diagnostics[0].code, "W0100");
+    assert_eq!(parsed.module.items.len(), 2);
+}
+
+#[test]
+fn a_semicolon_before_the_closing_brace_leaves_the_value_where_the_repair_puts_it() {
+    let parsed = parse("module m\nfn f() -> Int {\n    let x = 1;\n    x;\n}");
+    assert!(parsed.is_whole(), "{:#?}", parsed.diagnostics);
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("expected a fn with a block body");
+    };
+    assert_eq!(block.stmts.len(), 1, "{:#?}", block.stmts);
+    assert!(
+        matches!(block.tail.as_deref(), Some(Expr::Name { .. })),
+        "{block:#?}"
+    );
+}

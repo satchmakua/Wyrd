@@ -36,6 +36,19 @@ impl Parsed {
     pub fn has_errors(&self) -> bool {
         !self.diagnostics.is_empty()
     }
+
+    /// Whether the tree is whole: nothing in it was patched around. A habit the parser
+    /// read as the Wyrd form it means (`W0104`: `let mut`, `=>`, `xs[i]`, a `;`, …) leaves
+    /// the tree the repaired program would have, so the checker can judge it in the same
+    /// pass — and whoever is repairing hears about everything at once, not one
+    /// diagnostic a round. Any other parse diagnostic means recovery filled a gap, and
+    /// checking around it would report on code that is not there.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        self.diagnostics
+            .iter()
+            .all(|d| d.code == codes::FOREIGN_SYNTAX)
+    }
 }
 
 /// Parse a source string into a [`Module`]. Never fails: problems surface as
@@ -45,6 +58,7 @@ pub fn parse(source: &str) -> Parsed {
     let lexed = lex(source);
     let newline_before = newlines_before(source, &lexed.tokens);
     let mut parser = Parser {
+        source,
         tokens: lexed.tokens,
         newline_before,
         stmt_head: false,
@@ -83,7 +97,9 @@ fn newlines_before(source: &str, tokens: &[Token]) -> Vec<bool> {
         .collect()
 }
 
-struct Parser {
+struct Parser<'src> {
+    /// The text being parsed, so a repair can carry the program's own words.
+    source: &'src str,
     tokens: Vec<Token>,
     /// For each token, whether a line break separates it from the token before it.
     /// Statements need no terminator, so this is what keeps a `(` that starts a line
@@ -105,7 +121,7 @@ struct Parser {
     no_struct: bool,
 }
 
-impl Parser {
+impl Parser<'_> {
     // --- Cursor -----------------------------------------------------------------
 
     fn peek(&self) -> &TokenKind {
@@ -589,10 +605,18 @@ impl Parser {
             FnBody::Block {
                 block: self.block(),
             }
-        } else if self.eat(&TokenKind::Eq) {
-            let hole_span = self.cur_span();
-            self.expect(&TokenKind::Hole);
-            FnBody::Hole { span: hole_span }
+        } else if self.at(&TokenKind::Eq) {
+            let eq = self.cur_span();
+            self.bump();
+            // A `fn` that starts a line is the next item, not a literal for a body.
+            let next_item = self.at(&TokenKind::Fn) && self.at_line_start();
+            if !self.at(&TokenKind::Hole) && self.starts_expr() && !next_item {
+                self.expression_body(eq)
+            } else {
+                let hole_span = self.cur_span();
+                self.expect(&TokenKind::Hole);
+                FnBody::Hole { span: hole_span }
+            }
         } else {
             self.expect(&TokenKind::LBrace); // report the missing body
             FnBody::Signature
@@ -602,6 +626,43 @@ impl Parser {
             body,
             span: join(start, self.prev_span()),
         }
+    }
+
+    /// `fn f(x: Int) -> Int = x * 2`: a body written as one expression after `=`, as
+    /// Kotlin, Scala, and Haskell write it. Wyrd's `=` introduces only a hole (`= ???`);
+    /// a body is a block. Read as the block it means, and reported once with that block
+    /// as the repair, so the expression does not cascade into the items after it.
+    fn expression_body(&mut self, eq: Span) -> FnBody {
+        let expr = self.expr();
+        let span = join(eq, expr.span());
+        let (text, block) = match expr {
+            // `= { … }`: the block is the body already; only the `=` is extra.
+            Expr::Block { block, span: inner } => (self.text(inner).to_string(), block),
+            expr => (
+                format!("{{ {} }}", self.text(expr.span())),
+                Block {
+                    stmts: Vec::new(),
+                    span: expr.span(),
+                    tail: Some(Box::new(expr)),
+                },
+            ),
+        };
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                "a function's body is a block in Wyrd: `{ … }`; `=` marks only a hole, `= ???`",
+                span,
+            )
+            .with_repair("write the expression as the body's block", span, text),
+        );
+        FnBody::Block { block }
+    }
+
+    /// The source text under `span`, as written.
+    fn text(&self, span: Span) -> &str {
+        self.source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default()
     }
 
     /// A function signature after the `fn` keyword.
@@ -654,6 +715,22 @@ impl Parser {
         }
     }
 
+    /// `uses { a, b.c }`: an effect row, and the span of the whole clause.
+    fn uses_clause(&mut self) -> (Vec<Path>, Span) {
+        let start = self.cur_span();
+        self.bump(); // `uses`
+        let mut uses = Vec::new();
+        self.expect(&TokenKind::LBrace);
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            uses.push(self.dotted_path());
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBrace);
+        (uses, join(start, self.prev_span()))
+    }
+
     /// The `uses` / `requires` / `ensures` clause block after a signature. Returns the
     /// effect row, the span of the `uses` clause (if written), and the pre/postconditions.
     fn clauses(&mut self) -> (Vec<Path>, Option<Span>, Vec<Expr>, Vec<Expr>) {
@@ -664,17 +741,9 @@ impl Parser {
         loop {
             match self.peek() {
                 TokenKind::Uses => {
-                    let start = self.cur_span();
-                    self.bump();
-                    self.expect(&TokenKind::LBrace);
-                    while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                        uses.push(self.dotted_path());
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(&TokenKind::RBrace);
-                    uses_span = Some(join(start, self.prev_span()));
+                    let (row, span) = self.uses_clause();
+                    uses.extend(row);
+                    uses_span = Some(span);
                 }
                 // A clause is followed by the body's `{`, so a record literal would be
                 // ambiguous at its top level.
@@ -755,6 +824,21 @@ impl Parser {
         let mut tail = None;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
+            if self.at(&TokenKind::Semi) {
+                // `x = 1;`: a statement ends at the end of its line. Reported as the
+                // habit it is, rather than as a token that cannot begin an expression.
+                let span = self.cur_span();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        codes::FOREIGN_SYNTAX,
+                        "a Wyrd statement ends at the end of its line: there is no `;`",
+                        span,
+                    )
+                    .with_repair("remove the `;`", span, ""),
+                );
+                self.bump();
+                continue;
+            }
             if self.at(&TokenKind::Fn)
                 && matches!(self.peek2(), TokenKind::Ident(_))
                 && matches!(self.peek3(), TokenKind::LParen)
@@ -772,6 +856,10 @@ impl Parser {
                 } else if self.at(&TokenKind::RBrace) || self.at_eof() {
                     tail = Some(Box::new(expr));
                     break;
+                } else if self.at(&TokenKind::Semi) && matches!(self.peek2(), TokenKind::RBrace) {
+                    // `{ x; }`: the `;` is reported at the top of the loop, and the tree is
+                    // the one its repair gives, where `x` is the block's value.
+                    tail = Some(Box::new(expr));
                 } else {
                     let span = join(stmt_start, self.prev_span());
                     stmts.push(Stmt::Expr { expr, span });
@@ -797,6 +885,9 @@ impl Parser {
     fn assign_stmt(&mut self, target: Expr, op: AssignOp, start: Span) -> Stmt {
         let op_span = self.cur_span();
         self.bump(); // the operator
+        if let Some((base, index)) = indexed(&target) {
+            return self.index_assign(base.clone(), index.clone(), op, start);
+        }
         if !is_place(&target) {
             let mut diag = Diagnostic::error(
                 codes::INVALID_ASSIGN_TARGET,
@@ -817,6 +908,64 @@ impl Parser {
             value,
             span: join(start, self.prev_span()),
         }
+    }
+
+    /// `xs[i] = v` (or `+=`, `-=`), its operator consumed: the indexing was already
+    /// reported, with a repair that reads it. Assigned to, the repair is `set` instead,
+    /// which both a list and a map have: `xs.set(i, v)`.
+    fn index_assign(&mut self, base: Expr, index: Expr, op: AssignOp, start: Span) -> Stmt {
+        let value = self.expr();
+        let span = join(start, self.prev_span());
+        let (base_text, index_text) = (self.text(base.span()), self.text(index.span()));
+        let new_value = match op {
+            AssignOp::Set => self.text(value.span()).to_string(),
+            AssignOp::Add | AssignOp::Sub => format!(
+                "{base_text}.get({index_text}).unwrap() {} {}",
+                if op == AssignOp::Add { "+" } else { "-" },
+                self.text(value.span())
+            ),
+        };
+        let text = format!("{base_text}.set({index_text}, {new_value})");
+        if let Some(reported) = self
+            .diagnostics
+            .iter_mut()
+            .rev()
+            .find(|d| d.code == codes::FOREIGN_SYNTAX && d.span.start == start.start)
+        {
+            reported.message =
+                "Wyrd has no indexing: `set` replaces the item at an index or the value for a key"
+                    .to_string();
+            reported.span = span;
+            reported.repair = Some(crate::diagnostic::Repair {
+                description: format!("write `{text}`"),
+                span,
+                replacement: text,
+            });
+        }
+        let call = Expr::Call {
+            callee: Box::new(Expr::Field {
+                base: Box::new(base),
+                field: Ident {
+                    text: "set".to_string(),
+                    span,
+                },
+                span,
+            }),
+            args: vec![
+                Arg {
+                    name: None,
+                    span: index.span(),
+                    value: index,
+                },
+                Arg {
+                    name: None,
+                    span: value.span(),
+                    value,
+                },
+            ],
+            span,
+        };
+        Stmt::Expr { expr: call, span }
     }
 
     fn let_stmt(&mut self) -> Stmt {
@@ -921,6 +1070,11 @@ impl Parser {
                         span: join(start, self.prev_span()),
                     };
                 }
+                // `xs[i]` on the line of its base. A `[` that starts a line begins a
+                // list, as a `(` that starts one begins a new statement.
+                TokenKind::LBracket if !self.at_line_start() => {
+                    lhs = self.index(lhs, start);
+                }
                 TokenKind::LBrace if self.record_follows(&lhs) => {
                     let Expr::Name { ident, .. } = lhs else {
                         unreachable!("record_follows only accepts a name");
@@ -947,6 +1101,52 @@ impl Parser {
             }
         }
         lhs
+    }
+
+    /// `xs[i]`: Wyrd has no indexing; `get` answers `Some(item)` or `None`. Read as
+    /// `xs.get(i).unwrap()` — like indexing, it is an error when nothing is there — and
+    /// reported once with that as the repair. An index that is assigned to is repaired
+    /// again in [`Self::assign_stmt`], to `set`.
+    fn index(&mut self, base: Expr, start: Span) -> Expr {
+        self.bump(); // `[`
+        let index = self.with_struct_literals(true, Self::expr);
+        self.expect(&TokenKind::RBracket);
+        let span = join(start, self.prev_span());
+        let text = format!(
+            "{}.get({}).unwrap()",
+            self.text(base.span()),
+            self.text(index.span())
+        );
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                "Wyrd has no indexing: `get` gives `Some(item)` or `None`, and `unwrap` takes \
+                 the item out",
+                span,
+            )
+            .with_repair(format!("write `{text}`"), span, text),
+        );
+        let method = |receiver: Expr, name: &str, args: Vec<Expr>| Expr::Call {
+            callee: Box::new(Expr::Field {
+                base: Box::new(receiver),
+                field: Ident {
+                    text: name.to_string(),
+                    span,
+                },
+                span,
+            }),
+            args: args
+                .into_iter()
+                .map(|value| Arg {
+                    name: None,
+                    span: value.span(),
+                    value,
+                })
+                .collect(),
+            span,
+        };
+        let get = method(base, "get", vec![index]);
+        method(get, "unwrap", Vec::new())
     }
 
     fn prefix(&mut self) -> Expr {
@@ -1163,10 +1363,18 @@ impl Parser {
         } else {
             None
         };
+        let (uses, uses_span) = if self.at(&TokenKind::Uses) {
+            let (uses, uses_span) = self.uses_clause();
+            (uses, Some(uses_span))
+        } else {
+            (Vec::new(), None)
+        };
         let body = self.block();
         Expr::Closure {
             params,
             ret,
+            uses,
+            uses_span,
             body,
             span: join(start, self.prev_span()),
         }
@@ -1265,6 +1473,8 @@ impl Parser {
         let closure = Expr::Closure {
             params,
             ret: None,
+            uses: Vec::new(),
+            uses_span: None,
             body,
             span,
         };
@@ -1810,6 +2020,32 @@ fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
 
 /// Whether an expression names a place that can be assigned: a variable, or a field
 /// of one (`site.name`, `a.b.c`).
+/// The base and index of an `xs[i]` the parser read as `xs.get(i).unwrap()`.
+fn indexed(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Call { callee, args, .. } = expr else {
+        return None;
+    };
+    let Expr::Field {
+        base: get, field, ..
+    } = &**callee
+    else {
+        return None;
+    };
+    if field.text != "unwrap" || !args.is_empty() || field.span != expr.span() {
+        return None;
+    }
+    let Expr::Call { callee, args, .. } = &**get else {
+        return None;
+    };
+    let Expr::Field { base, field, .. } = &**callee else {
+        return None;
+    };
+    match args.as_slice() {
+        [arg] if field.text == "get" && field.span == expr.span() => Some((base, &arg.value)),
+        _ => None,
+    }
+}
+
 fn is_place(expr: &Expr) -> bool {
     match expr {
         Expr::Name { .. } => true,

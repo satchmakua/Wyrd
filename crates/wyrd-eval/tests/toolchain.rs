@@ -64,26 +64,45 @@ fn run_returns_the_value_and_output_in_a_world_that_grants_nothing() {
         "Ok({\"output\": [\"hi\"], \"value\": \"[10, 20]\"})"
     );
 
-    // A program that does not check does not run.
+    // A program that does not check does not run, and says what stopped it: the
+    // checker's first diagnostic, with its code, place, and repair.
     let unchecked = call(
         "wyrd.run(program, \"main\")",
         "module m\nfn main() { nope() }\n",
-    );
+    )
+    .to_string();
+    assert!(unchecked.starts_with("Err({"), "{unchecked}");
+    assert!(unchecked.contains("\"code\": \"W0207\""), "{unchecked}");
     assert!(
-        unchecked.to_string().starts_with("Err(\"it does not check"),
+        unchecked.contains("it does not check: `nope` is not defined"),
         "{unchecked}"
     );
+    assert!(unchecked.contains("\"repair\": Some("), "{unchecked}");
+
+    // A runtime error is a diagnostic too: its code, its place, and the repair the
+    // runtime can name from the value it met — here, a map's method for `insert`.
+    let inserts = "module m\nfn main() -> Map {\n    var m = Map.new()\n    m = m.insert(\"a\", 1)\n    m\n}\n";
+    let failed = call("wyrd.run(program, \"main\")", inserts).to_string();
+    assert!(failed.contains("\"code\": \"W3001\""), "{failed}");
+    assert!(
+        failed.contains("`.insert` is not a method of Map"),
+        "{failed}"
+    );
+    assert!(failed.contains("\"replacement\": \"set\""), "{failed}");
+    assert!(failed.contains("\"line\": 4"), "{failed}");
 
     // Nothing is granted: a program that asks for a filesystem does not start.
     let wants_files =
         "module m\nfn main(fs: Fs) uses { io.fs.read } { fs.read(\"/etc/passwd\") }\n";
     let refused = call("wyrd.run(program, \"main\")", wants_files).to_string();
     assert!(refused.contains("not granted"), "{refused}");
+    assert!(refused.contains("\"code\": \"W2108\""), "{refused}");
 
     // A program that never ends is stopped at its step budget.
     let forever = "module m\nfn main() {\n    var i = 0\n    while true { i += 1 }\n}\n";
     let stopped = call("wyrd.run(program, \"main\")", forever).to_string();
     assert!(stopped.contains("budget"), "{stopped}");
+    assert!(stopped.contains("\"code\": \"W3009\""), "{stopped}");
 }
 
 #[test]

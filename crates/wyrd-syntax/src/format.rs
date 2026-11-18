@@ -255,10 +255,15 @@ fn fn_sig_head(sig: &FnSig) -> String {
 /// The `uses { … }` clause, rendered canonically. An annotated-but-empty row renders
 /// as `uses {}` so the annotation survives a round-trip.
 fn uses_clause(sig: &FnSig) -> String {
-    if sig.uses.is_empty() {
+    uses_row(&sig.uses)
+}
+
+/// `uses { a, b.c }`, or `uses {}`: a written row, for a signature or a literal.
+fn uses_row(row: &[crate::ast::Path]) -> String {
+    if row.is_empty() {
         return "uses {}".to_string();
     }
-    let effects: Vec<_> = sig.uses.iter().map(crate::ast::Path::dotted).collect();
+    let effects: Vec<_> = row.iter().map(crate::ast::Path::dotted).collect();
     format!("uses {{ {} }}", effects.join(", "))
 }
 
@@ -464,9 +469,7 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
             principal, body, ..
         } => (format_as(principal, body, ctx), PREC_ATOM),
         Expr::Grant { grants, body, .. } => (format_grant(grants, body, ctx), PREC_ATOM),
-        Expr::Closure {
-            params, ret, body, ..
-        } => (format_closure(params, ret.as_ref(), body, ctx), PREC_ATOM),
+        Expr::Closure { .. } => (format_closure(expr, ctx), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
 }
@@ -498,9 +501,25 @@ fn format_grant(grants: &[FieldInit], body: &Block, ctx: Ctx) -> String {
 /// `fn(x, y) -> T { body }`. A body that is one expression fitting on a line stays on
 /// the line — `xs.map(fn(x) { x * 2 })` — and anything longer is a block like any
 /// other, so the choice depends only on the tree and `fmt` stays idempotent.
-fn format_closure(params: &[Param], ret: Option<&Type>, body: &Block, ctx: Ctx) -> String {
+fn format_closure(closure: &Expr, ctx: Ctx) -> String {
+    let Expr::Closure {
+        params,
+        ret,
+        uses,
+        uses_span,
+        body,
+        ..
+    } = closure
+    else {
+        unreachable!("format_closure is called on a function literal");
+    };
     let params: Vec<String> = params.iter().map(format_param).collect();
-    let ret = ret.map_or(String::new(), |ty| format!(" -> {}", format_type(ty)));
+    let mut ret = ret
+        .as_ref()
+        .map_or(String::new(), |ty| format!(" -> {}", format_type(ty)));
+    if uses_span.is_some() {
+        let _ = write!(ret, " {}", uses_row(uses));
+    }
     let rendered = match (body.stmts.as_slice(), &body.tail) {
         ([], Some(tail)) => {
             let line = format_statement_expr(tail, Ctx::at(ctx.indent + 1));

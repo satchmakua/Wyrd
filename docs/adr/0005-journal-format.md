@@ -155,3 +155,11 @@ replay answers it from the record without running it. And the header's `process`
 on a process's journal and absent on a run's: the SDK that recorded it, the ceiling of
 what the journal guarantees, row by row of §5.2's ladder, and the request budget the
 session's network had.
+
+**2026-11-17 (M12).** What ran, for `wyrd why`. An event's provenance carries `calls` —
+the calls that led to the operation, outermost first, a function literal named for the
+definition it is written in — and `ran`, the definitions that ran since the operation
+before, so the definitions that ran before any interaction are the union of `ran` up to
+it. The end record's `ran` holds the ones that ran after the last interaction. All three
+are additive and empty in an older journal, and replay does not compare them: a refactor
+that behaves the same still replays as matched.

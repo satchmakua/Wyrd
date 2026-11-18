@@ -136,11 +136,11 @@ G1, the kill criterion for the whole thesis, which §18 sets for the end of this
 a frontier model cannot reach checking Wyrd within five repair rounds, §18's response is
 to simplify the surface *before adding features*, so the measurement came before
 anything that adds surface — including what the first application needs (M15–M17).
-**It is in: G1 is met** (M13, below). M14 writes down the authority-safety theorem the
-gate names, and M14.5 runs the flagship demonstration end to end, published with the
-learnability number: Phase 1 exits with it. Between them, M13.5 fixes what the
-measurement found where a model got stuck, and M13.6 pays what Phase 0 left owing —
-static types (§17).
+**It is in: G1 is met** (M13, below), and met again after M13.5 fixed what the
+measurement found where a model got stuck. M14 writes down the authority-safety theorem
+the gate names, and M14.5 runs the flagship demonstration end to end, published with the
+learnability number: Phase 1 exits with it. Before them, M13.6 pays what Phase 0 left
+owing — static types (§17).
 
 - [x] **M6 — Capabilities & the broker.** `capability Name { fn op(…) uses { … } }`
   declarations: authority as a value (§9.4). **Static half:** a function performing an
@@ -419,7 +419,7 @@ static types (§17).
   from the journal alone and no tool run — and checks the journal names the SDK and its
   ceiling; CI installs Python for it.
 
-- [ ] **M12 — `wyrd why`: the causal answer (flagship beat 5).** For any output of a
+- [x] **M12 — `wyrd why`: the causal answer (flagship beat 5).** For any output of a
   recorded run — a file it wrote (`--output PATH`), any interaction (`--event N`), or its
   result (`--result`) — the chain that produced it: the interaction itself and the bytes
   it carried, by hash; the code — the chain of calls that performed it, and every
@@ -441,6 +441,24 @@ static types (§17).
   and its lineage, the principal, and the seed and clock. On the journal of an edited
   program, the definitions named are the ones that ran; a journal with a flipped byte
   is refused; the `--json` report round-trips through `serde_json`.
+  **How it is built:** the interpreter keeps a call stack and the set of definitions
+  entered since the last operation it told its host about, and every operation's
+  provenance now carries both — `calls`, outermost first, with a function literal named
+  for the definition it is written in, and `ran` — while a last `end` provenance carries
+  what ran after the last interaction into the journal's end record. Replay ignores both,
+  so a refactor that behaves the same still replays as matched. `wyrd why` reads a
+  verified journal and, for `--output`, `--event`, or `--result`, unions `ran` up to the
+  output, takes each definition's hash from the journal's header and its author and
+  instruction from the store's log, and lists the observations before it (reads, lists,
+  existence checks, responses, variables, clock readings, a process's tool answers), the
+  capability's lineage, the principal, and what the run was pinned to. A journal recorded
+  before calls were lists every definition and says so; a process's journal answers at
+  process granularity. **Shown:** `crates/wyrd-cli/tests/why.rs` — the roadmap's test on
+  `report.wy` admitted then recorded (the write in `main`; `load`, `summarize`, `line`,
+  `temperature`, `main` with hashes and authors; the read by hash; the grant, its
+  lineage, the principal, seed, and clock), an edited program that no longer runs `line`,
+  a flipped byte refused, an unproduced output refused with the produced ones as the
+  repair, the result, an older journal, and a Python-session journal.
 
 - [x] **M13 — G1, measured: a frontier model in the repair loop.** The learnability
   number §7.1 and §18 call for, measured before anything adds surface. The protocol:
@@ -502,7 +520,7 @@ static types (§17).
   trials spent a round on it, and a later suite should allow a hole for a definition the
   program never had.
 
-- [ ] **M13.5 — What G1 found: repairs where the model got stuck.** M13's failures,
+- [x] **M13.5 — What G1 found: repairs where the model got stuck.** M13's failures,
   fixed where they happened ([`bench/results/README.md`](bench/results/README.md)).
   **Runtime errors carry repairs** (§6.3): a runtime error becomes a structured
   diagnostic — a code, its span, and a machine-applicable repair wherever one can be
@@ -524,6 +542,61 @@ static types (§17).
   return the expected value; the annotated literal from the calibration run checks;
   WyrdBench gains a task for each new diagnostic and its coverage stays at 100%; the
   re-measurement's report and journal are published.
+  **How it is built:** a runtime error is a diagnostic
+  ([ADR-0009](docs/adr/0009-runtime-errors-as-diagnostics.md)): `RuntimeError` carries a
+  repair, `EvalError::code` gives each class a code (`W30xx`; `W2110`/`W2111` for
+  authority refused at run time), and `wyrd run`, `wyrd run --json`, and `wyrd.run`
+  report it in the checker's shape. The runtime names the repair from the value it met:
+  a map's `insert` is `set` (`habits::KIND_METHODS`, then the general aliases, then a close
+  spelling of that kind's own methods; `W3001`); `sort` on a value nothing holds is
+  `sorted` (`W3002`); an `Option` or `Result` where its contents were meant — an operand,
+  its contents' method, a field — takes `?` where the running function gives back the
+  same kind, `.unwrap()` where there is a value, and `.unwrap_or(zero)` where there is
+  none and the kind needed is known (`W3003`). The prelude's rows say what each call
+  gives back (`Returns`: nothing, an `Option`, a `Result`, a value), and the checker relies
+  on it where every candidate agrees: `x = x.set(…)` is `W0210`, and an `Option` or
+  `Result` turned into text straight from its call is `W0211` — repaired with `.unwrap()`,
+  or `?` in a function that gives back the same kind, not `.unwrap_or(…)`: a default
+  cannot be named without types, and a wrong one fails as quietly as `Some(10)` did. A
+  literal takes `uses { … }`, checked as a named function's row is (`W0201` on its own
+  clause), and its maker is charged that row. The transcripts showed more than the
+  report had: three repairs that sent the model the wrong way — `counts[word] = v` was
+  offered `==`, a body written `= expr` was offered `= ???` (and cascaded), `Str.from(n)`
+  was offered a parameter named `Str` — and `points[0]`, which Wyrd does not have,
+  silently parsed as two statements. Each is now one `W0104` (or `W0207`) with the right
+  edit: `xs.get(i).unwrap()`, `xs.set(i, v)`, the expression as the body's block,
+  `n.to_str()`; a `;` is reported as the habit it is. A tree with only such habits in it
+  is whole, so the checker judges it in the same pass, and a model hears about `let mut`
+  and `split_whitespace` in one round instead of two. The harness lets a repair declare
+  a hole for a definition the program never had, sends a runtime error as the runtime's
+  diagnostic, runs `main` for a repair task that states what it returns, and states its
+  rules in the report. **Shown:** `crates/wyrd-bench/tests/what_g1_found.rs` — the
+  model's own programs from the first run's journal, repaired mechanically by the
+  toolchain to the expected value: the two that never converged (`W0210`; `W0211`),
+  `word-counts` round 3 (`W3001` then `W0210`) and round 4 (`W0104`), `inventory` round 1
+  (`W0104`, `W0207`, `W0211`, `W3002`), `farthest-point` round 1, `sum-of-squares` round 1;
+  the calibration literal checks, runs, and is held to a narrowed row. WyrdBench gains 11
+  tasks (49; 61 of 61 diagnostics carry a repair, all converge, three by running `main`).
+  **Measured** (2026-11-17, `claude-opus-5-5`, $1.63; [results](bench/results/README.md)):
+  **G1 met** — cold, 49 of 49 WyrdBench tasks within three rounds, 47 in the first; 12 of
+  12 authoring tasks within five, where M13 left two that never converged (`word-counts`
+  and `inventory`, now four rounds each, through `W3001`, `W0211`, and `W3002`); with the
+  card, 12 of 12 first time. On the 50 tasks both runs share, cold authoring took 30
+  requests where it took 38. Every converged repair was audited: 76 of 98 are exactly the
+  compiler's own fix, and the other 22, read by hand, are correct. The journal is
+  published as `bench/results/learnability-2.public.wyj` and replays exactly with this
+  toolchain. The first journal does not: replay runs the harness again, and M13.5
+  changed what the compiler answers it (it stops at event 127). A journal does not yet
+  name its toolchain.
+  **Found while measuring:** five of the compiler's own repairs check but are wrong —
+  `W0202` and `W0203` turn `resume(1)` into a bare `resume`, `W0002` closes a string at the
+  end of its line, `W0207` renames an undefined `g` to an `f` of another arity, and the
+  repair for a write to a captured variable leaves `total` returning 0 — and WyrdBench
+  counts them converged, since it judges by checking. Also: `[x, ..rest]` patterns are
+  repaired to `_`; `Map.empty()` to `Map.from`; `int.to_string(n)` is offered a
+  parameter; `fn(x) => expr` and a `with` handler still cascade; the harness counts a bare
+  signature as a definition the program had. Each fix changes what the harness asks, so
+  they are left for M13.6, which changes the diagnostics anyway and measures again.
 
 - [ ] **M13.6 — Static types (Phase 0's debt).** The design puts types in Phase 0 (§17);
   M3 deferred them because there were no standard-library signatures to check against,
@@ -536,12 +609,17 @@ static types (§17).
   (§11.1). Every type error carries a repair: a conversion, `.unwrap_or(…)` or `?` for an
   `Option` used as its contents, the method the value does have. A static arity check for
   calls to module functions comes with it (outstanding since M8), and M13.5's two checks
-  become type rules.
+  become type rules. With it, what the second G1 measurement found: the five repairs that
+  check but are wrong (WyrdBench converges a task only when the result also keeps what
+  the broken program did, where a task states it), list patterns, `Map.empty()`, lower-case
+  type names, `fn(x) => expr`, and the harness's rule for a bare signature. Changing what
+  the compiler says changes what the harness asks, so G1 is measured a third time.
   **Test:** every example, every WyrdBench program, and every authoring reference
   checks; the M13 failures are caught before they run, each with its repair; a corpus of
   seeded type errors is each caught with a repair that, applied, checks; no program that
   runs today is rejected unless it would fail at run time; the `--json` report counts
-  the expressions typed statically and those left to run time.
+  the expressions typed statically and those left to run time; the second measurement's
+  findings each get the right repair, and G1 is measured again and published.
 
 - [ ] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
   over Stratum 0 as built: a run's external interactions are contained in the authority

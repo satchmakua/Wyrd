@@ -325,3 +325,19 @@ fn renaming_a_function_literals_parameter_keeps_the_hash() {
     assert_eq!(a, b, "a parameter's name is not part of the definition");
     assert_ne!(a, c, "the body is");
 }
+
+#[test]
+fn a_literal_keeps_its_row_through_fmt_and_its_hash_names_it() {
+    let src = "module m\nfn f(xs: List) -> List uses { io.print } {\n    xs.map(fn(x: Int) -> Int uses { io.print } {\n        io.print(x.to_str())\n        x\n    })\n}\n";
+    let once = fmt(src);
+    assert!(
+        once.contains("fn(x: Int) -> Int uses { io.print } {"),
+        "{once}"
+    );
+    assert_eq!(fmt(&once), once, "idempotent");
+    let empty = src.replace("-> Int uses { io.print } {", "-> Int uses {} {");
+    assert!(fmt(&empty).contains("uses {} {"), "an empty row survives");
+    // The row is part of the definition: a literal without one hashes differently.
+    let bare = src.replace(" uses { io.print } {\n        io", " {\n        io");
+    assert_ne!(def_hash(src), def_hash(&bare));
+}

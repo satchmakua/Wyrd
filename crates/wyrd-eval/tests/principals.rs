@@ -242,6 +242,8 @@ fn main(me: Principal, fs: Fs) uses { io.fs.read } {
             ("grant", "fs.read=data", "human:satchel"),
             ("Fs.read", "data/a.txt", "human:satchel"),
             ("Fs.read", "data/b.txt", "human:satchel/agent:patchbot"),
+            // And, once the run is over, its end: what ran after the last interaction.
+            ("end", "", "human:satchel"),
         ]
     );
 }

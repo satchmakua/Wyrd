@@ -26,6 +26,23 @@ pub enum Receiver {
     Any,
 }
 
+/// What a call gives back, as far as the checker needs to know before there are types
+/// (M13.6): nothing, an `Option`, a `Result`, or some other value. It is what lets the
+/// checker see `counts = counts.set(…)` keep nothing, and `m.get(k).to_str()` render
+/// `Some(…)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Returns {
+    /// `()`: the call is made for what it does — `xs.push(x)`, `io.print(line)`.
+    Nothing,
+    /// `Some(value)` or `None`.
+    Option,
+    /// `Ok(value)` or `Err(why)`.
+    Result,
+    /// Any other value.
+    Value,
+}
+
 /// One built-in method.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Method {
@@ -36,6 +53,8 @@ pub struct Method {
     /// Whether the method modifies its receiver in place (`xs.push(x)`), which then
     /// has to be a `var` binding or a field of one.
     pub mutating: bool,
+    /// What it gives back.
+    pub returns: Returns,
     pub summary: &'static str,
 }
 
@@ -59,10 +78,25 @@ const fn pure(
         name,
         arity,
         mutating: false,
+        returns: Returns::Value,
         summary,
     }
 }
 
+/// A pure method that answers `Some(…)` or `None`.
+const fn maybe(
+    receiver: Receiver,
+    name: &'static str,
+    arity: &'static [usize],
+    summary: &'static str,
+) -> Method {
+    Method {
+        returns: Returns::Option,
+        ..pure(receiver, name, arity, summary)
+    }
+}
+
+/// A method that changes its receiver in place and gives back nothing.
 const fn mutating(
     receiver: Receiver,
     name: &'static str,
@@ -74,7 +108,22 @@ const fn mutating(
         name,
         arity,
         mutating: true,
+        returns: Returns::Nothing,
         summary,
+    }
+}
+
+/// A method that changes its receiver in place and gives back what it took out.
+const fn taking(
+    receiver: Receiver,
+    name: &'static str,
+    arity: &'static [usize],
+    returns: Returns,
+    summary: &'static str,
+) -> Method {
+    Method {
+        returns,
+        ..mutating(receiver, name, arity, summary)
     }
 }
 
@@ -125,7 +174,7 @@ pub const METHODS: &[Method] = &[
         &[1],
         "whether the string ends with a suffix",
     ),
-    pure(
+    maybe(
         Str,
         "find",
         &[1],
@@ -134,13 +183,13 @@ pub const METHODS: &[Method] = &[
     pure(Str, "replace", &[2], "copy with every occurrence replaced"),
     pure(Str, "repeat", &[1], "the string repeated n times"),
     pure(Str, "slice", &[1, 2], "characters from start (to end)"),
-    pure(
+    maybe(
         Str,
         "to_int",
         &[0],
         "Some(integer) if the text is one, else None",
     ),
-    pure(
+    maybe(
         Str,
         "to_float",
         &[0],
@@ -149,11 +198,11 @@ pub const METHODS: &[Method] = &[
     // --- List ---
     pure(List, "len", &[0], "number of items"),
     pure(List, "is_empty", &[0], "whether the list has no items"),
-    pure(List, "get", &[1], "Some(item) at an index, or None"),
-    pure(List, "first", &[0], "Some(first item), or None"),
-    pure(List, "last", &[0], "Some(last item), or None"),
+    maybe(List, "get", &[1], "Some(item) at an index, or None"),
+    maybe(List, "first", &[0], "Some(first item), or None"),
+    maybe(List, "last", &[0], "Some(last item), or None"),
     pure(List, "contains", &[1], "whether an equal item occurs"),
-    pure(
+    maybe(
         List,
         "index_of",
         &[1],
@@ -171,8 +220,8 @@ pub const METHODS: &[Method] = &[
     pure(List, "sorted", &[0], "a sorted copy"),
     pure(List, "reversed", &[0], "a reversed copy"),
     pure(List, "sum", &[0], "the sum of numeric items"),
-    pure(List, "min", &[0], "Some(smallest item), or None"),
-    pure(List, "max", &[0], "Some(largest item), or None"),
+    maybe(List, "min", &[0], "Some(smallest item), or None"),
+    maybe(List, "max", &[0], "Some(largest item), or None"),
     pure(List, "map", &[1], "each item passed through a function"),
     pure(
         List,
@@ -184,17 +233,19 @@ pub const METHODS: &[Method] = &[
     pure(List, "all", &[1], "whether a predicate accepts every item"),
     pure(List, "sorted_by", &[1], "a copy sorted by a key function"),
     mutating(List, "push", &[1], "append an item"),
-    mutating(
+    taking(
         List,
         "pop",
         &[0],
+        Returns::Option,
         "remove and return Some(last item), or None",
     ),
     mutating(List, "insert", &[2], "insert an item at an index"),
-    mutating(
+    taking(
         List,
         "remove",
         &[1],
+        Returns::Value,
         "remove and return the item at an index",
     ),
     mutating(List, "set", &[2], "replace the item at an index"),
@@ -205,17 +256,18 @@ pub const METHODS: &[Method] = &[
     // --- Map (keys are Bool, Int, or Str; iteration is in key order) ---
     pure(Map, "len", &[0], "number of entries"),
     pure(Map, "is_empty", &[0], "whether the map has no entries"),
-    pure(Map, "get", &[1], "Some(value) for a key, or None"),
+    maybe(Map, "get", &[1], "Some(value) for a key, or None"),
     pure(Map, "get_or", &[2], "the value for a key, or a default"),
     pure(Map, "contains", &[1], "whether a key is present"),
     pure(Map, "keys", &[0], "the keys, in order"),
     pure(Map, "values", &[0], "the values, in key order"),
     pure(Map, "entries", &[0], "[key, value] pairs, in key order"),
     mutating(Map, "set", &[2], "insert or replace the value for a key"),
-    mutating(
+    taking(
         Map,
         "remove",
         &[1],
+        Returns::Option,
         "remove a key, returning Some(its value) or None",
     ),
     mutating(Map, "clear", &[0], "remove every entry"),
@@ -271,8 +323,8 @@ pub const METHODS: &[Method] = &[
         &[0],
         "the Ok value; a runtime error on Err",
     ),
-    pure(Receiver::Result, "ok", &[0], "Some(Ok value), or None"),
-    pure(Receiver::Result, "err", &[0], "Some(Err value), or None"),
+    maybe(Receiver::Result, "ok", &[0], "Some(Ok value), or None"),
+    maybe(Receiver::Result, "err", &[0], "Some(Err value), or None"),
     // --- Principal (§9.5): who a run acts as. The interpreter runs these, since it
     // keeps which principals have been revoked. ---
     pure(
@@ -311,7 +363,7 @@ pub const METHODS: &[Method] = &[
         &[0],
         "the name, without the kind or a model's version",
     ),
-    pure(
+    maybe(
         Receiver::Principal,
         "version",
         &[0],
@@ -369,7 +421,7 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         path: "wyrd.run",
         arity: &[2],
-        summary: "check and run a source text from an entry point in a world that grants nothing: Ok({value, output}) or Err(why)",
+        summary: "check and run a source text from an entry point in a world that grants nothing: Ok({value, output}), or Err(diagnostic) as wyrd.check gives one: {code, message, line, column, repair}",
     },
     Function {
         path: "wyrd.hash",
@@ -388,6 +440,25 @@ pub fn function(path: &str) -> Option<&'static Function> {
 #[must_use]
 pub fn is_mutating_method(name: &str) -> bool {
     METHODS.iter().any(|m| m.mutating && m.name == name)
+}
+
+/// What the built-in calls named `name` that take `arity` arguments give back: every
+/// method by that name, on any receiver, and every prelude capability's operation by
+/// it. Without types the checker cannot tell which receiver a call is on, so it can
+/// rely on the answer only when every candidate gives back the same kind of thing.
+/// Empty when nothing built in has that name and arity.
+#[must_use]
+pub fn returns(name: &str, arity: usize) -> std::collections::BTreeSet<Returns> {
+    let methods = METHODS
+        .iter()
+        .filter(|m| m.name == name && m.arity.contains(&arity))
+        .map(|m| m.returns);
+    let operations = CAPABILITIES
+        .iter()
+        .flat_map(|c| c.operations)
+        .filter(|op| op.name == name && op.arity.contains(&arity))
+        .map(|op| op.returns);
+    methods.chain(operations).collect()
 }
 
 /// Whether some built-in method, on any receiver, has this name.
@@ -411,6 +482,8 @@ pub struct Operation {
     /// The effect it belongs to, as it appears in a `uses` row.
     pub effect: &'static str,
     pub arity: usize,
+    /// What it gives back.
+    pub returns: Returns,
     pub summary: &'static str,
 }
 
@@ -424,36 +497,42 @@ pub const OPERATIONS: &[Operation] = &[
         path: "env.get",
         effect: "env",
         arity: 1,
+        returns: Returns::Option,
         summary: "Some(value) of an environment variable the operator passed, else None",
     },
     Operation {
         path: "random.next_u64",
         effect: "random",
         arity: 0,
+        returns: Returns::Value,
         summary: "a uniformly random non-negative integer",
     },
     Operation {
         path: "random.next_int",
         effect: "random",
         arity: 1,
+        returns: Returns::Value,
         summary: "a uniformly random integer in [0, bound)",
     },
     Operation {
         path: "clock.now",
         effect: "clock",
         arity: 0,
+        returns: Returns::Value,
         summary: "the current time in milliseconds",
     },
     Operation {
         path: "clock.sleep",
         effect: "clock",
         arity: 1,
+        returns: Returns::Nothing,
         summary: "wait the given milliseconds (0 to 600000): really with --real-clock, on the run's own clock otherwise",
     },
     Operation {
         path: "io.print",
         effect: "io.print",
         arity: 1,
+        returns: Returns::Nothing,
         summary: "write one line of output",
     },
 ];
@@ -472,6 +551,8 @@ pub struct CapabilityOperation {
     pub arity: &'static [usize],
     /// The effect performing it charges to a `uses` row.
     pub effect: &'static str,
+    /// What it gives back.
+    pub returns: Returns,
     pub summary: &'static str,
 }
 
@@ -502,24 +583,28 @@ pub const CAPABILITIES: &[Capability] = &[
                 name: "read",
                 arity: &[1],
                 effect: "io.fs.read",
+                returns: Returns::Result,
                 summary: "Ok(text) of a UTF-8 file, or Err(message)",
             },
             CapabilityOperation {
                 name: "write",
                 arity: &[2],
                 effect: "io.fs.write",
+                returns: Returns::Result,
                 summary: "write text to a file, creating it and its directories; Ok(()) or Err(message)",
             },
             CapabilityOperation {
                 name: "list",
                 arity: &[1],
                 effect: "io.fs.read",
+                returns: Returns::Result,
                 summary: "Ok(names) of a directory's entries, sorted, directories ending in `/`; or Err(message)",
             },
             CapabilityOperation {
                 name: "exists",
                 arity: &[1],
                 effect: "io.fs.read",
+                returns: Returns::Value,
                 summary: "whether a file or directory is there",
             },
         ],
@@ -533,12 +618,14 @@ pub const CAPABILITIES: &[Capability] = &[
                 name: "get",
                 arity: &[1, 2],
                 effect: "io.net",
+                returns: Returns::Result,
                 summary: "HTTP GET of a URL, with optional headers; Ok(Response) or Err(message)",
             },
             CapabilityOperation {
                 name: "post",
                 arity: &[2, 3],
                 effect: "io.net",
+                returns: Returns::Result,
                 summary: "HTTP POST of a text body to a URL, with optional headers; Ok(Response) or Err(message)",
             },
         ],
@@ -601,6 +688,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_a_method_that_changes_its_receiver_gives_back_nothing() {
+        // What lets `x = x.set(…)` be judged by the method's name (W0210): the nothing
+        // assigned back is the receiver's value lost.
+        for method in METHODS {
+            if method.returns == Returns::Nothing {
+                assert!(method.mutating, "`{}` gives back nothing", method.name);
+            }
+        }
+        assert_eq!(returns("set", 2), [Returns::Nothing].into());
+        assert_eq!(returns("get", 1), [Returns::Option, Returns::Result].into());
+        // `to_float` is a value on an Int and an Option on a Str: undecided.
+        assert_eq!(returns("to_float", 0).len(), 2);
+        assert!(returns("frobnicate", 0).is_empty());
     }
 
     #[test]

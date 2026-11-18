@@ -34,10 +34,12 @@
 mod journal;
 mod session;
 mod store;
+mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
 pub use session::{session_command, SessionArgs};
 pub use store::{admit_report, authors_report, Admit, Admitted};
+pub use why::{why_report, Asked};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -50,7 +52,7 @@ use wyrd_eval::{Grants, Host, Ungranted};
 use wyrd_store::{ContentHash, Store};
 use wyrd_syntax::ast::{Expr, FnBody, Item, Lit, Module, Type};
 use wyrd_syntax::diagnostic::codes;
-use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, TokenKind};
+use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, Span, TokenKind};
 
 /// The current build's version, from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -131,6 +133,26 @@ pub enum Command {
         /// interactions.
         #[arg(long, value_name = "FILE")]
         program: Option<String>,
+    },
+    /// Why an output of a recorded run is what it is: the interaction, the code that
+    /// ran before it and who wrote it, the authority, every observation before it, and
+    /// what the run was pinned to — run-level, an upper bound, and saying so (§13.1).
+    #[command(group(clap::ArgGroup::new("asked").required(true).args(["output", "event", "result"])))]
+    Why {
+        /// Path to a journal.
+        journal: String,
+        /// A file the run wrote, as the program named it or where it is.
+        #[arg(long, value_name = "PATH")]
+        output: Option<String>,
+        /// One interaction, by its index (`wyrd journal show` numbers them).
+        #[arg(long, value_name = "N")]
+        event: Option<usize>,
+        /// The run's result: its value and what it printed.
+        #[arg(long)]
+        result: bool,
+        /// The store to read authors from.
+        #[arg(long, value_name = "DIR", default_value = ".wyrd")]
+        store: String,
     },
     /// Read a journal: check its chain, or show what the run did.
     Journal {
@@ -570,6 +592,25 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             replay_command(journal, program.as_deref(), cli.json)
         }
         Command::Journal { action } => journal_command(action, cli.json),
+        Command::Why {
+            journal,
+            output,
+            event,
+            result,
+            store,
+        } => {
+            let asked = match (output, event) {
+                (Some(path), _) => Asked::Output(path),
+                (None, Some(index)) => Asked::Event(*index),
+                (None, None) if *result => Asked::Result,
+                (None, None) => unreachable!("clap requires one of --output, --event, --result"),
+            };
+            let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+            let log = read_store(store)?;
+            let (report, failed) =
+                why_report(journal, &bytes, asked, log.as_deref(), store, cli.json);
+            Ok((report, i32::from(failed)))
+        }
         Command::Admit {
             module,
             patch,
@@ -599,15 +640,16 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
 
 /// Check a file: every diagnostic the front-end and checker produce, in source order.
 ///
-/// Parse errors are reported alone: checking a tree the parser had to patch around
-/// would add diagnostics about code that is not really there.
+/// A tree the parser had to patch around is not checked — that would add diagnostics
+/// about code that is not really there — so those parse errors are reported alone. A
+/// habit the parser read as the Wyrd form it means leaves a whole tree, which is.
 ///
 /// Returns the report and whether any diagnostic was produced.
 #[must_use]
 pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
     let parsed = parse(source);
     let mut diagnostics = parsed.diagnostics.clone();
-    if !parsed.has_errors() {
+    if parsed.is_whole() {
         diagnostics.extend(check_module(&parsed.module).diagnostics);
     }
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
@@ -1575,10 +1617,26 @@ fn runtime_error_report(
     if json {
         let mut facts = run_facts(path, options, "error");
         facts.insert("error".into(), err.error.to_string().into());
+        facts.insert("code".into(), err.error.code().into());
         facts.insert("output".into(), serde_json::json!(err.output));
         facts.insert("line".into(), at.line.into());
         facts.insert("column".into(), at.col.into());
-        if let Some(flag) = grant {
+        if let Some(repair) = &err.repair {
+            let from = repair.span.locate(source);
+            let to = Span::new(repair.span.end as usize, repair.span.end as usize).locate(source);
+            facts.insert(
+                "repair".into(),
+                serde_json::json!({
+                    "description": repair.description,
+                    "replacement": repair.replacement,
+                    "span": repair.span,
+                    "line": from.line,
+                    "column": from.col,
+                    "end_line": to.line,
+                    "end_column": to.col,
+                }),
+            );
+        } else if let Some(flag) = grant {
             facts.insert(
                 "repair".into(),
                 serde_json::json!({
@@ -1597,10 +1655,15 @@ fn runtime_error_report(
     }
     let _ = writeln!(
         out,
-        "\nruntime error: {}\n  --> {}:{}",
-        err.error, at.line, at.col
+        "\nruntime error[{}]: {}\n  --> {}:{}",
+        err.error.code(),
+        err.error,
+        at.line,
+        at.col
     );
-    if let Some(flag) = grant {
+    if let Some(repair) = &err.repair {
+        let _ = writeln!(out, "  repair: {}", repair.description);
+    } else if let Some(flag) = grant {
         let _ = writeln!(
             out,
             "  repair: if the program should be allowed this, grant it: `{flag}`"

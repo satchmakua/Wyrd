@@ -88,6 +88,8 @@ fn program(source: &str) -> Reply {
 struct Model {
     authority: String,
     keys_seen: Arc<Mutex<Vec<Option<String>>>>,
+    /// Every request body, in the order it came.
+    bodies: Arc<Mutex<Vec<String>>>,
 }
 
 fn serve(scripts: Vec<(String, Script)>) -> Model {
@@ -95,6 +97,8 @@ fn serve(scripts: Vec<(String, Script)>) -> Model {
     let authority = listener.local_addr().unwrap().to_string();
     let keys_seen = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&keys_seen);
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&bodies);
     std::thread::spawn(move || {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for stream in listener.incoming() {
@@ -108,6 +112,7 @@ fn serve(scripts: Vec<(String, Script)>) -> Model {
                 .find(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
                 .map(|(_, value)| value.trim().to_string());
             seen.lock().unwrap().push(key.clone());
+            kept.lock().unwrap().push(body.clone());
             let (status, extra, reply) = if key.as_deref() == Some(KEY) {
                 let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let first = request["messages"][0]["content"].as_str().unwrap_or("");
@@ -137,6 +142,7 @@ fn serve(scripts: Vec<(String, Script)>) -> Model {
     Model {
         authority,
         keys_seen,
+        bodies,
     }
 }
 
@@ -353,6 +359,126 @@ fn each_trial_went_its_own_way(report: &Value) {
         garbled["note"].as_str().unwrap().contains("not JSON"),
         "{garbled}"
     );
+}
+
+const HELPER: &str = "module task\nfn f() { g(1) }";
+const HELPER_DECLARED: &str = "module task\nfn f() { g(1) }\n\nfn g(arg0: Int) = ???";
+const AREA: &str =
+    "module task\nfn area(w: Int, h: Int) -> Int {\n    let a = w * h\n    a = a + 0\n    a\n}";
+const AREA_EMPTIED: &str = "module task\nfn area(w: Int, h: Int) -> Int = ???";
+const AREA_DONE: &str =
+    "module task\nfn area(w: Int, h: Int) -> Int {\n    var a = w * h\n    a = a + 0\n    a\n}";
+const TALLY: &str = "module task\n\nfn tally(words: List) -> Map = ???\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}\n";
+const TALLY_INSERT: &str = "module task\n\nfn tally(words: List) -> Map {\n    var counts = Map.new()\n    for w in words {\n        counts = counts.insert(w, counts.get_or(w, 0) + 1)\n    }\n    counts\n}\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}";
+const TALLY_DONE: &str = "module task\n\nfn tally(words: List) -> Map {\n    var counts = Map.new()\n    for w in words {\n        counts.set(w, counts.get_or(w, 0) + 1)\n    }\n    counts\n}\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}";
+
+/// The feedback the harness sent with the `n`th request (from 1) whose first message
+/// holds `source`: the text of that request's last message.
+fn feedback(model: &Model, source: &str, n: usize) -> String {
+    let bodies = model.bodies.lock().unwrap();
+    let request: Value = bodies
+        .iter()
+        .map(|body| serde_json::from_str::<Value>(body).unwrap_or(Value::Null))
+        .filter(|request| {
+            request["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|first| first.contains(source.trim()))
+        })
+        .nth(n - 1)
+        .unwrap_or_else(|| panic!("request {n} for the task"));
+    let messages = request["messages"].as_array().unwrap();
+    messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// What M13.5 changed in a round: a repair may declare a hole for a definition the
+/// program never had — the compiler's own repair for an undefined name — but may not
+/// empty one it had; and a runtime error reaches the model as the runtime's diagnostic,
+/// with the repair it names.
+#[test]
+fn a_new_hole_is_allowed_an_emptied_definition_is_not_and_a_runtime_error_is_a_diagnostic() {
+    let dir = sandbox("learnability-rules");
+    let scripts: Vec<(String, Script)> = vec![
+        (HELPER.to_string(), Box::new(|_| program(HELPER_DECLARED))),
+        (
+            AREA.to_string(),
+            Box::new(|count| program(if count == 1 { AREA_EMPTIED } else { AREA_DONE })),
+        ),
+        (
+            TALLY.to_string(),
+            Box::new(|count| program(if count == 1 { TALLY_INSERT } else { TALLY_DONE })),
+        ),
+    ];
+    let model = serve(scripts);
+    project(&dir, &model, 19_500_000, 5);
+    let suite = json!({
+        "schema": "wyrd.learnability.tasks.v0",
+        "tasks": [
+            {"name": "undefined-helper", "kind": "repair", "category": "resolution", "source": HELPER},
+            {"name": "let-reassigned", "kind": "repair", "category": "bindings", "source": AREA},
+            {"name": "tally", "kind": "author", "category": "authoring", "spec": "`tally(words)` counts each word.", "source": TALLY, "expected": "{\"a\": 2, \"b\": 1}"},
+        ],
+    });
+    fs::write(
+        dir.join("bench/tasks.json"),
+        serde_json::to_string_pretty(&suite).unwrap(),
+    )
+    .unwrap();
+    let out = measure(&dir, &model, KEY);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    let report = report(&dir);
+    let rounds = |task: &str| {
+        let t = trial(&report, task);
+        (
+            t["status"].as_str().map(str::to_string),
+            t["rounds"].as_i64(),
+        )
+    };
+
+    // The helper declared as a hole converges at once.
+    assert_eq!(
+        rounds("undefined-helper"),
+        (Some("converged".into()), Some(1))
+    );
+
+    // Emptying `area` is refused, by name, and the next answer converges.
+    assert_eq!(
+        rounds("let-reassigned"),
+        (Some("converged".into()), Some(2))
+    );
+    let told = feedback(&model, AREA, 2);
+    assert!(
+        told.contains("These definitions were made holes (`= ???`): area."),
+        "{told}"
+    );
+
+    // The runtime error went back as a diagnostic, with the repair the runtime named.
+    assert_eq!(rounds("tally"), (Some("converged".into()), Some(2)));
+    let told = feedback(&model, TALLY, 2);
+    assert!(told.contains("The runtime's diagnostic"), "{told}");
+    let diagnostic = told
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap_or_else(|| panic!("a diagnostic in {told}"));
+    let diagnostic: Value = serde_json::from_str(diagnostic).expect("the diagnostic is JSON");
+    assert_eq!(diagnostic[0]["code"], "W3001");
+    assert_eq!(diagnostic[0]["message"], "`.insert` is not a method of Map");
+    assert_eq!(diagnostic[0]["repair"]["replacement"], "set");
+    assert_eq!(diagnostic[0]["line"], 6);
+
+    // The report states its rules.
+    let rules = report["rules"].as_array().expect("the rules");
+    assert!(
+        rules
+            .iter()
+            .any(|rule| rule.as_str().unwrap().contains("never had")),
+        "{rules:?}"
+    );
+    let markdown = fs::read_to_string(dir.join("bench/results/run.md")).unwrap();
+    assert!(markdown.contains("The rules:"), "{markdown}");
 }
 
 #[test]

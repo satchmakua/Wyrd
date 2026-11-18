@@ -726,10 +726,16 @@ pub enum Expr {
     /// `fn(x) { x * 2 }` — a function literal: a function with no name, written the
     /// way its type is (`fn(T) -> U`, §9.3). It closes over the *values* of the locals
     /// it mentions, as they are when it is made (§9.2), and its effects are charged to
-    /// the function that makes it.
+    /// the function that makes it. It takes what a named function's signature takes:
+    /// parameter types, `-> T`, and a `uses` row, which is checked as a named
+    /// function's is.
     Closure {
         params: Vec<Param>,
         ret: Option<Type>,
+        /// The declared effect row; empty when absent or written `uses {}`.
+        uses: Vec<Path>,
+        /// The span of the `uses { … }` clause, present iff one was written.
+        uses_span: Option<Span>,
         body: Block,
         span: Span,
     },

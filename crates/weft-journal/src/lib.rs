@@ -257,4 +257,9 @@ pub struct End {
     pub performances: Option<u64>,
     /// How long it took, in microseconds.
     pub duration_us: u64,
+    /// The definitions that ran after the last interaction, in name order: with the
+    /// `ran` of every event, everything that ran (§13.4). Empty for a process, and in a
+    /// record made before definitions were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<String>,
 }

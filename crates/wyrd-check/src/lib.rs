@@ -35,7 +35,9 @@ mod collect;
 pub mod grants;
 pub mod habits;
 mod names;
+pub use names::closest;
 pub mod prelude;
+mod results;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -146,6 +148,17 @@ struct FnInfo<'a> {
     direct: EffectRow,
     /// Untyped parameters a capability operation is called on, with that capability.
     untyped_holders: Vec<(String, String)>,
+    /// The function literals in the body that declare a `uses` row.
+    literals: Vec<LiteralRow>,
+}
+
+/// A function literal that declares its row: checked as a named function's is.
+struct LiteralRow {
+    declared: EffectRow,
+    /// The `uses { … }` clause, where the widen repair goes.
+    span: Span,
+    reaches: Vec<String>,
+    direct: EffectRow,
 }
 
 /// Check a module: resolve top-level names, infer effect rows, and verify each
@@ -160,6 +173,7 @@ pub fn check_module(module: &Module) -> Checked {
     check_continuation_affinity(module, &mut diagnostics);
     check_capability_grants(&decls, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
+    results::check_results(module, &mut diagnostics);
     names::check_names(module, &mut diagnostics);
     // A grant context elaborates to explicit arguments; a call that would take one
     // across into code running as another principal is the one thing it refuses.
@@ -517,6 +531,20 @@ fn build_symbols<'a>(
             let mut reaches = facts.calls;
             reaches.extend(facts.references);
             by_name.insert(name.to_string(), fns.len());
+            let literals = facts
+                .literals
+                .into_iter()
+                .map(|literal| {
+                    let mut reaches = literal.calls;
+                    reaches.extend(literal.references);
+                    LiteralRow {
+                        declared: EffectRow::from_paths(&literal.uses),
+                        span: literal.span,
+                        reaches,
+                        direct: EffectRow(literal.direct),
+                    }
+                })
+                .collect();
             fns.push(FnInfo {
                 name: name.to_string(),
                 sig,
@@ -524,6 +552,7 @@ fn build_symbols<'a>(
                 reaches,
                 direct: EffectRow(facts.direct),
                 untyped_holders: facts.untyped_holders,
+                literals,
             });
         }
     }
@@ -587,6 +616,7 @@ fn check_declared_rows(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for i in 0..fns.len() {
+        check_literal_rows(fns, by_name, inferred, i, diagnostics);
         let Some(declared) = &fns[i].declared else {
             continue;
         };
@@ -616,6 +646,48 @@ fn check_declared_rows(
                 format!("widen the `uses` row to include {}", missing.join(", ")),
                 span,
                 replacement,
+            ),
+        );
+    }
+}
+
+/// The literals in function `i` that declare a row: each body against its row, as a
+/// named function's is (W0201, with the widen repair on the literal's own clause).
+fn check_literal_rows(
+    fns: &[FnInfo],
+    by_name: &HashMap<String, usize>,
+    inferred: &[EffectRow],
+    i: usize,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for literal in &fns[i].literals {
+        let mut body = literal.direct.clone();
+        for callee in &literal.reaches {
+            if let Some(&j) = by_name.get(callee) {
+                body.union_with(&row_of(fns, inferred, j));
+            }
+        }
+        let missing = body.missing_from(&literal.declared);
+        if missing.is_empty() {
+            continue;
+        }
+        let mut widened = literal.declared.clone();
+        widened.union_with(&body);
+        diagnostics.push(
+            Diagnostic::error(
+                codes::EFFECT_NOT_IN_ROW,
+                format!(
+                    "a function literal in `{}` performs {} not covered by its declared \
+                     `uses` row",
+                    fns[i].name,
+                    missing.join(", ")
+                ),
+                literal.span,
+            )
+            .with_repair(
+                format!("widen the `uses` row to include {}", missing.join(", ")),
+                literal.span,
+                format!("uses {{ {} }}", widened.to_vec().join(", ")),
             ),
         );
     }
@@ -652,6 +724,29 @@ mod tests {
             parsed.diagnostics
         );
         check_module(&parsed.module)
+    }
+
+    #[test]
+    fn a_literal_s_declared_row_is_checked_as_a_named_function_s_is() {
+        let src = "module m\nfn f(xs: List) -> List uses { io.print } {\n    xs.map(fn(x: Int) -> Int uses {} {\n        io.print(x.to_str())\n        x\n    })\n}";
+        let checked = check(src);
+        assert_eq!(checked.diagnostics.len(), 1, "{:#?}", checked.diagnostics);
+        let found = &checked.diagnostics[0];
+        assert_eq!(found.code, "W0201");
+        assert!(
+            found.message.contains("a function literal in `f`"),
+            "{found:#?}"
+        );
+        let repair = found.repair.as_ref().unwrap();
+        assert_eq!(repair.replacement, "uses { io.print }");
+        // A helper the literal calls counts toward its row.
+        let src = "module m\nfn say(x: Int) uses { io.print } { io.print(x.to_str()) }\nfn f(xs: List) uses { io.print } {\n    xs.map(fn(x: Int) uses {} { say(x) })\n}";
+        assert_eq!(check(src).diagnostics[0].code, "W0201");
+        // Its declared row is what its maker is charged, as a named function's is.
+        let src = "module m\nfn f(xs: List) uses {} {\n    xs.map(fn(x: Int) -> Int uses { io.print } { x })\n}";
+        let found = check(src).diagnostics;
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].message.contains("io.print"), "{found:#?}");
     }
 
     #[test]

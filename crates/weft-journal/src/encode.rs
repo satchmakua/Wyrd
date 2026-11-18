@@ -392,6 +392,10 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
     match event.op.as_str() {
         "fs.read" | "env" => replace(&mut result, "ok"),
         "fs.write" => replace(&mut args, "text"),
+        "tool" => {
+            replace(&mut args, "args");
+            replace(&mut result, "ok");
+        }
         "http" => {
             replace(&mut args, "headers");
             replace(&mut args, "body");

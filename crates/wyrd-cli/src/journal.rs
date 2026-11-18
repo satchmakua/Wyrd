@@ -127,7 +127,7 @@ fn as_text(bytes: &[u8]) -> Result<&str, Broken> {
 }
 
 /// Read a journal, checking it whole.
-fn open(bytes: &[u8]) -> Result<Journal, Broken> {
+pub(crate) fn open(bytes: &[u8]) -> Result<Journal, Broken> {
     weft_journal::read(as_text(bytes)?)
 }
 

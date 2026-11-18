@@ -224,6 +224,75 @@
       "source": "module m\n                 fn report(xs: List) -> Str { summarize(xs) }"
     },
     {
+      "category": "habits",
+      "kind": "repair",
+      "name": "expression-body",
+      "source": "module m\nfn double(x: Int) -> Int = x * 2"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "semicolons",
+      "source": "module m\n                 fn area(w: Int, h: Int) -> Int {\n                     let a = w * h;\n                     a\n                 }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "indexing",
+      "source": "module m\n                 fn first(xs: List) -> Int { xs[0] }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "index-assignment",
+      "source": "module m\n                 fn mark(k: Str) -> Map {\n                     var seen = Map.new()\n                     seen[k] = true\n                     seen\n                 }"
+    },
+    {
+      "category": "habits",
+      "kind": "repair",
+      "name": "type-as-namespace",
+      "source": "module m\n                 fn label(n: Int) -> Str { \"n = \" ++ Str.from(n) }"
+    },
+    {
+      "category": "values",
+      "kind": "repair",
+      "name": "assigned-back",
+      "source": "module m\n                 fn counts(words: List) -> Map {\n                     var m = Map.new()\n                     for w in words {\n                         m = m.set(w, m.get_or(w, 0) + 1)\n                     }\n                     m\n                 }"
+    },
+    {
+      "category": "values",
+      "kind": "repair",
+      "name": "option-as-text",
+      "source": "module m\n                 fn line(stock: Map, item: Str) -> Str {\n                     item ++ \": \" ++ stock.get(item)\n                 }"
+    },
+    {
+      "category": "effects",
+      "kind": "repair",
+      "name": "literal-row",
+      "source": "module m\n                 fn shown(xs: List) -> List uses { io.print } {\n                     xs.map(fn(x: Int) -> Int uses {} {\n                         io.print(x.to_str())\n                         x\n                     })\n                 }"
+    },
+    {
+      "category": "runtime",
+      "expected": "{\"figs\": 7}",
+      "kind": "repair",
+      "name": "map-insert",
+      "source": "module m\n                 fn main() -> Map {\n                     var stock = Map.new()\n                     stock.insert(\"figs\", 7)\n                     stock\n                 }"
+    },
+    {
+      "category": "runtime",
+      "expected": "[1, 2, 3]",
+      "kind": "repair",
+      "name": "sort-a-temporary",
+      "source": "module m\n                 fn main() -> List { [3, 1, 2].sort() }"
+    },
+    {
+      "category": "runtime",
+      "expected": "8",
+      "kind": "repair",
+      "name": "option-operand",
+      "source": "module m\n                 fn main() -> Int {\n                     let stock = Map.from([[\"figs\", 7]])\n                     stock.get(\"figs\") + 1\n                 }"
+    },
+    {
       "category": "control",
       "kind": "repair",
       "name": "already-correct",

@@ -6,6 +6,8 @@
 //! bare "not defined" (§6.3). The rows are literal on purpose; a near-miss spelling is
 //! found by edit distance instead (see `names`).
 
+use crate::prelude::Receiver;
+
 /// A name another language uses, and the Wyrd name for the same thing.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Alias {
@@ -62,6 +64,17 @@ pub const FUNCTIONS_AS_METHODS: &[Alias] = &[
     alias("math.sqrt", "sqrt"),
     alias("math.floor", "floor"),
     alias("math.ceil", "ceil"),
+    // A type's name used as a namespace of conversions: `Str.from(n)` is `n.to_str()`.
+    alias("Str.from", "to_str"),
+    alias("String.from", "to_str"),
+    alias("String.valueOf", "to_str"),
+    alias("Integer.toString", "to_str"),
+    alias("Int.parse", "to_int"),
+    alias("Int.from_str", "to_int"),
+    alias("Integer.parseInt", "to_int"),
+    alias("Float.parse", "to_float"),
+    alias("Float.from_str", "to_float"),
+    alias("Double.parseDouble", "to_float"),
 ];
 
 /// Method names other languages use where the prelude has a different one.
@@ -118,6 +131,25 @@ pub const METHODS: &[Alias] = &[
     alias("unwrapOr", "unwrap_or"),
 ];
 
+/// Method names other languages use on one kind of value, where the prelude names
+/// that kind's method differently: a map's `insert` is `set`, though a list's is
+/// `insert`. The runtime knows the kind, so it can answer these where the checker,
+/// without types, cannot.
+pub const KIND_METHODS: &[(Receiver, Alias)] = &[
+    (Receiver::Map, alias("insert", "set")),
+    (Receiver::Map, alias("put", "set")),
+    (Receiver::Map, alias("add", "set")),
+    (Receiver::Map, alias("update", "set")),
+    (Receiver::Map, alias("push", "set")),
+    (Receiver::Map, alias("delete", "remove")),
+    (Receiver::Map, alias("pop", "remove")),
+    (Receiver::Map, alias("get_or_else", "get_or")),
+    (Receiver::List, alias("delete", "remove")),
+    (Receiver::List, alias("put", "set")),
+    (Receiver::Str, alias("index_of", "find")),
+    (Receiver::Str, alias("length", "len")),
+];
+
 /// The Wyrd spelling of `foreign` in `table`, if it has one.
 #[must_use]
 pub fn lookup(table: &[Alias], foreign: &str) -> Option<&'static str> {
@@ -152,6 +184,23 @@ mod tests {
                 || prelude::function(row.wyrd).is_some()
                 || matches!(row.wyrd, "None" | "true" | "false");
             assert!(exists, "`{}` -> `{}` names nothing", row.foreign, row.wyrd);
+        }
+    }
+
+    #[test]
+    fn every_kind_alias_renames_to_a_method_of_that_kind_from_one_it_lacks() {
+        let has = |kind: Receiver, name: &str| {
+            prelude::METHODS
+                .iter()
+                .any(|m| m.name == name && (m.receiver == kind || m.receiver == Receiver::Any))
+        };
+        for (kind, alias) in KIND_METHODS {
+            assert!(has(*kind, alias.wyrd), "{kind:?} has no `{}`", alias.wyrd);
+            assert!(
+                !has(*kind, alias.foreign),
+                "{kind:?} has `{}`",
+                alias.foreign
+            );
         }
     }
 

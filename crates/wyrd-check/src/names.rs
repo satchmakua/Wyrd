@@ -204,7 +204,8 @@ fn distance(a: &str, b: &str) -> usize {
 /// The candidate closest to `name`, if one is close enough to be what was meant: within
 /// a third of the name's length, and at least one edit. Ties go to the first candidate
 /// in sorted order, so the answer is deterministic.
-fn closest<'c>(name: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
+#[must_use]
+pub fn closest<'c>(name: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
     let limit = (name.chars().count() / 3).max(1);
     let mut sorted: Vec<&str> = candidates.into_iter().filter(|c| *c != name).collect();
     sorted.sort_unstable();
@@ -596,6 +597,8 @@ impl<'a> Walker<'a, '_> {
             Fix::rename(&path, wyrd, callee.span())
         } else if let Some(fix) = as_method_call(&path, args, span) {
             fix
+        } else if let Some(fix) = through_type(&root.text, &path, args, span) {
+            fix
         } else {
             return self.value_name(root);
         };
@@ -737,6 +740,24 @@ fn member_span(expr: &Expr) -> Span {
     }
 }
 
+/// The prelude's value types, and other languages' names for them, which a call can
+/// be written through: `Int.to_string(n)`, `Str.len(s)`.
+const VALUE_TYPES: &[&str] = &[
+    "Int", "Str", "Float", "Bool", "List", "Option", "Result", "String", "Integer", "Double",
+    "Boolean",
+];
+
+/// `Int.to_string(n)` → `n.to_str()`, `Str.len(s)` → `s.len()`: a method called
+/// through its type's name, as some languages allow. Wyrd calls a method on the value.
+fn through_type(root: &str, path: &str, args: &[Arg], call: Span) -> Option<Fix> {
+    if !VALUE_TYPES.contains(&root) {
+        return None;
+    }
+    let member = path.strip_prefix(root)?.strip_prefix('.')?;
+    let method = habits::lookup(habits::METHODS, member).unwrap_or(member);
+    as_method_call(method, args, call)
+}
+
 /// `len(xs)` → `xs.len()`, `str(n)` → `n.to_str()`, `Math.max(a, b)` → `a.max(b)`: a
 /// free call another language makes where Wyrd has a method on the first argument.
 fn as_method_call(name: &str, args: &[Arg], call: Span) -> Option<Fix> {
@@ -800,6 +821,24 @@ mod tests {
         fixed
             .split_once("fn main() ")
             .map_or(fixed, |(_, rest)| rest)
+    }
+
+    #[test]
+    fn a_method_called_through_its_type_is_called_on_the_value() {
+        let fixed = repaired("module m\nfn main(n: Int) -> Str { Str.from(n) }", "W0207");
+        assert!(fixed.ends_with("-> Str { n.to_str() }"), "{fixed}");
+        let fixed = repaired(
+            "module m\nfn main(n: Int) -> Str { Int.to_string(n) }",
+            "W0207",
+        );
+        assert!(fixed.ends_with("-> Str { n.to_str() }"), "{fixed}");
+        let fixed = repaired("module m\nfn main(s: Str) -> Int { Str.len(s) }", "W0207");
+        assert!(fixed.ends_with("-> Int { s.len() }"), "{fixed}");
+        let fixed = repaired(
+            "module m\nfn main(s: Str) -> Option { Int.parse(s) }",
+            "W0207",
+        );
+        assert!(fixed.ends_with("-> Option { s.to_int() }"), "{fixed}");
     }
 
     #[test]

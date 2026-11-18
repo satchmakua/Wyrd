@@ -221,3 +221,35 @@ fn wordfreq_counts_words_and_prints_the_top_entries() {
         ]
     );
 }
+
+#[test]
+fn a_runtime_error_is_reported_with_its_code_and_repair() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtime-repair");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("insert.wy");
+    std::fs::write(
+        &path,
+        "module m\nfn main() -> Map {\n    var m = Map.new()\n    m.insert(\"a\", 1)\n    m\n}\n",
+    )
+    .unwrap();
+    let out = wyrd().args(["run", "--json"]).arg(&path).output().unwrap();
+    assert!(!out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "error");
+    assert_eq!(v["code"], "W3001");
+    assert_eq!(v["error"], "`.insert` is not a method of Map");
+    assert_eq!(v["repair"]["replacement"], "set");
+    assert_eq!(v["repair"]["line"], 4);
+    assert_eq!(v["repair"]["column"], 7);
+    assert_eq!(v["repair"]["end_column"], 13);
+    let text = wyrd().arg("run").arg(&path).output().unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text.contains("runtime error[W3001]: `.insert` is not a method of Map"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  repair: call `set`, Map's method for it"),
+        "{text}"
+    );
+}

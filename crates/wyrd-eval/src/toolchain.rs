@@ -65,30 +65,32 @@ fn diagnostic(d: &Diagnostic, source: &str) -> Value {
     record(fields)
 }
 
-/// `wyrd.check(source)`: `{diagnostics, holes, definitions}` — every diagnostic with its
-/// place and repair, how many functions are still holes (`= ???`), and the names the
-/// module defines. A source that does not parse reports its parse diagnostics alone, as
-/// `wyrd check` does.
+/// `wyrd.check(source)`: `{diagnostics, holes, hole_names, definitions}` — every
+/// diagnostic with its place and repair, how many functions are still holes (`= ???`)
+/// and which, and the names the module defines. A source that does not parse reports its
+/// parse diagnostics alone, as `wyrd check` does — unless every one is a habit read as
+/// the Wyrd form it means, which leaves a tree whole enough to check.
 pub(crate) fn check(source: &str) -> Value {
     let parsed = parse(source);
     let mut diagnostics = parsed.diagnostics.clone();
-    if diagnostics.is_empty() {
+    if parsed.is_whole() {
         diagnostics.extend(check_module(&parsed.module).diagnostics);
+        diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     }
-    let holes = parsed
+    let hole_names: Vec<Value> = parsed
         .module
         .items
         .iter()
-        .filter(|item| {
-            matches!(
-                item,
-                Item::Fn {
-                    body: FnBody::Hole { .. },
-                    ..
-                }
-            )
+        .filter_map(|item| match item {
+            Item::Fn {
+                sig,
+                body: FnBody::Hole { .. },
+                ..
+            } => Some(Value::str(sig.name.text.as_str())),
+            _ => None,
         })
-        .count();
+        .collect();
+    let holes = hole_names.len();
     let definitions = parsed
         .module
         .items
@@ -106,25 +108,25 @@ pub(crate) fn check(source: &str) -> Value {
             "holes",
             Value::int(i64::try_from(holes).unwrap_or(i64::MAX)),
         ),
+        ("hole_names", Value::list(hole_names)),
         ("definitions", Value::list(definitions)),
     ])
 }
 
 /// `wyrd.run(source, entry)`: `Ok({value, output})` — the entry point's result as text,
-/// and what it printed — or `Err(why)`. The program is checked first and runs only if it
-/// checks cleanly, with nothing granted, on the virtual clock and seed 0, for at most
-/// [`RUN_STEPS`] steps.
+/// and what it printed — or `Err(diagnostic)`: why it did not run, or the runtime error
+/// that stopped it, in the shape `wyrd.check` gives a diagnostic — a code, its place,
+/// and a repair wherever one can be named (§6.3). The program is checked first and runs
+/// only if it checks cleanly, with nothing granted, on the virtual clock and seed 0, for
+/// at most [`RUN_STEPS`] steps.
 pub(crate) fn run(source: &str, entry: &str) -> Value {
     let parsed = parse(source);
     if parsed.has_errors() {
-        return Value::err(Value::str("it does not parse"));
+        return Value::err(not_run("parse", &parsed.diagnostics, source));
     }
     let checked = check_module(&parsed.module);
     if checked.has_errors() {
-        return Value::err(Value::str(format!(
-            "it does not check: {} diagnostic(s)",
-            checked.diagnostics.len()
-        )));
+        return Value::err(not_run("check", &checked.diagnostics, source));
     }
     let config = RunConfig {
         step_limit: RUN_STEPS,
@@ -141,8 +143,23 @@ pub(crate) fn run(source: &str, entry: &str) -> Value {
                 Value::list(run.output.into_iter().map(Value::str).collect()),
             ),
         ])),
-        Err(failure) => Value::err(Value::str(failure.error.to_string())),
+        Err(failure) => Value::err(diagnostic(&failure.diagnostic(), source)),
     }
+}
+
+/// Why a program was not run: the first diagnostic that stopped it, with its code,
+/// place, and repair, its message saying how many more there are.
+fn not_run(stage: &str, diagnostics: &[Diagnostic], source: &str) -> Value {
+    let first = &diagnostics[0];
+    let more = match diagnostics.len() {
+        1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+    let stopped = Diagnostic {
+        message: format!("it does not {stage}: {}{more}", first.message),
+        ..first.clone()
+    };
+    diagnostic(&stopped, source)
 }
 
 /// The BLAKE3 hash of `text`, in hex: the name the journal gives the same bytes when a

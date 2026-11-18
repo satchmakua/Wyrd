@@ -26,6 +26,7 @@ pub mod effects;
 pub mod grants;
 pub mod host;
 mod ops;
+mod repair;
 mod stdlib;
 mod toolchain;
 pub mod url;
@@ -41,8 +42,8 @@ use crate::broker::{Access, Limit, Root};
 use crate::url::Url;
 use wyrd_check::prelude;
 use wyrd_syntax::ast::{
-    Arg, Arm, AssignOp, BinOp, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Item, Module,
-    Param, Stmt, Type,
+    Arg, Arm, AssignOp, BinOp, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item,
+    Module, Param, Stmt, Type,
 };
 use wyrd_syntax::Span;
 
@@ -226,6 +227,7 @@ fn run_here(
     let outcome = interp
         .root_grants(entry)
         .and_then(|roots| interp.call_named(entry, roots, module.span));
+    interp.tell_end();
     let mut failure = match outcome {
         Ok(value) => {
             return Ok(Run {
@@ -313,6 +315,13 @@ struct Interpreter<'a> {
     /// a closure value's `def`, and keyed by source span so each literal has one entry.
     closure_defs: Vec<(&'a [Param], &'a Block)>,
     closure_ids: HashMap<(u32, u32), usize>,
+    /// For each function literal, the definition it is written in, and how a call to it
+    /// is named in a call chain: its code is that definition's (§6.2).
+    closure_owners: Vec<(Arc<str>, Arc<str>)>,
+    /// The calls that led to where evaluation is, outermost first (§13.4).
+    calls: Vec<Arc<str>>,
+    /// The definitions that ran since the last operation the host was told of.
+    ran: BTreeSet<Arc<str>>,
     handlers: Vec<HandlerFrame<'a>>,
     next_handler: u64,
     /// One entry per handler arm being evaluated, counting its `resume`s — so a second
@@ -393,6 +402,9 @@ impl<'a> Interpreter<'a> {
             env: vec![Scope::new()],
             closure_defs: Vec::new(),
             closure_ids: HashMap::new(),
+            closure_owners: Vec::new(),
+            calls: Vec::new(),
+            ran: BTreeSet::new(),
             handlers: Vec::new(),
             next_handler: 0,
             resume_stack: Vec::new(),
@@ -496,11 +508,15 @@ impl<'a> Interpreter<'a> {
             .map(|p| p.name.text.clone())
             .zip(args)
             .collect();
+        let name: Arc<str> = Arc::from(name);
+        self.ran.insert(Arc::clone(&name));
+        self.calls.push(name);
         let saved_env = std::mem::replace(&mut self.env, vec![frame]);
         let saved_resumes = std::mem::take(&mut self.resume_stack);
         let result = self.eval_block(block);
         self.resume_stack = saved_resumes;
         self.env = saved_env;
+        self.calls.pop();
         self.depth -= 1;
         match result {
             Ok(value) | Err(Flow::Return(value)) => Ok(value),
@@ -516,14 +532,18 @@ impl<'a> Interpreter<'a> {
     /// local visible here — the values it closes over (§9.2). Later writes to those
     /// locals are not seen by it, and it cannot write to them.
     fn make_closure(&mut self, params: &'a [Param], body: &'a Block, span: Span) -> Value {
-        let defs = &mut self.closure_defs;
-        let def = *self
-            .closure_ids
-            .entry((span.start, span.end))
-            .or_insert_with(|| {
-                defs.push((params, body));
-                defs.len() - 1
-            });
+        let def = if let Some(&def) = self.closure_ids.get(&(span.start, span.end)) {
+            def
+        } else {
+            // Its code is part of the definition it is written in.
+            let owner = self.calls.last().cloned().unwrap_or_else(|| Arc::from("?"));
+            let label: Arc<str> = Arc::from(format!("fn(…) in {owner}"));
+            self.closure_defs.push((params, body));
+            self.closure_owners.push((owner, label));
+            let def = self.closure_defs.len() - 1;
+            self.closure_ids.insert((span.start, span.end), def);
+            def
+        };
         // Inner scopes shadow outer ones; a sorted snapshot keeps equality and display
         // independent of hash order.
         let mut visible: BTreeMap<String, Value> = BTreeMap::new();
@@ -574,11 +594,18 @@ impl<'a> Interpreter<'a> {
             .map(|p| p.name.text.clone())
             .zip(args)
             .collect();
+        if let Some((owner, label)) = self.closure_owners.get(def).cloned() {
+            self.ran.insert(owner);
+            self.calls.push(label);
+        }
         let saved_env = std::mem::replace(&mut self.env, vec![closed_over, frame]);
         let saved_resumes = std::mem::take(&mut self.resume_stack);
         let result = self.eval_block(body);
         self.resume_stack = saved_resumes;
         self.env = saved_env;
+        if self.closure_owners.get(def).is_some() {
+            self.calls.pop();
+        }
         self.depth -= 1;
         match result {
             Ok(value) | Err(Flow::Return(value)) => Ok(value),
@@ -755,9 +782,7 @@ impl<'a> Interpreter<'a> {
     fn eval_call(&mut self, callee: &'a Expr, args: &'a [Arg], span: Span) -> Flowing {
         match callee {
             Expr::Name { ident, .. } => self.call_by_name(&ident.text, args, span),
-            Expr::Field { base, field, .. } => {
-                self.call_dotted(callee, base, &field.text, args, span)
-            }
+            Expr::Field { base, field, .. } => self.call_dotted(callee, base, field, args, span),
             _ => {
                 let target = self.eval(callee)?;
                 let values = self.eval_args(args)?;
@@ -827,10 +852,11 @@ impl<'a> Interpreter<'a> {
         &mut self,
         callee: &'a Expr,
         base: &'a Expr,
-        field: &str,
+        method: &'a Ident,
         args: &'a [Arg],
         span: Span,
     ) -> Flowing {
+        let field = method.text.as_str();
         // An ambient effect operation: `random.next_u64()`, `io.print(x)`, … — unless a
         // local of the same name as the effect shadows it.
         if let Some(path) = dotted_path(callee) {
@@ -868,7 +894,136 @@ impl<'a> Interpreter<'a> {
             return self.principal_op(principal, field, &values, span);
         }
         let values = self.eval_args(args)?;
-        self.call_method(&receiver, field, &values, span)
+        match self.call_method(&receiver, field, &values, span) {
+            Err(Flow::Fail(failure)) => Err(Flow::Fail(self.method_repair(
+                failure,
+                base,
+                method,
+                &receiver,
+                values.len(),
+            ))),
+            result => result,
+        }
+    }
+
+    /// The repair for a method call that failed on the value it was made on: the
+    /// contents of an `Option` or a `Result` that have the method, the method of the
+    /// value's kind that was meant, or the copying form of an in-place method.
+    fn method_repair(
+        &self,
+        failure: RuntimeError,
+        base: &Expr,
+        method: &Ident,
+        receiver: &Value,
+        arity: usize,
+    ) -> RuntimeError {
+        let name = method.text.as_str();
+        match &failure.error {
+            EvalError::NoSuchMethod { .. } => {
+                if let Some(inside) = repair::contents(receiver).map(repair::Contents::value) {
+                    let has = |value: &Value| stdlib::method(value, name).is_some();
+                    let meant = inside.map_or(repair::only_kind_with(name).is_some(), has);
+                    if meant {
+                        let needs = format!("`.{name}()`");
+                        let kind = inside
+                            .and_then(repair::kind_of)
+                            .or_else(|| repair::only_kind_with(name));
+                        return self.wrapped(receiver, base, needs, kind, failure.span);
+                    }
+                }
+                let near = repair::kind_of(receiver)
+                    .and_then(|kind| repair::nearest_method(kind, name, arity));
+                match near {
+                    Some(near) => failure.with_repair(
+                        format!("call `{near}`, {}'s method for it", receiver.type_name()),
+                        method.span,
+                        near,
+                    ),
+                    None => failure,
+                }
+            }
+            EvalError::InPlaceOnValue { .. } => match repair::copying(name) {
+                Some(copy) => failure.with_repair(
+                    format!(
+                        "call `{copy}`, which gives back a changed copy, since nothing holds \
+                         this value for `{name}` to change"
+                    ),
+                    method.span,
+                    copy,
+                ),
+                None => failure,
+            },
+            _ => failure,
+        }
+    }
+
+    /// An `Option` or a `Result` used where the value inside it was meant, and the
+    /// edit that takes the value out: `?` where the running function gives back the
+    /// same kind, `.unwrap()` where there is a value, and where there is none, a
+    /// default of the kind that was needed.
+    fn wrapped(
+        &self,
+        value: &Value,
+        expr: &Expr,
+        needs: String,
+        kind: Option<prelude::Receiver>,
+        span: Span,
+    ) -> RuntimeError {
+        let present = matches!(repair::contents(value), Some(repair::Contents::Value(_)));
+        let failure = RuntimeError::new(
+            EvalError::WrappedValue {
+                value: repair::quoted(value),
+                wrapper: repair::wrapper(value),
+                needs,
+                present,
+            },
+            span,
+        );
+        let at = Span::new(expr.span().end as usize, expr.span().end as usize);
+        let written = wyrd_syntax::format::format_expression(expr, 0);
+        if self.running_gives(value) {
+            return failure.with_repair(
+                format!("take the value out with `?`, passing a missing one up: `{written}?`"),
+                at,
+                "?",
+            );
+        }
+        match (present, kind.and_then(repair::zero)) {
+            (false, Some(zero)) => failure.with_repair(
+                format!("give a default for when there is none: `{written}.unwrap_or({zero})`"),
+                at,
+                format!(".unwrap_or({zero})"),
+            ),
+            _ => failure.with_repair(
+                format!(
+                    "take the value out with `.unwrap()`, which stops the run if there is \
+                     none: `{written}.unwrap()`"
+                ),
+                at,
+                ".unwrap()",
+            ),
+        }
+    }
+
+    /// Whether the function running now is declared to give back the same kind of
+    /// wrapper as `value`, so `?` can pass a missing value up to its caller.
+    fn running_gives(&self, value: &Value) -> bool {
+        let Some(running) = self.calls.last() else {
+            return false;
+        };
+        let Some((sig, _)) = self.fns.get(&**running) else {
+            return false; // a function literal: its `?` has no declared type to meet
+        };
+        let declared = match &sig.ret {
+            Some(wyrd_syntax::ast::Type::Named { path, .. }) => {
+                path.segments.last().map(|s| s.text.as_str())
+            }
+            _ => None,
+        };
+        match value {
+            Value::Variant { owner, .. } => declared == Some(&**owner),
+            _ => false,
+        }
     }
 
     /// Whether `base` is a variable (or a field of one) currently holding a value with
@@ -915,8 +1070,11 @@ impl<'a> Interpreter<'a> {
         let type_name = slot.type_name().to_string();
         match stdlib::call_mutating(slot, name, args) {
             Some(result) => result.map_err(|e| fail(e, span)),
-            None => Err(other(
-                format!("`.{name}` is not a method of {type_name}"),
+            None => Err(fail(
+                EvalError::NoSuchMethod {
+                    kind: type_name,
+                    method: name.to_string(),
+                },
                 span,
             )),
         }
@@ -925,8 +1083,11 @@ impl<'a> Interpreter<'a> {
     /// A non-mutating prelude method on a value.
     fn call_method(&mut self, receiver: &Value, name: &str, args: &[Value], span: Span) -> Flowing {
         let Some(sig) = stdlib::method(receiver, name) else {
-            return Err(other(
-                format!("`.{name}` is not a method of {}", receiver.type_name()),
+            return Err(fail(
+                EvalError::NoSuchMethod {
+                    kind: receiver.type_name().to_string(),
+                    method: name.to_string(),
+                },
                 span,
             ));
         };
@@ -941,11 +1102,10 @@ impl<'a> Interpreter<'a> {
             ));
         }
         if sig.mutating {
-            return Err(other(
-                format!(
-                    "`{name}` modifies its receiver, so it must be called on a variable or a \
-                     field of one"
-                ),
+            return Err(fail(
+                EvalError::InPlaceOnValue {
+                    method: name.to_string(),
+                },
                 span,
             ));
         }
@@ -954,8 +1114,11 @@ impl<'a> Interpreter<'a> {
         }
         match stdlib::call_pure(receiver, name, args) {
             Some(result) => result.map_err(|e| fail(e, span)),
-            None => Err(other(
-                format!("`.{name}` is not a method of {}", receiver.type_name()),
+            None => Err(fail(
+                EvalError::NoSuchMethod {
+                    kind: receiver.type_name().to_string(),
+                    method: name.to_string(),
+                },
                 span,
             )),
         }
@@ -1331,8 +1494,29 @@ impl<'a> Interpreter<'a> {
             target: target.to_string(),
             authority,
             principal: acting.to_string(),
+            calls: self.calls.iter().map(ToString::to_string).collect(),
+            ran: std::mem::take(&mut self.ran)
+                .into_iter()
+                .map(|name| name.to_string())
+                .collect(),
         });
         Ok(())
+    }
+
+    /// Tell the host the run has ended, with the definitions that ran after its last
+    /// operation: a recording keeps them with the run's end, so every definition that
+    /// ran is on the record (§13.4).
+    fn tell_end(&mut self) {
+        let ran = std::mem::take(&mut self.ran)
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect();
+        self.host.provenance(&Provenance {
+            operation: "end".to_string(),
+            principal: self.acting().to_string(),
+            ran,
+            ..Provenance::default()
+        });
     }
 
     /// Stop the run if its host says it has to stop: a replay that has diverged,
@@ -1950,10 +2134,26 @@ impl<'a> Interpreter<'a> {
                 .iter()
                 .find(|(f, _)| &**f == field)
                 .map(|(_, v)| v.clone())
-                .ok_or_else(|| other(format!("`{name}` has no field `{field}`"), span));
+                .ok_or_else(|| {
+                    fail(
+                        EvalError::NoSuchField {
+                            owner: format!("`{name}`"),
+                            field: field.to_string(),
+                        },
+                        span,
+                    )
+                });
         }
-        Err(other(
-            format!("{} has no field `{field}`", value.type_name()),
+        // `found.x`, where `found` is `Some(point)`: the field of what is inside.
+        if repair::contents(&value).is_some() {
+            let needs = format!("`.{field}`");
+            return Err(Flow::Fail(self.wrapped(&value, base, needs, None, span)));
+        }
+        Err(fail(
+            EvalError::NoSuchField {
+                owner: value.type_name().to_string(),
+                field: field.to_string(),
+            },
             span,
         ))
     }
@@ -1969,7 +2169,20 @@ impl<'a> Interpreter<'a> {
         }
         let l = self.eval(lhs)?;
         let r = self.eval(rhs)?;
-        ops::binary(op, &l, &r).map_err(|e| fail(e, span))
+        ops::binary(op, &l, &r).map_err(|e| {
+            // `m.get(k) + 1`: one side wraps the value the operator needed.
+            if matches!(e, EvalError::BadOperands { .. }) {
+                let wrapped = |v: &Value| repair::contents(v).is_some();
+                let needs = format!("`{}`", op.symbol());
+                if wrapped(&l) && !wrapped(&r) {
+                    return Flow::Fail(self.wrapped(&l, lhs, needs, repair::kind_of(&r), span));
+                }
+                if wrapped(&r) && !wrapped(&l) {
+                    return Flow::Fail(self.wrapped(&r, rhs, needs, repair::kind_of(&l), span));
+                }
+            }
+            fail(e, span)
+        })
     }
 
     fn boolean(&mut self, expr: &'a Expr, op: BinOp) -> Result<bool, Flow> {

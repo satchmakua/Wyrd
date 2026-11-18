@@ -53,6 +53,18 @@ pub struct Provenance {
     /// record made before principals were recorded.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub principal: String,
+    /// The calls that led here, outermost first: the entry point, then each function
+    /// called on the way to this operation, a function literal named for the
+    /// definition it is written in (§13.4). Empty for a process, and in a record made
+    /// before calls were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    /// The definitions that ran since the operation before this one, in name order:
+    /// so the definitions that ran before an interaction are those named here and in
+    /// every interaction before it. On the `end` the interpreter tells last, the ones
+    /// that ran after the last operation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<String>,
 }
 
 /// One HTTP request, to be made as written: no redirects followed, nothing added but

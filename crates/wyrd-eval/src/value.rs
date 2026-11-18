@@ -14,6 +14,7 @@ use std::sync::Arc;
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Serialize, Serializer};
 use thiserror::Error;
+use wyrd_syntax::diagnostic::{Diagnostic, Repair, Severity};
 use wyrd_syntax::Span;
 
 /// The enum name carried by the built-in `Ok` / `Err` variants.
@@ -460,6 +461,33 @@ pub enum EvalError {
         lhs: String,
         rhs: String,
     },
+    /// A method the value it was called on does not have.
+    #[error("`.{method}` is not a method of {kind}")]
+    NoSuchMethod { kind: String, method: String },
+    /// A method that changes its receiver in place, called on a value that is not a
+    /// variable or a field of one, so the change would be lost.
+    #[error(
+        "`{method}` modifies its receiver, so it must be called on a variable or a field of one"
+    )]
+    InPlaceOnValue { method: String },
+    /// A field the value does not have.
+    #[error("{owner} has no field `{field}`")]
+    NoSuchField { owner: String, field: String },
+    /// An `Option` or a `Result` where the value inside it was meant (§9.7).
+    #[error(
+        "`{value}` is {}, and {needs} needs the value inside it{}",
+        .wrapper.named(),
+        if *.present { "" } else { ", and there is none" }
+    )]
+    WrappedValue {
+        /// The value as written, shortened if long.
+        value: String,
+        wrapper: Wrapper,
+        /// What needed the contents: "`+`", "`.lower()`", "`.body`".
+        needs: String,
+        /// Whether there is a value inside (`Some`, `Ok`) or none (`None`, `Err`).
+        present: bool,
+    },
     #[error("integer overflow in `{0}`")]
     Overflow(&'static str),
     #[error("division by zero")]
@@ -517,6 +545,24 @@ pub enum EvalError {
     Other(String),
 }
 
+/// An `Option` or a `Result`, as a runtime error names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrapper {
+    Option,
+    Result,
+}
+
+impl Wrapper {
+    /// "an `Option`" or "a `Result`".
+    #[must_use]
+    pub fn named(self) -> &'static str {
+        match self {
+            Wrapper::Option => "an `Option`",
+            Wrapper::Result => "a `Result`",
+        }
+    }
+}
+
 /// An [`EvalError`] with the source span that raised it, plus whatever the program
 /// managed to emit before failing.
 ///
@@ -530,6 +576,9 @@ pub struct RuntimeError {
     pub span: Span,
     /// Lines written by `io.print` before the failure, in order.
     pub output: Vec<String>,
+    /// The edit that would fix it, where the runtime can name one (§6.3). Boxed, so a
+    /// failure stays small enough to pass back up through every frame.
+    pub repair: Option<Box<Repair>>,
 }
 
 impl RuntimeError {
@@ -539,6 +588,68 @@ impl RuntimeError {
             error,
             span,
             output: Vec::new(),
+            repair: None,
+        }
+    }
+
+    /// The same failure, with the edit that would fix it.
+    #[must_use]
+    pub fn with_repair(
+        mut self,
+        description: impl Into<String>,
+        span: Span,
+        replacement: impl Into<String>,
+    ) -> Self {
+        self.repair = Some(Box::new(Repair {
+            description: description.into(),
+            span,
+            replacement: replacement.into(),
+        }));
+        self
+    }
+
+    /// The failure as a diagnostic, like the checker's: a code, the span that raised
+    /// it, its message, and its repair (§6.3).
+    #[must_use]
+    pub fn diagnostic(&self) -> Diagnostic {
+        Diagnostic {
+            code: self.error.code(),
+            severity: Severity::Error,
+            message: self.error.to_string(),
+            span: self.span,
+            repair: self.repair.as_deref().cloned(),
+        }
+    }
+}
+
+impl EvalError {
+    /// The diagnostic code for this class of failure (a compatibility surface, like
+    /// the checker's codes).
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        use wyrd_syntax::diagnostic::codes;
+        match self {
+            EvalError::NoSuchMethod { .. } => codes::NO_SUCH_METHOD,
+            EvalError::InPlaceOnValue { .. } => codes::IN_PLACE_ON_A_VALUE,
+            EvalError::WrappedValue { .. } => codes::WRAPPED_VALUE_USED,
+            EvalError::NoSuchField { .. } => codes::NO_SUCH_FIELD,
+            EvalError::BadOperands { .. } => codes::BAD_OPERANDS,
+            EvalError::Overflow(_) | EvalError::DivisionByZero => codes::ARITHMETIC,
+            EvalError::Arity { .. } => codes::ARITY_AT_RUN_TIME,
+            EvalError::NoMatchingArm => codes::NO_MATCHING_ARM,
+            EvalError::StepLimit(_)
+            | EvalError::StackOverflow(_)
+            | EvalError::StackExhausted(_) => codes::RUN_LIMIT,
+            EvalError::Denied { .. } => codes::DENIED_AT_RUN_TIME,
+            EvalError::Ungranted { .. } => codes::UNGRANTED_CAPABILITY,
+            EvalError::PrincipalRefused(_) => codes::PRINCIPAL_REFUSED,
+            EvalError::Unbound(_)
+            | EvalError::UnhandledEffect(_)
+            | EvalError::EffectOutsideRow { .. }
+            | EvalError::ContinuationReused
+            | EvalError::Halted(_)
+            | EvalError::Unimplemented { .. }
+            | EvalError::Other(_) => codes::RUNTIME_ERROR,
         }
     }
 }

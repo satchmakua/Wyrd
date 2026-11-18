@@ -47,6 +47,20 @@ pub(crate) struct Facts {
     /// with the capability that operation belongs to: the parameter is the capability,
     /// and only its type is missing.
     pub untyped_holders: Vec<(String, String)>,
+    /// The function literals that declare a `uses` row, each with what its own body
+    /// does, to be checked against that row.
+    pub literals: Vec<Literal>,
+}
+
+/// What a function literal that declares its row does.
+#[derive(Debug)]
+pub(crate) struct Literal {
+    pub uses: Vec<Path>,
+    /// The `uses { … }` clause.
+    pub span: wyrd_syntax::Span,
+    pub calls: Vec<String>,
+    pub references: Vec<String>,
+    pub direct: BTreeSet<String>,
 }
 
 /// The module's declarations that names and receiver types resolve against.
@@ -337,16 +351,10 @@ impl<'a> Walker<'a, '_> {
                 }
             }
             // A function literal's body is charged here, where the literal is made —
-            // the same rule as a reference to a named function.
-            Expr::Closure { params, body, .. } => {
-                let bound = params
-                    .iter()
-                    .map(|p| (p.name.text.as_str(), p.ty.as_ref().map(type_name)))
-                    .collect();
-                self.scopes.push(bound);
-                self.block(body);
-                self.scopes.pop();
-            }
+            // the same rule as a reference to a named function. One that declares its
+            // row is charged that row, as a named function is, and its body is kept
+            // apart to be checked against it.
+            Expr::Closure { .. } => self.closure(expr),
             Expr::Handle { body, arms, .. } => {
                 // The arms' operation clauses name what they answer; they perform
                 // nothing. A `handle` does not yet subtract what it discharges, so the
@@ -363,6 +371,47 @@ impl<'a> Walker<'a, '_> {
             }
             other => other.for_each_child(&mut |child| self.expr(child)),
         }
+    }
+
+    /// A function literal: its parameters bind afresh, and what it does is charged to
+    /// the body it is made in. One that declares a row is charged that row too, as a
+    /// named function is, and keeps what its own body does to be checked against it.
+    fn closure(&mut self, closure: &'a Expr) {
+        let Expr::Closure {
+            params,
+            body,
+            uses,
+            uses_span,
+            ..
+        } = closure
+        else {
+            return;
+        };
+        let bound = params
+            .iter()
+            .map(|p| (p.name.text.as_str(), p.ty.as_ref().map(type_name)))
+            .collect();
+        let outer = uses_span.map(|_| std::mem::take(&mut self.facts));
+        self.scopes.push(bound);
+        self.block(body);
+        self.scopes.pop();
+        let (Some(outer), Some(span)) = (outer, uses_span) else {
+            return;
+        };
+        let own = std::mem::replace(&mut self.facts, outer);
+        self.facts.calls.extend(own.calls.iter().cloned());
+        self.facts.references.extend(own.references.iter().cloned());
+        self.facts.direct.extend(own.direct.iter().cloned());
+        self.facts.direct.extend(uses.iter().map(Path::dotted));
+        self.facts.untyped_holders.extend(own.untyped_holders);
+        self.facts.literals.extend(own.literals);
+        self.facts.literals.push(Literal {
+            uses: uses.clone(),
+            span: *span,
+            calls: own.calls,
+            references: own.references,
+            direct: own.direct,
+        });
     }
 
     /// Record the effects a dotted call performs itself: an ambient operation, or an

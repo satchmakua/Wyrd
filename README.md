@@ -18,8 +18,9 @@ broker (M6), a language you can write real programs in (M7), honest effect rows 
 a compiler that answers other languages' habits (M7.5), function literals (M7.6),
 operator-granted authority with real file and network I/O (M8), the journal (M9),
 principals with authorship on the record (M10), Weft for processes in any language —
-`libweft` and a Python SDK (M11) — and the first learnability measurement (M13) have
-shipped. A Wyrd program reads files
+`libweft` and a Python SDK (M11) — the causal answer, `wyrd why` (M12), the first
+learnability measurement (M13), and the repairs it called for, measured again (M13.5),
+have shipped. A Wyrd program reads files
 and makes HTTP requests only through capabilities, and a run gets only the capabilities
 its operator grants on the command line: nothing by default. A run can be recorded to a
 hash-chained journal of every external interaction, checked link by link, and replayed
@@ -31,20 +32,21 @@ has control flow, records, enums, `Result`/`Option` with `?`, maps, function lit
 (`xs.map(fn(x) { x * 2 })`), and a standard library; effects are answered by one-shot
 handlers that resume or abort; a function's effect row counts everything it performs,
 including through function values, and the runtime holds a run to its entry point's
-row; integer arithmetic is checked; and every compile-time rejection carries a
-machine-applicable repair — WyrdBench publishes **100% diagnostics-with-repair
-coverage** over 38 tasks, gated in CI. What that number does not show is whether a
-*model* can write Wyrd from diagnostics alone, so M13 measured it, with a Wyrd program
-that puts a model in the repair loop and records the run so the number can be replayed.
-**G1 is met:** with `claude-opus-5-5`, all 38 WyrdBench tasks reach a program that
-checks within five rounds of the compiler's diagnostics, cold — 35 in the first round.
-Writing new code costs more: cold, 1 of 12 authoring tasks was right the first time and
-10 of 12 within five rounds; with a one-page card, all 12 the first time. One model, one
-run, and a suite near its ceiling — [the results](bench/results/README.md) say what that
-does and does not show, and their journal replays offline to the same report. Next:
-**M12**, `wyrd why`, the causal answer; then repairs where the measurement found a model
-stuck (M13.5); static types (M13.6); the authority-safety theorem (M14); and the flagship
-demonstration end to end (M14.5), which closes Phase 1. After that comes the first
+row; integer arithmetic is checked; and every rejection, at compile time or at run
+time, carries a code and, wherever one can be named, a machine-applicable repair —
+WyrdBench publishes **100% diagnostics-with-repair coverage** over 49 tasks, gated in CI.
+What that number does not show is whether a *model* can write Wyrd from diagnostics
+alone, so M13 measured it, with a Wyrd program that puts a model in the repair loop and
+records the run so the number can be replayed. **G1 is met**, measured twice with
+`claude-opus-5-5`. The first run found where the model got stuck; M13.5 repaired it, and
+in the second, all 49 WyrdBench tasks reach a program that checks within three rounds of
+the compiler's diagnostics, cold — 47 in the first — and all 12 authoring tasks reach the
+right answer within five, where the first run left two that never did. With a one-page
+card, all 12 are right the first time. One model, one run each, and a suite near its
+ceiling — [the results](bench/results/README.md) say what that does and does not show, and
+each journal replays offline, with the toolchain that recorded it, to the same report.
+Next: static types (**M13.6**), with what the second run found; the authority-safety
+theorem (M14); and the flagship demonstration end to end (M14.5), which closes Phase 1. After that comes the first
 application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
 accounts under a warrant they approve.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
@@ -108,10 +110,11 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--entry`, `--seed`, `--max-steps`) |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
+| `cargo run --bin wyrd -- why <journal> --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it (`--event N`, `--result`; `--store`) |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
@@ -119,7 +122,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (388 passing) |
+| `cargo test --all` | Run the tests (425 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -215,6 +218,57 @@ that is arithmetic from the measured cost per interaction, not a measurement, si
 tests never touch the public internet. The journal keeps every payload so that replay
 can run offline, which is more than the always-on ledger of design §13.3 keeps (hashes
 only), so these figures bound that ledger's cost from above.
+
+### Why is this output what it is?
+
+`wyrd why` answers it from a run's journal, for a file the run wrote, any interaction, or
+its result:
+
+```bash
+wyrd admit report.wy --author human:satchel          # who wrote the code, on the record
+wyrd run report.wy --grant fs.read=examples/data --grant fs.write=out --record run.wyj
+wyrd why run.wyj --output out/report.txt
+```
+
+```text
+why `out/report.txt` — written at interaction 5, in run.wyj (head 98953ce72c88fef2)
+
+the interaction
+    5  write 130 bytes (41c76411) to …\out\report.txt → done
+       for Fs.write `out/report.txt` under #0 `Fs` granted for examples/data (read), out (write) as human:satchel
+
+the code
+  called from  main
+  5 definitions before it:
+    fn     load               5442470a8ec3ac00  by interaction 2           adopted by human:satchel
+    fn     main               d2d30b18322ae7f9  by interaction 2           adopted by human:satchel
+    fn     line               da8717cff1b64bf6  by interaction 4           adopted by human:satchel
+    fn     summarize          40f7eedbd68bea05  by interaction 4           adopted by human:satchel
+    fn     temperature        ddd60d724a63e917  by interaction 4           adopted by human:satchel
+
+the authority
+  #0 `Fs` granted for examples/data (read), out (write)
+  as human:satchel
+
+what it observed before it
+    3  read …\examples\data\observations.json → 204 bytes (daebcc89)
+
+pinned
+  program report.wy (source 096b6086dbc5dbf4), entry main, seed 0, a virtual clock at 0 ms
+  granted fs.read=examples/data, fs.write=out
+  authors from the store at .wyrd (head 191c3a4696168ecb, 5 admissions)
+```
+
+- **The code is what ran, not what could be reached.** The journal records, with each
+  interaction, the calls that led to it and the definitions that ran since the one
+  before — so `temperature`, which only `sorted_by` calls, is named, and a function an
+  edited program no longer calls is not.
+- **Run-level, and it says so.** Everything listed *could* have contributed: an upper
+  bound. Which of it actually did is a question about values, and needs labels
+  (Phase 4); the report states that in every answer.
+- **An output the run never produced is refused,** with the outputs it did produce as
+  the repair. A journal with a changed byte is refused. A process's journal answers at
+  its own granularity: its code is its main file. `--json` is `wyrd.why.v0`.
 
 ### Who did what: principals and authorship
 
@@ -316,7 +370,8 @@ checks within five rounds of the compiler's diagnostics, cold. If not, the surfa
 the defect, and it is simplified before anything is added to it.
 [`bench/learnability.wy`](bench/learnability.wy) measures it, and is itself a Wyrd
 program. For each task in [`bench/learnability-tasks.json`](bench/learnability-tasks.json)
-— WyrdBench's 38 broken programs, and 12 holes to fill from a specification — it asks
+— WyrdBench's 49 programs (48 broken, one already right), and 12 holes to fill from a
+specification — it asks
 the model for a whole program, checks it with `wyrd.check`, runs it with `wyrd.run` in a
 world that grants nothing, and sends back what is still wrong, repairs included, for up
 to five rounds. Each task runs twice: cold, and with a one-page
@@ -328,7 +383,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-2.wyj
 ```
 
 - **The key never enters the run.** The host attaches it; the program never has it,
@@ -348,11 +403,13 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
 
 The whole loop runs in CI against a scripted model on a loopback port
 ([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)).
-**The first real run** (2026-11-17, `claude-opus-5-5`, $1.61): **G1 met**, 38 of 38
-WyrdBench tasks within five rounds, cold; authoring 10 of 12 cold and 12 of 12 with the
-card. [`bench/results/README.md`](bench/results/README.md) has the numbers, what they do
-and do not show, what failed, and the journal to replay them:
-`wyrd replay bench/results/learnability.public.wyj`.
+**Two real runs** (2026-11-17, `claude-opus-5-5`, $1.61 and $1.63): **G1 met** both
+times. The first: 38 of 38 WyrdBench tasks within five rounds, cold; authoring 10 of 12
+cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49 within three; authoring
+12 of 12 cold and with the card. [`bench/results/README.md`](bench/results/README.md) has
+the numbers, what they do and do not show, an audit of every converged repair, what is
+still found, and the journals: `wyrd replay bench/results/learnability-2.public.wyj`
+replays the second with this toolchain, which recorded it.
 
 ### A taste of the language
 
@@ -379,13 +436,23 @@ Code is mostly going to be written by models that learned other languages first,
 the compiler recognises their habits and answers each with one exact repair rather than
 a cascade of parse errors: `let mut x` becomes `var x`, `=>` in a match arm becomes
 `->`, `Map::new()` becomes `Map.new()`, `{"a": 1}` becomes `Map.from([["a", 1]])`,
-`|x| x * 2`, `x => x * 2`, and `lambda x: x * 2` become `fn(x) { x * 2 }`, `print(…)`
-becomes `io.print(…)`, `null` becomes `None`, `len(xs)` becomes `xs.len()`, and
-`xs.length()` becomes `xs.len()`. Every name a body uses must resolve; a call to a
-helper nothing defines is repaired by declaring it as a hole to implement.
+`|x| x * 2`, `x => x * 2`, and `lambda x: x * 2` become `fn(x) { x * 2 }`, a body
+written `= x * 2` becomes `{ x * 2 }`, a `;` is dropped, `xs[0]` becomes
+`xs.get(0).unwrap()` and `xs[i] = v` becomes `xs.set(i, v)`, `print(…)` becomes
+`io.print(…)`, `null` becomes `None`, `len(xs)` becomes `xs.len()`, `Str.from(n)` becomes
+`n.to_str()`, and `xs.length()` becomes `xs.len()`. A program whose only syntax mistakes
+are such habits is checked in the same pass, so they and the checker's findings come back
+together. Every name a
+body uses must resolve; a call to a helper nothing defines is repaired by declaring it as
+a hole to implement. Two mistakes that run but go wrong are caught before they do:
+`m = m.set(k, v)`, which keeps the nothing an in-place method gives back (`W0210`), and
+`m.get(k).to_str()`, which renders `Some(7)` (`W0211`). And a run that stops says how to
+fix it where it can: a map's `insert` is `set`, `sort` on a value nothing holds is
+`sorted`, and an `Option` used as its contents takes `.unwrap()` or `?`.
 
 **Known gaps, stated plainly:** there is no static type checker yet, so a type mismatch
-is a runtime error with a source location rather than a compile-time one; `wyrd fmt`
+is a runtime error rather than a compile-time one — with a code, a location, and, for the
+classes the measurement met, a repair; `wyrd fmt`
 drops comments, so print to stdout rather than overwriting a file; and strings have no
 interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text
 only; a `net` grant names an exact host, with no wildcard for subdomains; proxies are

@@ -40,7 +40,6 @@ use wyrd_store::ContentHash;
 
 use crate::ast::{
     Arg, Arm, Block, Expr, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Param, Pattern, Stmt,
-    Type,
 };
 use crate::format::format_item;
 use crate::token::Span;
@@ -210,16 +209,29 @@ impl Eraser {
 
     /// A function literal's parameters bind in a scope of their own, so renaming one
     /// never changes the hash of the definition around it.
-    fn closure(&mut self, params: &[Param], ret: Option<&Type>, body: &Block, span: Span) -> Expr {
+    fn closure(&mut self, closure: &Expr) -> Expr {
+        let Expr::Closure {
+            params,
+            ret,
+            uses,
+            uses_span,
+            body,
+            span,
+        } = closure
+        else {
+            return closure.clone();
+        };
         self.push();
         let params = params.iter().map(|p| self.param(p)).collect();
         let body = self.block(body);
         self.pop();
         Expr::Closure {
             params,
-            ret: ret.cloned(),
+            ret: ret.clone(),
+            uses: uses.clone(),
+            uses_span: *uses_span,
             body,
-            span,
+            span: *span,
         }
     }
 
@@ -359,12 +371,7 @@ impl Eraser {
                 body,
                 span,
             } => self.for_loop(var, *mutable, iter, body, *span),
-            Expr::Closure {
-                params,
-                ret,
-                body,
-                span,
-            } => self.closure(params, ret.as_ref(), body, *span),
+            Expr::Closure { .. } => self.closure(expr),
             Expr::Return { value, span } => Expr::Return {
                 value: value.as_ref().map(|v| Box::new(self.expr(v))),
                 span: *span,
