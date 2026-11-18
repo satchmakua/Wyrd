@@ -546,6 +546,38 @@ fn a_tree_with_only_habits_in_it_is_whole_and_one_with_a_gap_is_not() {
 }
 
 #[test]
+fn a_signature_with_no_body_is_repaired_to_a_hole() {
+    // Not to `{}`: an empty body would check, and give back nothing where the
+    // signature says an `Int`.
+    let src = "module m\nfn f(n: Int) -> Int\nfn g() -> Int { 1 }";
+    let parsed = parse(src);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:#?}", parsed.diagnostics);
+    let found = &parsed.diagnostics[0];
+    assert_eq!(found.code, "W0100");
+    assert!(found.message.contains("= ???"), "{found:#?}");
+    let repair = found.repair.as_ref().expect("a repair");
+    let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+    let fixed = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+    assert_eq!(
+        fixed,
+        "module m\nfn f(n: Int) -> Int = ???\nfn g() -> Int { 1 }"
+    );
+    let reparsed = parse(&fixed);
+    assert!(
+        reparsed.diagnostics.is_empty(),
+        "{:#?}",
+        reparsed.diagnostics
+    );
+    assert!(matches!(
+        &reparsed.module.items[0],
+        Item::Fn {
+            body: FnBody::Hole { .. },
+            ..
+        }
+    ));
+}
+
+#[test]
 fn a_hole_left_out_before_the_next_item_is_still_a_missing_hole() {
     // `=` and then a new line that starts the next function: not an expression body.
     let parsed = parse("module m\nfn f() -> Int =\nfn g() -> Int { 1 }");
@@ -570,4 +602,98 @@ fn a_semicolon_before_the_closing_brace_leaves_the_value_where_the_repair_puts_i
         matches!(block.tail.as_deref(), Some(Expr::Name { .. })),
         "{block:#?}"
     );
+}
+
+#[test]
+fn a_literal_with_an_arrow_body_is_read_as_a_literal() {
+    let fixed = repair_foreign("module m\nfn f(xs: List) -> List { xs.map(fn(x) => x * 2) }");
+    assert!(fixed.contains("xs.map(fn(x) { x * 2 })"), "{fixed}");
+}
+
+#[test]
+fn a_literal_of_several_lines_is_rewritten_at_the_depth_it_stands_at() {
+    // JavaScript's arrow with a block for a body, two levels in.
+    let fixed = repair_foreign(
+        "module m\nfn f(xs: List) -> List {\n    if true {\n        xs.map(x => {\n            let y = x * 2\n            y\n        })\n    } else {\n        xs\n    }\n}",
+    );
+    assert!(
+        fixed.contains(
+            "        xs.map(fn(x) {\n            let y = x * 2\n            y\n        })\n"
+        ),
+        "{fixed}"
+    );
+}
+
+#[test]
+fn a_match_by_list_patterns_is_read_as_the_tests_it_stands_for() {
+    // The form a model reaches for: the empty list, and a first item with the rest.
+    let src = "module m\nfn first_negative(xs: List) -> Option {\n    match xs {\n        [] -> None,\n        [x, ..rest] -> if x < 0 { Some(x) } else { first_negative(rest) },\n    }\n}";
+    let fixed = repair_foreign(src);
+    for expected in [
+        "if xs.is_empty() {",
+        "let x = xs.get(0).unwrap()",
+        "let rest = xs.skip(1)",
+        "first_negative(rest)",
+    ] {
+        assert!(fixed.contains(expected), "wanted `{expected}` in:\n{fixed}");
+    }
+    assert!(parse(src).is_whole(), "one habit: the tree is whole");
+    // The tests are written at the depth of the `match` they replace.
+    assert!(
+        fixed.contains(
+            "{\n    if xs.is_empty() {\n        None\n    } else {\n        let x = xs.get(0).unwrap()\n        let rest = xs.skip(1)\n"
+        ),
+        "{fixed}"
+    );
+    // Whatever the source indents with: here, a tab.
+    let tabbed = repair_foreign(
+        "module m\nfn f(xs: List) -> Int {\n\tmatch xs {\n\t\t[] -> 0,\n\t\t[x, ..rest] -> x,\n\t}\n}",
+    );
+    assert!(
+        tabbed.contains(
+            "\tif xs.is_empty() {\n\t    0\n\t} else {\n\t    let x = xs.get(0).unwrap()\n"
+        ),
+        "{tabbed}"
+    );
+    // An exact length, other ways to write the rest, and a catch-all.
+    let fixed = repair_foreign(
+        "module m\nfn f(xs: List) -> Int {\n    match xs {\n        [a, b] -> a + b,\n        [first, ...others] -> first,\n        _ -> 0,\n    }\n}",
+    );
+    assert!(fixed.contains("if xs.len() == 2 {"), "{fixed}");
+    assert!(fixed.contains("} else if xs.len() >= 1 {"), "{fixed}");
+    assert!(fixed.contains("let others = xs.skip(1)"), "{fixed}");
+    let fixed = repair_foreign(
+        "module m\nfn f(xs: List) -> Int {\n    match xs {\n        [head | tail] -> head,\n        [] -> 0,\n    }\n}",
+    );
+    assert!(fixed.contains("if xs.len() >= 1 {"), "{fixed}");
+    assert!(fixed.contains("let tail = xs.skip(1)"), "{fixed}");
+    // The arrows of the arms are rewritten with them: still one diagnostic.
+    repair_foreign(
+        "module m\nfn f(xs: List) -> Int {\n    match xs {\n        [] => 0,\n        [x, ..rest] => x,\n    }\n}",
+    );
+}
+
+#[test]
+fn a_list_match_with_no_certain_rewrite_is_reported_without_one() {
+    let cases = [
+        // Lengths left uncovered: nothing says what an empty list gives.
+        "module m\nfn f(xs: List) -> Int {\n    match xs {\n        [x, ..rest] -> x,\n    }\n}",
+        // A pattern inside the list.
+        "module m\nfn f(xs: List) -> Int {\n    match xs {\n        [Some(x), ..rest] -> x,\n        _ -> 0,\n    }\n}",
+        // A scrutinee that is not a variable would be evaluated more than once.
+        "module m\nfn f() -> Int {\n    match make() {\n        [] -> 0,\n        [x, ..rest] -> x,\n    }\n}",
+    ];
+    for src in cases {
+        let parsed = parse(src);
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{src}\n{:#?}",
+            parsed.diagnostics
+        );
+        let found = &parsed.diagnostics[0];
+        assert!(found.message.contains("no list patterns"), "{found:#?}");
+        assert!(found.repair.is_none(), "no edit is certain: {found:#?}");
+        assert!(!parsed.is_whole(), "the checker does not judge it");
+    }
 }

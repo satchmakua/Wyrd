@@ -73,10 +73,12 @@ pub mod codes {
     /// language's name for a Wyrd one, or a close spelling — or makes it exist: a hole
     /// for an unknown function, a parameter for an unknown value.
     pub const UNDEFINED_NAME: &str = "W0207";
-    /// A method no type has, when the method meant can be named: another language's
-    /// name for a prelude method (`length`), or a close misspelling. The repair renames
-    /// the call. Other unknown methods are left to the runtime, since without types the
-    /// checker cannot rule out a method of a value from outside the module.
+    /// A method its receiver does not have. Where the receiver's type is not known:
+    /// a method no type has, when the one meant can be named — another language's name
+    /// for a prelude method (`length`), or a close misspelling. Where it is known: a
+    /// method that type lacks (a map's `insert`), or an operation a capability lacks.
+    /// The repair renames the call. In a module that imports, a method the prelude does
+    /// not know is left to the run: what is imported may supply it.
     pub const UNKNOWN_METHOD: &str = "W0208";
     /// A member a namespace does not have: a prelude namespace (`json.loads`), an
     /// effect (`random.next_float`), or a declared enum (`Risk.Lw`). The repair names
@@ -91,6 +93,37 @@ pub mod codes {
     /// the value. The repair takes the value out: `?` where the function itself gives
     /// back the same kind, `.unwrap()` otherwise.
     pub const WRAPPED_AS_TEXT: &str = "W0211";
+    /// An `Option` or a `Result` where the value inside it was meant: an operand, the
+    /// receiver of its contents' method, the owner of a field, what a `for` walks. The
+    /// repair takes the value out: `?` where the function gives back the same kind,
+    /// `.unwrap()` otherwise. `W3003` is the same mistake met at run time.
+    pub const WRAPPED_VALUE: &str = "W0212";
+    /// An operator applied to types it does not take: `"a" + "b"` (text joins with
+    /// `++`), an `Int` with a `Float` (`.to_float()`). `W3005` at run time.
+    pub const MISMATCHED_OPERANDS: &str = "W0213";
+    /// A value of one type where the program declares another: an argument against a
+    /// parameter, what a function gives back against its signature, a field against
+    /// its struct, what a handler resumes with against its operation. The repair is the
+    /// conversion, where there is one: `.to_str()`, `Some(…)`, `.unwrap()`.
+    pub const MISMATCHED_TYPE: &str = "W0214";
+    /// A condition that is not a `Bool`: another language's truthiness. The repair is
+    /// the test it stands for: `n != 0`, `.is_some()`, `!xs.is_empty()`.
+    pub const NOT_A_CONDITION: &str = "W0215";
+    /// A `for` over something it cannot walk: it walks a list, a map's keys, a
+    /// string's characters. An `Int` is repaired to `range(n)`.
+    pub const NOT_ITERABLE: &str = "W0216";
+    /// A call with more or fewer arguments than the function it names takes. The
+    /// repair drops what it does not take, or passes a local of a missing parameter's
+    /// name. `W3007` at run time.
+    pub const WRONG_ARGUMENT_COUNT: &str = "W0217";
+    /// A field its owner does not have: one a struct does not declare (the repair
+    /// names the nearest it does), or any field of a value that is not a record.
+    /// `W3004` at run time.
+    pub const UNKNOWN_FIELD: &str = "W0218";
+    /// A method that changes its receiver in place, called on a value nothing holds:
+    /// `items.keys().sort()`. The repair calls the method that gives back a changed
+    /// copy (`sorted`). `W3002` at run time.
+    pub const IN_PLACE_ON_A_VALUE_STATIC: &str = "W0219";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is

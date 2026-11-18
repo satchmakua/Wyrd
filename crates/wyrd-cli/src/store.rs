@@ -26,7 +26,9 @@ use wyrd_syntax::{definition_hash, format_item, parse, Diagnostic};
 
 use crate::journal::{plural, utc};
 
-/// What admission checks, and what it does not yet (§11.1).
+/// What admission checks, and what it does not yet (§11.1). Types are checked where
+/// the change states them and no further: what it leaves unstated is checked only as it
+/// runs, so that is named as not checked here.
 fn verification() -> Verification {
     Verification {
         checked: [
@@ -35,10 +37,11 @@ fn verification() -> Verification {
             "capabilities",
             "handlers",
             "grant contexts",
+            "stated types",
         ]
         .map(String::from)
         .to_vec(),
-        not_checked: ["types", "contracts"].map(String::from).to_vec(),
+        not_checked: ["unstated types", "contracts"].map(String::from).to_vec(),
     }
 }
 
@@ -382,7 +385,7 @@ fn accepted_text(
     let _ = writeln!(out, "  checked:      {}", v.checked.join(", "));
     let _ = writeln!(
         out,
-        "  not checked:  {} (no type checker yet; contracts are not checked)",
+        "  not checked:  {} (a type the change does not state is checked as it runs)",
         v.not_checked.join(", ")
     );
     let lineage = admit.author.lineage();

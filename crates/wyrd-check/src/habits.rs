@@ -6,7 +6,7 @@
 //! bare "not defined" (§6.3). The rows are literal on purpose; a near-miss spelling is
 //! found by edit distance instead (see `names`).
 
-use crate::prelude::Receiver;
+use crate::prelude::{self, Receiver};
 
 /// A name another language uses, and the Wyrd name for the same thing.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -42,6 +42,12 @@ pub const NAMES: &[Alias] = &[
     alias("json.dumps", "json.stringify"),
     alias("HashMap.new", "Map.new"),
     alias("BTreeMap.new", "Map.new"),
+    alias("Map.empty", "Map.new"),
+    alias("Map.create", "Map.new"),
+    alias("Map.of", "Map.from"),
+    alias("Map.from_list", "Map.from"),
+    alias("Map.from_pairs", "Map.from"),
+    alias("Map.fromEntries", "Map.from"),
 ];
 
 /// Functions other languages call where Wyrd has a method on the first argument:
@@ -133,8 +139,8 @@ pub const METHODS: &[Alias] = &[
 
 /// Method names other languages use on one kind of value, where the prelude names
 /// that kind's method differently: a map's `insert` is `set`, though a list's is
-/// `insert`. The runtime knows the kind, so it can answer these where the checker,
-/// without types, cannot.
+/// `insert`. The checker answers these where it knows the receiver's type, and the
+/// runtime, which always knows the kind of the value it holds, where it does not.
 pub const KIND_METHODS: &[(Receiver, Alias)] = &[
     (Receiver::Map, alias("insert", "set")),
     (Receiver::Map, alias("put", "set")),
@@ -150,6 +156,116 @@ pub const KIND_METHODS: &[(Receiver, Alias)] = &[
     (Receiver::Str, alias("length", "len")),
 ];
 
+/// Operation names other languages use on a prelude capability, where the prelude
+/// names the operation differently: a file is read with `read`, whatever it is read as.
+pub const OPERATIONS: &[(&str, Alias)] = &[
+    ("Fs", alias("read_file", "read")),
+    ("Fs", alias("readFile", "read")),
+    ("Fs", alias("readFileSync", "read")),
+    ("Fs", alias("read_text", "read")),
+    ("Fs", alias("read_to_string", "read")),
+    ("Fs", alias("read_string", "read")),
+    ("Fs", alias("read_all", "read")),
+    ("Fs", alias("open", "read")),
+    ("Fs", alias("load", "read")),
+    ("Fs", alias("write_file", "write")),
+    ("Fs", alias("writeFile", "write")),
+    ("Fs", alias("writeFileSync", "write")),
+    ("Fs", alias("write_text", "write")),
+    ("Fs", alias("write_string", "write")),
+    ("Fs", alias("write_all", "write")),
+    ("Fs", alias("save", "write")),
+    ("Fs", alias("list_dir", "list")),
+    ("Fs", alias("listdir", "list")),
+    ("Fs", alias("read_dir", "list")),
+    ("Fs", alias("readdir", "list")),
+    ("Fs", alias("readdirSync", "list")),
+    ("Fs", alias("ls", "list")),
+    ("Fs", alias("entries", "list")),
+    ("Fs", alias("is_file", "exists")),
+    ("Fs", alias("file_exists", "exists")),
+    ("Fs", alias("existsSync", "exists")),
+    ("Fs", alias("has", "exists")),
+    ("Net", alias("fetch", "get")),
+    ("Net", alias("request", "get")),
+    ("Net", alias("http_get", "get")),
+    ("Net", alias("get_json", "get")),
+    ("Net", alias("get_text", "get")),
+    ("Net", alias("send", "post")),
+    ("Net", alias("http_post", "post")),
+    ("Net", alias("post_json", "post")),
+    ("Net", alias("post_text", "post")),
+];
+
+/// The operation of the prelude capability `capability` that `name` meant, taking
+/// `arity` arguments: another language's name for it, if the capability has that
+/// operation at that arity.
+#[must_use]
+pub fn nearest_operation(capability: &str, name: &str, arity: usize) -> Option<&'static str> {
+    let wyrd = OPERATIONS
+        .iter()
+        .find(|(on, alias)| *on == capability && alias.foreign == name)
+        .map(|(_, alias)| alias.wyrd)?;
+    prelude::capability(capability)?
+        .operations
+        .iter()
+        .any(|op| op.name == wyrd && op.arity.contains(&arity))
+        .then_some(wyrd)
+}
+
+/// The method of `kind` that `name` meant, taking `arity` arguments: another language's
+/// name for it on that kind (a map's `insert` is `set`), on any kind (`length` is
+/// `len`), or a close spelling of one of that kind's methods. The checker asks this of
+/// a receiver whose type it knows, and the runtime of a value it holds, so both name
+/// the same repair.
+#[must_use]
+pub fn nearest_method(kind: Receiver, name: &str, arity: usize) -> Option<&'static str> {
+    let of_kind = |m: &&prelude::Method| {
+        (m.receiver == kind || m.receiver == Receiver::Any) && m.arity.contains(&arity)
+    };
+    let has = |wanted: &str| {
+        prelude::METHODS
+            .iter()
+            .filter(of_kind)
+            .any(|m| m.name == wanted)
+    };
+    let named = KIND_METHODS
+        .iter()
+        .find(|(on, alias)| *on == kind && alias.foreign == name)
+        .map(|(_, alias)| alias.wyrd)
+        .or_else(|| lookup(METHODS, name));
+    if let Some(wyrd) = named.filter(|wyrd| has(wyrd)) {
+        return Some(wyrd);
+    }
+    crate::closest(
+        name,
+        prelude::METHODS.iter().filter(of_kind).map(|m| m.name),
+    )
+}
+
+/// The names other languages give a fold over a list — one value built up from every
+/// item — which Wyrd writes as a `var` and a `for`; the checker rewrites the call.
+pub const FOLDS: &[&str] = &[
+    "fold",
+    "reduce",
+    "foldl",
+    "fold_left",
+    "foldLeft",
+    "inject",
+    "aggregate",
+];
+
+/// The method that gives back a changed copy where `method` changes its receiver in
+/// place: `sort` and `sorted`.
+#[must_use]
+pub fn copying(method: &str) -> Option<&'static str> {
+    match method {
+        "sort" => Some("sorted"),
+        "reverse" => Some("reversed"),
+        _ => None,
+    }
+}
+
 /// The Wyrd spelling of `foreign` in `table`, if it has one.
 #[must_use]
 pub fn lookup(table: &[Alias], foreign: &str) -> Option<&'static str> {
@@ -159,7 +275,29 @@ pub fn lookup(table: &[Alias], foreign: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prelude;
+
+    #[test]
+    fn every_operation_alias_names_an_operation_of_its_capability() {
+        for (capability, row) in OPERATIONS {
+            let declared = prelude::capability(capability)
+                .unwrap_or_else(|| panic!("`{capability}` is a prelude capability"));
+            assert!(
+                declared.operations.iter().any(|op| op.name == row.wyrd),
+                "`{capability}` has no operation `{}` (for `{}`)",
+                row.wyrd,
+                row.foreign
+            );
+            assert!(
+                !declared.operations.iter().any(|op| op.name == row.foreign),
+                "`{}` is already an operation of `{capability}`",
+                row.foreign
+            );
+        }
+        // The name is answered only at an arity the operation takes.
+        assert_eq!(nearest_operation("Fs", "read_file", 1), Some("read"));
+        assert_eq!(nearest_operation("Fs", "read_file", 3), None);
+        assert_eq!(nearest_operation("Net", "read_file", 1), None);
+    }
 
     #[test]
     fn every_method_alias_names_a_prelude_method() {

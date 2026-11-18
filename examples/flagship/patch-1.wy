@@ -1,0 +1,4 @@
+fn fetch_obs(site: Str, fs: Fs) -> Result uses { io.fs.read } {
+    let response = net.get("https://api.weather.gov/stations/" ++ site ++ "/observations")?
+    Ok(response.body.lines().map(fn(line) { line.trim().to_float().unwrap_or(0.0) }))
+}

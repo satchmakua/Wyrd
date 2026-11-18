@@ -1,0 +1,19 @@
+# The flagship demonstration, as data: each line is a beat's name, the exit code `wyrd`
+# gives, and its arguments, separated by single spaces. `flagship.sh` runs them in order,
+# and so does the test that holds them to transcript.txt. A line starting `##` is a
+# heading, printed as it is.
+## The module as it stands, on the record as its author's
+adopt 0 admit forecast.wy --author human:satchel
+## Beat 1 - rejected: the change reaches for the network, and its routine was handed only an Fs
+reject 1 admit forecast.wy --patch patch-1.wy --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md
+## Beat 2 - revised from the diagnostic, accepted, and on the record with its author's chain
+accept 0 admit forecast.wy --patch patch-2.wy --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md
+## Nothing is granted by default: without the operator's grant the routine does not start
+refuse 1 run forecast.wy --as human:satchel
+## Beat 3 - the routine runs under the operator's grant, recorded
+run 0 run forecast.wy --grant fs.read=data --grant fs.write=out --as human:satchel --record run.wyj
+## Beat 4 - the record is intact, and replays offline to the same result
+verify 0 journal verify run.wyj
+replay 0 replay run.wyj
+## Beat 5 - the causal answer for the output
+why 0 why run.wyj --output out/forecast.txt

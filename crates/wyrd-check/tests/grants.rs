@@ -73,7 +73,7 @@ fn a_grant_fills_missing_capability_parameters_by_name() {
 
 #[test]
 fn a_grant_leaves_alone_what_it_does_not_fill() {
-    let main = elaborated_main(
+    let src = module(
         "fn main(fs: Fs, other: Fs) uses { io.fs.read } {
     grant { fs: fs } in {
         load(\"a.txt\", other)
@@ -81,10 +81,23 @@ fn a_grant_leaves_alone_what_it_does_not_fill() {
     }
 }",
     );
+    let parsed = parse(&src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let (elaborated, refused) = elaborate(&parsed.module);
+    assert!(refused.is_empty());
+    let main = format_module(&elaborated);
     // Already given: kept. A parameter before it that is not a capability: the grant
-    // cannot skip past it, so nothing is added.
+    // cannot skip past it, so nothing is added —
     assert!(main.contains("load(\"a.txt\", other)"), "{main}");
     assert!(main.contains("labelled(\"x\")"), "{main}");
+    // — and the call it leaves is short an argument, which the checker says.
+    let found = check_module(&parsed.module).diagnostics;
+    assert!(
+        found
+            .iter()
+            .any(|d| d.code == "W0217" && d.message.contains("`labelled` takes 2")),
+        "{found:#?}"
+    );
 }
 
 #[test]

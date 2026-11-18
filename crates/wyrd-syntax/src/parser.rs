@@ -618,7 +618,25 @@ impl Parser<'_> {
                 FnBody::Hole { span: hole_span }
             }
         } else {
-            self.expect(&TokenKind::LBrace); // report the missing body
+            // A signature and nothing after it. Nothing says what the function does,
+            // so the repair declares it not written yet — a hole — rather than giving
+            // it an empty body, which would check and give back nothing.
+            if !self.depth_tripped {
+                let end = self.prev_span().end as usize;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        codes::EXPECTED,
+                        "expected a body: `{ … }`, or `= ???` for a function that is not \
+                         written yet",
+                        self.cur_span(),
+                    )
+                    .with_repair(
+                        "declare it as a hole: `= ???`",
+                        Span::new(end, end),
+                        " = ???",
+                    ),
+                );
+            }
             FnBody::Signature
         };
         Item::Fn {
@@ -663,6 +681,22 @@ impl Parser<'_> {
         self.source
             .get(span.start as usize..span.end as usize)
             .unwrap_or_default()
+    }
+
+    /// A replacement of several lines, its later lines indented as the line `at` starts
+    /// on — so a rewritten expression lands at the depth of what it replaces, whatever
+    /// the source indents with.
+    fn hanging(&self, at: Span, text: &str) -> String {
+        if !text.contains('\n') {
+            return text.to_string();
+        }
+        let before = self.source.get(..at.start as usize).unwrap_or_default();
+        let line = before.rfind('\n').map_or(0, |newline| newline + 1);
+        let indent: String = self.source[line..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .collect();
+        text.replace('\n', &format!("\n{indent}"))
     }
 
     /// A function signature after the `fn` keyword.
@@ -1369,6 +1403,11 @@ impl Parser<'_> {
         } else {
             (Vec::new(), None)
         };
+        // `fn(x) => x * 2`: a literal's body is a block, not an arrow and an expression.
+        if ret.is_none() && uses_span.is_none() && self.fat_arrow_at(0) {
+            self.bump_fat_arrow();
+            return self.foreign_closure(start, params, "a literal with an `=>` body");
+        }
         let body = self.block();
         Expr::Closure {
             params,
@@ -1479,13 +1518,19 @@ impl Parser<'_> {
             span,
         };
         let text = crate::format::format_expression(&closure, 0);
+        let description = if text.contains('\n') {
+            "write it as a `fn` literal with a block for a body".to_string()
+        } else {
+            format!("write `{text}`")
+        };
+        let written = self.hanging(span, &text);
         self.diagnostics.push(
             Diagnostic::error(
                 codes::FOREIGN_SYNTAX,
                 format!("{form}: Wyrd writes a function literal as `fn(x) {{ … }}`"),
                 span,
             )
-            .with_repair(format!("write `{text}`"), span, text),
+            .with_repair(description, span, written),
         );
         closure
     }
@@ -1637,10 +1682,17 @@ impl Parser<'_> {
         let scrutinee = Box::new(self.expr_no_struct());
         self.expect(&TokenKind::LBrace);
         let mut arms = Vec::new();
+        // For each arm, the list pattern it was written with, if it was.
+        let mut lists = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
             let a_start = self.cur_span();
-            let pattern = self.pattern();
+            let (pattern, list) = if self.at(&TokenKind::LBracket) {
+                let list = self.list_pattern();
+                (Pattern::Wildcard { span: list.span }, Some(list))
+            } else {
+                (self.pattern(), None)
+            };
             self.arm_arrow();
             let body = self.expr_delimited();
             arms.push(Arm {
@@ -1648,17 +1700,141 @@ impl Parser<'_> {
                 body,
                 span: join(a_start, self.prev_span()),
             });
+            lists.push(list);
             self.eat(&TokenKind::Comma); // optional separator
             if self.pos == before {
                 self.bump(); // guarantee progress on a stuck arm
             }
         }
         self.expect(&TokenKind::RBrace);
+        let span = join(start, self.prev_span());
+        if lists.iter().any(Option::is_some) {
+            return self.list_match(*scrutinee, arms, &lists, span);
+        }
         Expr::Match {
             scrutinee,
             arms,
-            span: join(start, self.prev_span()),
+            span,
         }
+    }
+
+    /// `[]`, `[x, y]`, `[first, ..rest]`: another language's list pattern, its opening
+    /// `[` next. The rest of a list is written `..rest`, `...rest`, `*rest`, or
+    /// `| rest`.
+    fn list_pattern(&mut self) -> ListPattern {
+        let start = self.cur_span();
+        self.bump(); // `[`
+        let mut list = ListPattern {
+            items: Vec::new(),
+            rest: Rest::None,
+            simple: true,
+            span: start,
+        };
+        while !self.at(&TokenKind::RBracket) && !self.at_eof() {
+            let rest_follows = match self.peek() {
+                TokenKind::Dot => {
+                    while self.at(&TokenKind::Dot) {
+                        self.bump();
+                    }
+                    true
+                }
+                TokenKind::Star | TokenKind::Pipe => {
+                    self.bump();
+                    true
+                }
+                _ => false,
+            };
+            match self.peek().clone() {
+                _ if !matches!(list.rest, Rest::None) => {
+                    list.simple = false; // something after the rest
+                    self.bump();
+                }
+                TokenKind::Ident(text) if rest_follows => {
+                    let ident = self.ident();
+                    list.rest = if text == "_" {
+                        Rest::Dropped
+                    } else {
+                        Rest::Named(ident)
+                    };
+                }
+                _ if rest_follows => list.rest = Rest::Dropped,
+                TokenKind::Ident(text) if text == "_" => {
+                    self.bump();
+                    list.items.push(None);
+                }
+                TokenKind::Ident(text) if text.starts_with(|c: char| c.is_ascii_lowercase()) => {
+                    let ident = self.ident();
+                    // `[head | tail]` has no comma before the rest.
+                    list.items.push(Some(ident));
+                }
+                _ => {
+                    // A pattern inside the list: not rewritten. Skip the whole of it.
+                    list.simple = false;
+                    self.skip_list_item();
+                }
+            }
+            if !self.eat(&TokenKind::Comma) && !self.at(&TokenKind::Pipe) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::RBracket);
+        list.span = join(start, self.prev_span());
+        list
+    }
+
+    /// Skip one item of a list pattern: to the `,` or `]` that ends it, past any
+    /// brackets it opens itself.
+    fn skip_list_item(&mut self) {
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.peek() {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket if depth > 0 => {
+                    depth -= 1;
+                }
+                TokenKind::RBracket | TokenKind::Comma if depth == 0 => return,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// A `match` whose arms take a list apart by pattern, which Wyrd does not have: it
+    /// tests a list with `is_empty` and `len`, and takes it apart with `get` and `skip`.
+    /// Where the arms are simple and cover every length, the `match` is read as those
+    /// tests and repaired to them, so its arms do not cascade. Otherwise it is reported
+    /// with no edit: no one rewrite of it is certain.
+    fn list_match(
+        &mut self,
+        scrutinee: Expr,
+        arms: Vec<Arm>,
+        lists: &[Option<ListPattern>],
+        span: Span,
+    ) -> Expr {
+        let message = "Wyrd has no list patterns: a list is tested with `is_empty` and `len`, \
+                       and taken apart with `get` and `skip`";
+        let Some(tests) = list_tests(&scrutinee, &arms, lists, span) else {
+            self.diagnostics
+                .push(Diagnostic::error(codes::UNEXPECTED, message, span));
+            return Expr::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+                span,
+            };
+        };
+        // What was written inside is rewritten with the arms: one diagnostic.
+        self.diagnostics.retain(|d| {
+            d.code != codes::FOREIGN_SYNTAX || d.span.start < span.start || d.span.end > span.end
+        });
+        let written = self.hanging(span, &crate::format::format_expression(&tests, 0));
+        self.diagnostics.push(
+            Diagnostic::error(codes::FOREIGN_SYNTAX, message, span).with_repair(
+                "write the tests the patterns stand for",
+                span,
+                written,
+            ),
+        );
+        tests
     }
 
     /// `handle <expr> { effect.op(p, q) -> body … }` (§9.3).
@@ -2018,8 +2194,205 @@ fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
     }
 }
 
-/// Whether an expression names a place that can be assigned: a variable, or a field
-/// of one (`site.name`, `a.b.c`).
+/// Another language's list pattern: the names it binds to the first items (`None`
+/// for `_`), and what it does with the rest.
+struct ListPattern {
+    items: Vec<Option<Ident>>,
+    rest: Rest,
+    /// Whether every item is a name or `_`: a pattern inside the list is not rewritten.
+    simple: bool,
+    span: Span,
+}
+
+/// What a list pattern does with the items after the ones it names.
+enum Rest {
+    /// There are none: the pattern matches a list of exactly its length.
+    None,
+    /// `..`, `.._`: any number more, not kept.
+    Dropped,
+    /// `..rest`: any number more, bound to a name.
+    Named(Ident),
+}
+
+/// What a branch of a list `match` asks of the list's length.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Exactly(usize),
+    AtLeast(usize),
+}
+
+/// `receiver.name(args)`, built rather than parsed.
+fn method_call(receiver: Expr, name: &str, args: Vec<Expr>, span: Span) -> Expr {
+    Expr::Call {
+        callee: Box::new(Expr::Field {
+            base: Box::new(receiver),
+            field: Ident {
+                text: name.to_string(),
+                span,
+            },
+            span,
+        }),
+        args: args
+            .into_iter()
+            .map(|value| Arg {
+                name: None,
+                span: value.span(),
+                value,
+            })
+            .collect(),
+        span,
+    }
+}
+
+fn int_literal(n: usize, span: Span) -> Expr {
+    Expr::Lit {
+        value: Lit::Int {
+            text: n.to_string(),
+        },
+        span,
+    }
+}
+
+/// `let name = value`, built rather than parsed.
+fn let_stmt(name: &Ident, value: Expr) -> Stmt {
+    Stmt::Let {
+        mutable: false,
+        name: name.clone(),
+        span: name.span,
+        value,
+    }
+}
+
+/// What one arm of a list `match` asks of the list's length, and the names it takes
+/// out of the list before its body runs — `None` if the arm is not one the rewrite
+/// reads: a list pattern with a pattern inside it, or an arm that is neither a list
+/// pattern nor a catch-all.
+fn list_arm(
+    scrutinee: &Expr,
+    arm: &Arm,
+    list: Option<&ListPattern>,
+) -> Option<(Length, Vec<Stmt>)> {
+    let Some(list) = list else {
+        return match &arm.pattern {
+            Pattern::Wildcard { .. } => Some((Length::AtLeast(0), Vec::new())),
+            Pattern::Ident { ident, .. }
+                if ident.text.starts_with(|c: char| c.is_ascii_lowercase()) =>
+            {
+                Some((Length::AtLeast(0), vec![let_stmt(ident, scrutinee.clone())]))
+            }
+            _ => None,
+        };
+    };
+    if !list.simple {
+        return None;
+    }
+    let mut taken = Vec::new();
+    for (index, item) in list.items.iter().enumerate() {
+        if let Some(name) = item {
+            let got = method_call(
+                scrutinee.clone(),
+                "get",
+                vec![int_literal(index, name.span)],
+                name.span,
+            );
+            taken.push(let_stmt(
+                name,
+                method_call(got, "unwrap", Vec::new(), name.span),
+            ));
+        }
+    }
+    let count = list.items.len();
+    let length = match &list.rest {
+        Rest::None => Length::Exactly(count),
+        Rest::Dropped => Length::AtLeast(count),
+        Rest::Named(name) => {
+            let skipped = method_call(
+                scrutinee.clone(),
+                "skip",
+                vec![int_literal(count, name.span)],
+                name.span,
+            );
+            taken.push(let_stmt(name, skipped));
+            Length::AtLeast(count)
+        }
+    };
+    Some((length, taken))
+}
+
+/// The tests a `match` by list patterns stands for, as an `if` chain — where the
+/// scrutinee is a variable or a field (it is read more than once), every list pattern
+/// is simple, any other arm is a catch-all, and the arms cover every length.
+fn list_tests(
+    scrutinee: &Expr,
+    arms: &[Arm],
+    lists: &[Option<ListPattern>],
+    span: Span,
+) -> Option<Expr> {
+    if !is_place(scrutinee) {
+        return None;
+    }
+    let mut branches: Vec<(Length, Block)> = Vec::new();
+    for (arm, list) in arms.iter().zip(lists) {
+        let (length, stmts) = list_arm(scrutinee, arm, list.as_ref())?;
+        let body = Block {
+            stmts,
+            tail: Some(Box::new(arm.body.clone())),
+            span: arm.span,
+        };
+        branches.push((length, body));
+        if length == Length::AtLeast(0) {
+            break; // nothing after a catch-all is reached
+        }
+    }
+    // Every length has to reach some branch: the last one is then the `else`.
+    let open_from = branches
+        .iter()
+        .filter_map(|(length, _)| match length {
+            Length::AtLeast(n) => Some(*n),
+            Length::Exactly(_) => None,
+        })
+        .min()?;
+    let covered = (0..open_from).all(|n| {
+        branches
+            .iter()
+            .any(|(length, _)| *length == Length::Exactly(n))
+    });
+    if !covered {
+        return None;
+    }
+    let (_, otherwise) = branches.pop()?;
+    let mut tests = Expr::Block {
+        block: otherwise,
+        span,
+    };
+    for (length, body) in branches.into_iter().rev() {
+        let count = || method_call(scrutinee.clone(), "len", Vec::new(), span);
+        let cond = match length {
+            Length::Exactly(0) => method_call(scrutinee.clone(), "is_empty", Vec::new(), span),
+            Length::Exactly(n) => Expr::Binary {
+                op: BinOp::Eq,
+                lhs: Box::new(count()),
+                rhs: Box::new(int_literal(n, span)),
+                span,
+            },
+            Length::AtLeast(n) => Expr::Binary {
+                op: BinOp::Ge,
+                lhs: Box::new(count()),
+                rhs: Box::new(int_literal(n, span)),
+                span,
+            },
+        };
+        tests = Expr::If {
+            cond: Box::new(cond),
+            then_block: body,
+            else_branch: Some(Box::new(tests)),
+            span,
+        };
+    }
+    // A single catch-all arm leaves a bare block: still the `match`'s value.
+    Some(tests)
+}
+
 /// The base and index of an `xs[i]` the parser read as `xs.get(i).unwrap()`.
 fn indexed(expr: &Expr) -> Option<(&Expr, &Expr)> {
     let Expr::Call { callee, args, .. } = expr else {
@@ -2046,6 +2419,8 @@ fn indexed(expr: &Expr) -> Option<(&Expr, &Expr)> {
     }
 }
 
+/// Whether an expression names a place that can be assigned: a variable, or a field
+/// of one (`site.name`, `a.b.c`).
 fn is_place(expr: &Expr) -> bool {
     match expr {
         Expr::Name { .. } => true,

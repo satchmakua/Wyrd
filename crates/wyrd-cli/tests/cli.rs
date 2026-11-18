@@ -188,6 +188,91 @@ fn check_of_wordfreq_is_clean() {
 }
 
 #[test]
+fn check_says_how_much_was_typed() {
+    // JSON: the expressions typed and those left to the run, in all and per function.
+    let out = wyrd()
+        .args(["check", "--json"])
+        .arg(example_named("wordfreq.wy"))
+        .output()
+        .expect("spawn wyrd");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let counted = &v["types"];
+    let count = |value: &serde_json::Value| value.as_u64().expect("a count");
+    let (expressions, known) = (count(&counted["expressions"]), count(&counted["typed"]));
+    assert!(
+        expressions > 0 && known > 0 && known <= expressions,
+        "{counted}"
+    );
+    assert_eq!(
+        count(&counted["at_run_time"]),
+        expressions - known,
+        "{counted}"
+    );
+    let functions = counted["functions"].as_array().expect("per function");
+    assert!(functions.iter().any(|f| f["name"] == "main"), "{counted}");
+    assert_eq!(
+        functions
+            .iter()
+            .map(|f| count(&f["expressions"]))
+            .sum::<u64>(),
+        expressions
+    );
+    assert_eq!(
+        functions.iter().map(|f| count(&f["typed"])).sum::<u64>(),
+        known
+    );
+    // The text face says the same, after the verdict.
+    let text = wyrd()
+        .arg("check")
+        .arg(example_named("wordfreq.wy"))
+        .output()
+        .expect("spawn wyrd");
+    let text = String::from_utf8_lossy(&text.stdout).into_owned();
+    assert!(text.contains("ok, no diagnostics"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "types: {known} of {expressions} expressions typed"
+        )),
+        "{text}"
+    );
+
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("check-types");
+    std::fs::create_dir_all(&dir).unwrap();
+    let json_of = |name: &str, source: &str| -> serde_json::Value {
+        let path = dir.join(name);
+        std::fs::write(&path, source).unwrap();
+        let out = wyrd()
+            .args(["check", "--json"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    // Everything stated: nothing is left to the run, and a type error is found before
+    // it, with its repair.
+    let stated = json_of(
+        "stated.wy",
+        "module m\nfn label(n: Int) -> Str { n }\nfn main() -> Str { label(7) }\n",
+    );
+    assert_eq!(stated["types"]["at_run_time"], 0, "{stated}");
+    assert_eq!(stated["diagnostics"][0]["code"], "W0214", "{stated}");
+    assert_eq!(
+        stated["diagnostics"][0]["repair"]["replacement"], ".to_str()",
+        "{stated}"
+    );
+    // Nothing stated: the same mistake is the run's to find.
+    let unstated = json_of(
+        "unstated.wy",
+        "module m\nfn label(n) { n }\nfn main() { label(7) }\n",
+    );
+    assert_eq!(unstated["ok"], true, "{unstated}");
+    assert!(count(&unstated["types"]["at_run_time"]) > 0, "{unstated}");
+    // A tree the parser patched around is not checked, so nothing is counted.
+    let gap = json_of("gap.wy", "module m\nfn main() { g(1 }\n");
+    assert!(gap["types"].is_null(), "{gap}");
+}
+
+#[test]
 fn wordfreq_counts_words_and_prints_the_top_entries() {
     // The roadmap's M7 test: a loop and a map over real text, sorted by frequency with
     // ties broken alphabetically.
@@ -229,7 +314,7 @@ fn a_runtime_error_is_reported_with_its_code_and_repair() {
     let path = dir.join("insert.wy");
     std::fs::write(
         &path,
-        "module m\nfn main() -> Map {\n    var m = Map.new()\n    m.insert(\"a\", 1)\n    m\n}\n",
+        "module m\nfn add(var m) {\n    m.insert(\"a\", 1)\n    m\n}\nfn main() -> Map {\n    add(Map.new())\n}\n",
     )
     .unwrap();
     let out = wyrd().args(["run", "--json"]).arg(&path).output().unwrap();
@@ -239,7 +324,7 @@ fn a_runtime_error_is_reported_with_its_code_and_repair() {
     assert_eq!(v["code"], "W3001");
     assert_eq!(v["error"], "`.insert` is not a method of Map");
     assert_eq!(v["repair"]["replacement"], "set");
-    assert_eq!(v["repair"]["line"], 4);
+    assert_eq!(v["repair"]["line"], 3);
     assert_eq!(v["repair"]["column"], 7);
     assert_eq!(v["repair"]["end_column"], 13);
     let text = wyrd().arg("run").arg(&path).output().unwrap();

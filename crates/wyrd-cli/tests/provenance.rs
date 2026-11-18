@@ -173,10 +173,15 @@ fn an_accepted_patch_records_its_author_instruction_and_delegation() {
         Some(TICKET)
     );
     assert!(log.text(&admission.text).unwrap().contains("net.get("));
+    // Types are checked where the change states them, and the record says where not.
     assert!(admission
         .verification
-        .not_checked
-        .contains(&"types".to_string()));
+        .checked
+        .contains(&"stated types".to_string()));
+    assert_eq!(
+        admission.verification.not_checked,
+        ["unstated types", "contracts"]
+    );
 
     // The module took the patch where the hole was, and kept everything around it.
     let module = fs::read_to_string(dir.join("weather.wy")).unwrap();

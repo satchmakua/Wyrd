@@ -110,8 +110,9 @@ Not guaranteed:
   data, untrusted input, and an outbound channel, and requires that combination to be
   approved explicitly.
 - **An exact preview past the first act whose result a later step uses** (M17).
-- **Static types.** There is no type checker yet; the preview catches a type error
-  before anything touches the account.
+- **Types the plan does not state.** Types are checked where a plan states them and
+  left to the run where it does not; the preview catches what is left before anything
+  touches the account.
 
 ## 6. First vertical: repository operations
 

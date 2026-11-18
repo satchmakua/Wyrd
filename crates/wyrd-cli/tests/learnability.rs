@@ -368,8 +368,17 @@ const AREA: &str =
 const AREA_EMPTIED: &str = "module task\nfn area(w: Int, h: Int) -> Int = ???";
 const AREA_DONE: &str =
     "module task\nfn area(w: Int, h: Int) -> Int {\n    var a = w * h\n    a = a + 0\n    a\n}";
+// A signature with no body: nothing was written, so a hole empties nothing.
+const BODILESS: &str = "module task\nfn pending(n: Int) -> Int";
+const BODILESS_HOLE: &str = "module task\nfn pending(n: Int) -> Int = ???";
+// A repair task that says what `main` returns: `+` on text, which Wyrd writes `++`.
+const GREET: &str = "module task\nfn greet(name: Str) -> Str { \"hello, \" + name }\nfn main() -> Str { greet(\"ada\") }";
+const GREET_WRONG: &str = "module task\nfn greet(name: Str) -> Str { \"hello \" ++ name }\nfn main() -> Str { greet(\"ada\") }";
+const GREET_DONE: &str = "module task\nfn greet(name: Str) -> Str { \"hello, \" ++ name }\nfn main() -> Str { greet(\"ada\") }";
 const TALLY: &str = "module task\n\nfn tally(words: List) -> Map = ???\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}\n";
-const TALLY_INSERT: &str = "module task\n\nfn tally(words: List) -> Map {\n    var counts = Map.new()\n    for w in words {\n        counts = counts.insert(w, counts.get_or(w, 0) + 1)\n    }\n    counts\n}\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}";
+// A map's `insert`, reached through a parameter that declares no type: the checker
+// cannot see it, and the run does.
+const TALLY_INSERT: &str = "module task\n\nfn add(var counts, w) {\n    counts.insert(w, counts.get_or(w, 0) + 1)\n    counts\n}\n\nfn tally(words: List) -> Map {\n    var counts = Map.new()\n    for w in words {\n        counts = add(counts, w)\n    }\n    counts\n}\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}";
 const TALLY_DONE: &str = "module task\n\nfn tally(words: List) -> Map {\n    var counts = Map.new()\n    for w in words {\n        counts.set(w, counts.get_or(w, 0) + 1)\n    }\n    counts\n}\n\nfn main() -> Map {\n    tally([\"a\", \"b\", \"a\"])\n}";
 
 /// The feedback the harness sent with the `n`th request (from 1) whose first message
@@ -410,6 +419,11 @@ fn a_new_hole_is_allowed_an_emptied_definition_is_not_and_a_runtime_error_is_a_d
             TALLY.to_string(),
             Box::new(|count| program(if count == 1 { TALLY_INSERT } else { TALLY_DONE })),
         ),
+        (BODILESS.to_string(), Box::new(|_| program(BODILESS_HOLE))),
+        (
+            GREET.to_string(),
+            Box::new(|count| program(if count == 1 { GREET_WRONG } else { GREET_DONE })),
+        ),
     ];
     let model = serve(scripts);
     project(&dir, &model, 19_500_000, 5);
@@ -419,6 +433,8 @@ fn a_new_hole_is_allowed_an_emptied_definition_is_not_and_a_runtime_error_is_a_d
             {"name": "undefined-helper", "kind": "repair", "category": "resolution", "source": HELPER},
             {"name": "let-reassigned", "kind": "repair", "category": "bindings", "source": AREA},
             {"name": "tally", "kind": "author", "category": "authoring", "spec": "`tally(words)` counts each word.", "source": TALLY, "expected": "{\"a\": 2, \"b\": 1}"},
+            {"name": "missing-fn-body", "kind": "repair", "category": "syntax", "source": BODILESS},
+            {"name": "text-plus", "kind": "repair", "category": "types", "source": GREET, "expected": "hello, ada"},
         ],
     });
     fs::write(
@@ -467,7 +483,33 @@ fn a_new_hole_is_allowed_an_emptied_definition_is_not_and_a_runtime_error_is_a_d
     assert_eq!(diagnostic[0]["code"], "W3001");
     assert_eq!(diagnostic[0]["message"], "`.insert` is not a method of Map");
     assert_eq!(diagnostic[0]["repair"]["replacement"], "set");
-    assert_eq!(diagnostic[0]["line"], 6);
+    assert_eq!(diagnostic[0]["line"], 4);
+
+    // A signature with no body had nothing to keep: the hole the compiler's repair
+    // writes for it converges at once.
+    assert_eq!(
+        rounds("missing-fn-body"),
+        (Some("converged".into()), Some(1))
+    );
+
+    // A repair task that states what `main` returns says so, with the compiler's
+    // diagnostic and no claim that the program checks; a program that checks but
+    // returns something else is told both values.
+    assert_eq!(rounds("text-plus"), (Some("converged".into()), Some(2)));
+    let asked = feedback(&model, GREET, 1);
+    assert!(
+        asked.contains("Once it is right, `main` returns `hello, ada`."),
+        "{asked}"
+    );
+    assert!(asked.contains("W0213"), "{asked}");
+    assert!(!asked.contains("It checks, but"), "{asked}");
+    let told = feedback(&model, GREET, 2);
+    assert!(
+        told.contains(
+            "Running `main` returned `hello ada`, where it returns `hello, ada` once the program is right."
+        ),
+        "{told}"
+    );
 
     // The report states its rules.
     let rules = report["rules"].as_array().expect("the rules");

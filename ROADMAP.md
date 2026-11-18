@@ -136,11 +136,13 @@ G1, the kill criterion for the whole thesis, which §18 sets for the end of this
 a frontier model cannot reach checking Wyrd within five repair rounds, §18's response is
 to simplify the surface *before adding features*, so the measurement came before
 anything that adds surface — including what the first application needs (M15–M17).
-**It is in: G1 is met** (M13, below), and met again after M13.5 fixed what the
-measurement found where a model got stuck. M14 writes down the authority-safety theorem
-the gate names, and M14.5 runs the flagship demonstration end to end, published with the
-learnability number: Phase 1 exits with it. Before them, M13.6 pays what Phase 0 left
-owing — static types (§17).
+**It is in: G1 is met** (M13, below), met again after M13.5 fixed what the measurement
+found where a model got stuck, and a third time after M13.6 paid what Phase 0 left owing
+— static types (§17) — and held repairs to what they do, not only to checking. M14
+wrote down the authority-safety theorem the gate names, with the code and tests behind
+each lemma. M14.5 runs the flagship demonstration end to end, published beside the
+learnability number. **With it, Phase 1's gate is met — on the interpreter**, with the
+flagship's model turns scripted; the same demonstration on compiled code is Phase 2's.
 
 - [x] **M6 — Capabilities & the broker.** `capability Name { fn op(…) uses { … } }`
   declarations: authority as a value (§9.4). **Static half:** a function performing an
@@ -598,7 +600,7 @@ owing — static types (§17).
   signature as a definition the program had. Each fix changes what the harness asks, so
   they are left for M13.6, which changes the diagnostics anyway and measures again.
 
-- [ ] **M13.6 — Static types (Phase 0's debt).** The design puts types in Phase 0 (§17);
+- [x] **M13.6 — Static types (Phase 0's debt).** The design puts types in Phase 0 (§17);
   M3 deferred them because there were no standard-library signatures to check against,
   and since M7 there are. A checker over the kernel's types — `Int`, `Float`, `Bool`,
   `Str`, `List`, `Map`, `Option`, `Result`, records, enums, function types, capabilities,
@@ -620,8 +622,75 @@ owing — static types (§17).
   runs today is rejected unless it would fail at run time; the `--json` report counts
   the expressions typed statically and those left to run time; the second measurement's
   findings each get the right repair, and G1 is measured again and published.
+  **How it is built:** the checker types what a program states and reports only what is
+  certain ([ADR-0010](docs/adr/0010-gradual-static-types.md)). Every prelude row carries
+  its signature as text — `(Int) -> Option[T]` — which `wyrd-check/src/ty.rs` reads, and
+  `types.rs` walks each body with them: a literal, a declared parameter or result, a
+  struct's fields, and what a prelude call gives back are known; everything else is
+  unknown, and unknown is never an error. A function's declared signature is all its
+  callers know of it, and a `var` has the type every assignment to it agrees on. Each
+  report carries its repair: an `Option` or `Result` where its contents were meant
+  (`W0212`: `?` or `.unwrap()`), an operator on types it does not take (`W0213`: `++` for
+  text, `.to_float()`), a value where another type is declared (`W0214`: the conversion),
+  a condition that is not a `Bool` (`W0215`: `!= 0`, `.is_some()`, `!xs.is_empty()`), a
+  `for` over a number (`W0216`: `range(n)`), the wrong number of arguments (`W0217`, the
+  arity check outstanding since M8), a field its owner lacks (`W0218`), an in-place method
+  on a value nothing holds (`W0219`: `sorted`), and a method the receiver's type does not
+  have (`W0208`, now on any typed receiver and on a capability's operations). M13.5's two
+  checks are cases of the same walk and keep their codes. `wyrd check` says how much it
+  typed — `types: 101 of 109 expressions typed` for `examples/wordfreq.wy`, and per
+  function under `--json` — as a count and no more: no check is inserted where a value of
+  unknown type meets a declared one, so there is no soundness claim. The second
+  measurement's findings: `W0202` keeps the value resumed with and `W0203` makes the
+  `resume` call the whole arm; an unterminated string ends before the closers it never
+  opened; an undefined name is offered another only if it is near and takes the arguments
+  given, so `g(1)` beside a no-argument `f` is declared, not renamed; a write to a captured
+  variable in `xs.map(fn(x) { sum += x })` is repaired to the `for` loop; a `match` by list
+  patterns is read as the `is_empty` and `len` tests it stands for; `fn(x) => expr` is a
+  literal; `Map.empty()` is `Map.new()`; `int.to_string(n)` is `n.to_str()`. Found on the
+  way and fixed with them: a signature with no body was repaired to `{}`, which checks
+  and gives back nothing, and is now a hole; a fold over a typed list is rewritten as its
+  `var` and `for`; `fs.read_file` is `read`; a repair of several lines is written at the
+  depth of what it replaces. `wyrd.check` names the functions nothing has written, so the
+  harness lets a repair declare a hole for one; and a repair task that states what `main`
+  returns is told that value and held to it.
+  **Shown:** a corpus of 46 seeded type errors, each caught once with a repair that,
+  applied, checks (`types.rs`); every prelude method, function, and ambient operation
+  called with sample arguments, and what the interpreter gives back held to its declared
+  signature (`wyrd-eval/tests/signatures.rs`); the first run's `.insert` on a map and
+  `sort` on a value nothing holds, which used to stop the run, reported before it
+  (`what_g1_found.rs`). WyrdBench has 69 tasks — 15 for types, 2 for faults on values
+  whose type the checker cannot see — and 52 of them state what `main` returns, so a
+  repair that only checks no longer converges: 69 of 69 converge, and 74 of 74
+  diagnostics carry a repair. Nothing that ran is rejected: every example, the harness,
+  every authoring reference, and all 220 programs that converged in the first two
+  measurements check cleanly. One clause of the Test is held as the checker's design has
+  it rather than as written: a value that contradicts a type the program itself declares
+  is reported (`W0214`), though the run, which erases types, would not have stopped. 450
+  tests pass.
+  **Measured** (2026-11-18, `claude-opus-5-5`, $1.80; [results](bench/results/README.md)):
+  **G1 met** — cold, 69 of 69 WyrdBench tasks in the first round, 52 of them held to what
+  `main` returns; 12 of 12 authoring tasks within three rounds, where the second
+  measurement needed five; with the card, 81 of 81 first time. On the 12 authoring tasks,
+  the same in all three measurements, cold took 38 requests, then 30, then 26.
+  `first-negative` went from four rounds to two — its list patterns are repaired to the
+  tests they mean — and `inventory` from four to three: its four type errors came back in
+  one round. Every converged repair was audited: 128 of 138 are exactly the compiler's own
+  fix, 104 are held to behaviour by the harness, and the ten that differ, read by hand,
+  are correct. The journal is published as `bench/results/learnability-3.public.wyj` and
+  replays exactly with this toolchain; the first two stop at event 13 with it, where a
+  repair M13.6 corrected is sent.
+  **Found while measuring:** `m.get(k, 0)` checks and stops at run time with no repair
+  (Wyrd has `get_or`; a prelude method's argument count is not checked statically);
+  `fn(x: T) -> U => expr` and `handle … with { … }` still cascade; `Nil` and `Cons`
+  matched against a list check and stop with no repair (patterns are not typed);
+  `int_to_str(i)` and `tail(xs)` are declared as holes. And a body written `= expr` is the
+  commonest first mistake — ten of twelve first programs, cold — which the hole form
+  `= ???` invites: whether that should simply be a body is a question for the language,
+  to be decided, not repaired around. Each fix changes what the harness asks, so they
+  wait for the next change to the diagnostics and a measurement with it.
 
-- [ ] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
+- [x] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
   over Stratum 0 as built: a run's external interactions are contained in the authority
   its operator granted, as attenuated along each capability's chain and not revoked,
   performed only by principals derived from the run's principal, and within its entry
@@ -634,8 +703,36 @@ owing — static types (§17).
   **Test:** `docs/authority-safety.md` states the theorem, sketches each lemma's proof,
   and cites for each the code that enforces it and the test that exercises it — and every
   cited test exists and passes.
+  **How it is built:** [`docs/authority-safety.md`](docs/authority-safety.md) defines a
+  run's *external interactions* — the calls on the host that ask the world for something:
+  where a path leads, a read, a write, a request, an environment variable, the real clock
+  — and states six clauses for each one: resolution, files, requests, ambient
+  observations, principal, and row. Eight lemmas carry it: no ambient authority,
+  unforgeability, monotone attenuation with budgets charged along the chain, total
+  revocation, a path judged as written and as it resolves (and a request going where its
+  URL says), the runtime's hold on the entry row, principals that only narrow, and grant
+  contexts elaborated away. Each has the reason it holds, the functions that enforce it,
+  and the tests that exercise it, cited as `path.rs::name`. Writing it found one place
+  the build was looser than the statement: a filesystem operation outside the entry row
+  was stopped before it read anything, but after the path had been resolved. The row is
+  now checked first.
+  **Shown:** `crates/wyrd-eval/tests/authority_safety.rs`. An oracle written against the
+  operator's flags — not against the broker — judges every interaction a watched world
+  sees while 20 programs try to reach past a grant: `..`, a link out, an absolute path, a
+  write under a read grant, narrowing outward, a revoked capability and its child, a
+  capability carried through a list and a literal, an ungranted host, a redirect out, a
+  spent meter, a `Host` header, an ambiguous URL. Each interaction is also held to the
+  run's principal and its row. The broker gains two property tests over 2,000 seeded
+  derivation trees each: a derived capability admits nothing an ancestor refuses, and a
+  revocation takes the whole subtree and nothing else. Two structural tests scan the
+  sources: the crates a run is made of name nothing that reaches the world and depend on
+  nothing that could, and a capability value is constructed in four places. And every
+  citation in the document is checked to exist, so the document cannot drift from the
+  code unnoticed: it cites 34 pieces of code and 44 tests, all passing. The evidence is graded in
+  the document — by construction, property-tested, by example — and none of it is called
+  a proof. Mechanizing the statement is G6.
 
-- [ ] **M14.5 — The flagship, end to end (Phase 1's exit).** The demonstration Phase 1's
+- [x] **M14.5 — The flagship, end to end (Phase 1's exit).** The demonstration Phase 1's
   gate names (§1.5, Appendix A), run as one script: a change written by a model is
   **rejected by grant** — it reaches for authority its routine was not granted, and the
   refusal names the grant; it is **repaired from the diagnostic** and **accepted,
@@ -647,6 +744,39 @@ owing — static types (§17).
   and checks each beat against the published transcript; a run that skips a beat — an
   unpermitted grant, an unrepaired change, an edited journal — stops at that beat with
   the diagnostic it should.
+  **How it is built:** [`examples/flagship/`](examples/flagship/README.md) — a module with
+  one hole, `fetch_obs`, in a routine handed an `Fs` and nothing else; the instruction it
+  is filled against, which offers the network or a file; the two changes; and the beats
+  as data (`beats.txt`), run in order by `flagship.sh` and by CI. The first change calls
+  `net.get(…)`: admission rejects it — `net` is not defined, and the repair says
+  authority arrives as a value and names `net: Net` — and nothing changes. The second
+  reads the file through the `Fs` the routine holds: admitted, with what was checked and
+  what was not, under `human:satchel/agent:patchbot/model:scripted@1`, against the
+  instruction's hash. Without a grant the routine does not start (`W2108`, naming the
+  flags). Granted its two directories it runs, recorded; `wyrd journal verify` and
+  `wyrd replay` reproduce it from the record alone; and `wyrd why` answers for the
+  forecast it wrote: the write, the three definitions that ran with their hashes and
+  authors, the one file read, by hash, and the grant. The model's turns are scripted, and
+  the principal says so; a model doing this loop for real is what the three G1
+  measurements record.
+  **Shown:** `crates/wyrd-cli/tests/flagship.rs`. The beats print
+  [`transcript.txt`](examples/flagship/transcript.txt) — the directory and the two hashes
+  that cover a time masked, every other hash the same on every machine — and the test
+  fails when they stop. Each beat is also checked for what it claims through `--json`:
+  the rejection leaves the module and the record byte for byte as they were; the
+  admission records the chain and the instruction; the replay runs with the data and the
+  output deleted and writes nothing; `why` names `fetch_obs` as the model's and the rest
+  as the person's. A beat cannot be skipped: the rejected change does not land and a run
+  stops at the hole; a change that takes `net: Net` up to the entry point is admitted,
+  and then the run is refused for the grant the operator did not give, by name
+  (`--grant net=api.weather.gov`), or, given another host, stopped at the request by the
+  broker; and a journal with the reading edited is refused by `verify`, `replay`, and
+  `why`. 465 tests pass.
+  **What it is not**, as the example's README says: the interpreter's version, with
+  structural checks only, a rejection at the name rather than at a comparison of grants,
+  no model inside the run, and a causal answer at run level. **Phase 1's gate is met on
+  those terms** (§17): the flagship's beats of rejection, verified acceptance, recorded
+  run, and causal answer, and the authority-safety theorem on paper.
 
 ## The first application: Reeve (alongside Phase 2)
 

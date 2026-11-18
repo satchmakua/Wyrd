@@ -211,8 +211,17 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None | Some('\n') => {
-                    // Unterminated: report at the current point, repair by inserting
-                    // the closing quote.
+                    // Unterminated. Where the line ends in closing delimiters the
+                    // string never opened — `g("oops) }` — they are the code's, and
+                    // the string ends before them: it is read so, and the rest lexed
+                    // as code, so the one mistake is one diagnostic. Otherwise the
+                    // string runs to the end of the line. The repair inserts the quote.
+                    let raw = &self.src[start + 1..self.pos];
+                    let keep = before_closers(raw);
+                    if keep < raw.len() {
+                        value = unescaped(&raw[..keep]);
+                        self.pos = start + 1 + keep;
+                    }
                     let span = Span::new(start, self.pos);
                     let point = Span::new(self.pos, self.pos);
                     self.diagnostics.push(
@@ -233,15 +242,8 @@ impl<'a> Lexer<'a> {
                 }
                 Some('\\') => {
                     self.bump();
-                    match self.bump() {
-                        Some('n') => value.push('\n'),
-                        Some('t') => value.push('\t'),
-                        Some('r') => value.push('\r'),
-                        Some('0') => value.push('\0'),
-                        Some('\\') => value.push('\\'),
-                        Some('"') => value.push('"'),
-                        Some(other) => value.push(other),
-                        None => {}
+                    if let Some(escaped) = self.bump() {
+                        value.push(escape(escaped));
                     }
                 }
                 Some(c) => {
@@ -251,6 +253,69 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+}
+
+/// What `\c` stands for inside a string.
+fn escape(c: char) -> char {
+    match c {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '\r',
+        '0' => '\0',
+        other => other,
+    }
+}
+
+/// The value of a string's raw text, its escapes read.
+fn unescaped(raw: &str) -> String {
+    let mut value = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(escaped) = chars.next() {
+                value.push(escape(escaped));
+            }
+        } else {
+            value.push(c);
+        }
+    }
+    value
+}
+
+/// Where an unterminated string's text ends, if the rest of its line is closing
+/// delimiters the string itself never opened (with spaces and commas among them): the
+/// offset of the first of them. Otherwise the whole length.
+fn before_closers(raw: &str) -> usize {
+    // The closers with no opener before them in the text.
+    let mut open = Vec::new();
+    let mut unmatched = Vec::new();
+    for (at, c) in raw.char_indices() {
+        match c {
+            '(' | '[' | '{' => open.push(c),
+            ')' | ']' | '}' => {
+                let opener = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if open.last() == Some(&opener) {
+                    open.pop();
+                } else {
+                    unmatched.push(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut cut = raw.len();
+    for (at, c) in raw.char_indices().rev() {
+        if unmatched.contains(&at) {
+            cut = at;
+        } else if !(c.is_whitespace() || c == ',') {
+            break;
+        }
+    }
+    cut
 }
 
 fn is_ident_start(c: char) -> bool {

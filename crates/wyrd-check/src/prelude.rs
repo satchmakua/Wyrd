@@ -26,9 +26,10 @@ pub enum Receiver {
     Any,
 }
 
-/// What a call gives back, as far as the checker needs to know before there are types
-/// (M13.6): nothing, an `Option`, a `Result`, or some other value. It is what lets the
-/// checker see `counts = counts.set(…)` keep nothing, and `m.get(k).to_str()` render
+/// What a call gives back, in kind: nothing, an `Option`, a `Result`, or some other
+/// value. A row's signature says the same in full; this is the part the checker can
+/// rely on for a call whose receiver states no type, where every built-in by that name
+/// agrees — `counts = counts.set(…)` keeps nothing, `m.get(k).to_str()` renders
 /// `Some(…)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,8 @@ pub struct Method {
     pub mutating: bool,
     /// What it gives back.
     pub returns: Returns,
+    /// Its type, as [`crate::ty::Signature`] reads it: `(Int) -> Option[T]`.
+    pub sig: &'static str,
     pub summary: &'static str,
 }
 
@@ -64,6 +67,8 @@ pub struct Method {
 pub struct Function {
     pub path: &'static str,
     pub arity: &'static [usize],
+    /// Its type: `(Str) -> Result[?, Str]`.
+    pub sig: &'static str,
     pub summary: &'static str,
 }
 
@@ -71,6 +76,7 @@ const fn pure(
     receiver: Receiver,
     name: &'static str,
     arity: &'static [usize],
+    sig: &'static str,
     summary: &'static str,
 ) -> Method {
     Method {
@@ -79,6 +85,7 @@ const fn pure(
         arity,
         mutating: false,
         returns: Returns::Value,
+        sig,
         summary,
     }
 }
@@ -88,11 +95,12 @@ const fn maybe(
     receiver: Receiver,
     name: &'static str,
     arity: &'static [usize],
+    sig: &'static str,
     summary: &'static str,
 ) -> Method {
     Method {
         returns: Returns::Option,
-        ..pure(receiver, name, arity, summary)
+        ..pure(receiver, name, arity, sig, summary)
     }
 }
 
@@ -101,6 +109,7 @@ const fn mutating(
     receiver: Receiver,
     name: &'static str,
     arity: &'static [usize],
+    sig: &'static str,
     summary: &'static str,
 ) -> Method {
     Method {
@@ -109,7 +118,23 @@ const fn mutating(
         arity,
         mutating: true,
         returns: Returns::Nothing,
+        sig,
         summary,
+    }
+}
+
+/// A method called for what it does elsewhere, which gives back nothing and leaves its
+/// receiver as it was: `revoke`.
+const fn acting(
+    receiver: Receiver,
+    name: &'static str,
+    arity: &'static [usize],
+    sig: &'static str,
+    summary: &'static str,
+) -> Method {
+    Method {
+        returns: Returns::Nothing,
+        ..pure(receiver, name, arity, sig, summary)
     }
 }
 
@@ -119,11 +144,12 @@ const fn taking(
     name: &'static str,
     arity: &'static [usize],
     returns: Returns,
+    sig: &'static str,
     summary: &'static str,
 ) -> Method {
     Method {
         returns,
-        ..mutating(receiver, name, arity, summary)
+        ..mutating(receiver, name, arity, sig, summary)
     }
 }
 
@@ -132,251 +158,341 @@ use Receiver::{Any, Float, Int, List, Map, Str};
 /// Every built-in method.
 pub const METHODS: &[Method] = &[
     // --- Str (indices and lengths count characters, not bytes) ---
-    pure(Str, "len", &[0], "number of characters"),
+    pure(Str, "len", &[0], "() -> Int",
+        "number of characters"),
     pure(
         Str,
         "is_empty",
         &[0],
+        "() -> Bool",
         "whether the string has no characters",
     ),
-    pure(Str, "upper", &[0], "upper-cased copy"),
-    pure(Str, "lower", &[0], "lower-cased copy"),
+    pure(Str, "upper", &[0], "() -> Str",
+        "upper-cased copy"),
+    pure(Str, "lower", &[0], "() -> Str",
+        "lower-cased copy"),
     pure(
         Str,
         "trim",
         &[0],
+        "() -> Str",
         "copy without leading and trailing whitespace",
     ),
     pure(
         Str,
         "split",
         &[1],
+        "(Str) -> List[Str]",
         "pieces between occurrences of a separator",
     ),
-    pure(Str, "lines", &[0], "the lines, without their line endings"),
-    pure(Str, "words", &[0], "the runs of non-whitespace characters"),
+    pure(Str, "lines", &[0], "() -> List[Str]",
+        "the lines, without their line endings"),
+    pure(Str, "words", &[0], "() -> List[Str]",
+        "the runs of non-whitespace characters"),
     pure(
         Str,
         "chars",
         &[0],
+        "() -> List[Str]",
         "the characters, each as a one-character string",
     ),
-    pure(Str, "contains", &[1], "whether a substring occurs"),
+    pure(Str, "contains", &[1], "(Str) -> Bool",
+        "whether a substring occurs"),
     pure(
         Str,
         "starts_with",
         &[1],
+        "(Str) -> Bool",
         "whether the string begins with a prefix",
     ),
     pure(
         Str,
         "ends_with",
         &[1],
+        "(Str) -> Bool",
         "whether the string ends with a suffix",
     ),
     maybe(
         Str,
         "find",
         &[1],
+        "(Str) -> Option[Int]",
         "Some(index) of the first occurrence, or None",
     ),
-    pure(Str, "replace", &[2], "copy with every occurrence replaced"),
-    pure(Str, "repeat", &[1], "the string repeated n times"),
-    pure(Str, "slice", &[1, 2], "characters from start (to end)"),
+    pure(Str, "replace", &[2], "(Str, Str) -> Str",
+        "copy with every occurrence replaced"),
+    pure(Str, "repeat", &[1], "(Int) -> Str",
+        "the string repeated n times"),
+    pure(Str, "slice", &[1, 2], "(Int, Int) -> Str",
+        "characters from start (to end)"),
     maybe(
         Str,
         "to_int",
         &[0],
+        "() -> Option[Int]",
         "Some(integer) if the text is one, else None",
     ),
     maybe(
         Str,
         "to_float",
         &[0],
+        "() -> Option[Float]",
         "Some(float) if the text is one, else None",
     ),
     // --- List ---
-    pure(List, "len", &[0], "number of items"),
-    pure(List, "is_empty", &[0], "whether the list has no items"),
-    maybe(List, "get", &[1], "Some(item) at an index, or None"),
-    maybe(List, "first", &[0], "Some(first item), or None"),
-    maybe(List, "last", &[0], "Some(last item), or None"),
-    pure(List, "contains", &[1], "whether an equal item occurs"),
+    pure(List, "len", &[0], "() -> Int",
+        "number of items"),
+    pure(List, "is_empty", &[0], "() -> Bool",
+        "whether the list has no items"),
+    maybe(List, "get", &[1], "(Int) -> Option[T]",
+        "Some(item) at an index, or None"),
+    maybe(List, "first", &[0], "() -> Option[T]",
+        "Some(first item), or None"),
+    maybe(List, "last", &[0], "() -> Option[T]",
+        "Some(last item), or None"),
+    pure(List, "contains", &[1], "(T) -> Bool",
+        "whether an equal item occurs"),
     maybe(
         List,
         "index_of",
         &[1],
+        "(T) -> Option[Int]",
         "Some(index) of the first equal item, or None",
     ),
     pure(
         List,
         "join",
         &[1],
+        "(Str) -> Str",
         "the items rendered and joined by a separator",
     ),
-    pure(List, "slice", &[1, 2], "items from start (to end)"),
-    pure(List, "take", &[1], "the first n items"),
-    pure(List, "skip", &[1], "all but the first n items"),
-    pure(List, "sorted", &[0], "a sorted copy"),
-    pure(List, "reversed", &[0], "a reversed copy"),
-    pure(List, "sum", &[0], "the sum of numeric items"),
-    maybe(List, "min", &[0], "Some(smallest item), or None"),
-    maybe(List, "max", &[0], "Some(largest item), or None"),
-    pure(List, "map", &[1], "each item passed through a function"),
+    pure(List, "slice", &[1, 2], "(Int, Int) -> List[T]",
+        "items from start (to end)"),
+    pure(List, "take", &[1], "(Int) -> List[T]",
+        "the first n items"),
+    pure(List, "skip", &[1], "(Int) -> List[T]",
+        "all but the first n items"),
+    pure(List, "sorted", &[0], "() -> List[T]",
+        "a sorted copy"),
+    pure(List, "reversed", &[0], "() -> List[T]",
+        "a reversed copy"),
+    pure(List, "sum", &[0], "() -> T",
+        "the sum of numeric items"),
+    maybe(List, "min", &[0], "() -> Option[T]",
+        "Some(smallest item), or None"),
+    maybe(List, "max", &[0], "() -> Option[T]",
+        "Some(largest item), or None"),
+    pure(List, "map", &[1], "(fn(T) -> U) -> List[U]",
+        "each item passed through a function"),
     pure(
         List,
         "filter",
         &[1],
+        "(fn(T) -> Bool) -> List[T]",
         "the items a predicate function accepts",
     ),
-    pure(List, "any", &[1], "whether a predicate accepts some item"),
-    pure(List, "all", &[1], "whether a predicate accepts every item"),
-    pure(List, "sorted_by", &[1], "a copy sorted by a key function"),
-    mutating(List, "push", &[1], "append an item"),
+    pure(List, "any", &[1], "(fn(T) -> Bool) -> Bool",
+        "whether a predicate accepts some item"),
+    pure(List, "all", &[1], "(fn(T) -> Bool) -> Bool",
+        "whether a predicate accepts every item"),
+    pure(List, "sorted_by", &[1], "(fn(T) -> ?) -> List[T]",
+        "a copy sorted by a key function"),
+    mutating(List, "push", &[1], "(T) -> Unit",
+        "append an item"),
     taking(
         List,
         "pop",
         &[0],
         Returns::Option,
+        "() -> Option[T]",
         "remove and return Some(last item), or None",
     ),
-    mutating(List, "insert", &[2], "insert an item at an index"),
+    mutating(List, "insert", &[2], "(Int, T) -> Unit",
+        "insert an item at an index"),
     taking(
         List,
         "remove",
         &[1],
         Returns::Value,
+        "(Int) -> T",
         "remove and return the item at an index",
     ),
-    mutating(List, "set", &[2], "replace the item at an index"),
-    mutating(List, "extend", &[1], "append every item of another list"),
-    mutating(List, "sort", &[0], "sort in place"),
-    mutating(List, "reverse", &[0], "reverse in place"),
-    mutating(List, "clear", &[0], "remove every item"),
+    mutating(List, "set", &[2], "(Int, T) -> Unit",
+        "replace the item at an index"),
+    mutating(List, "extend", &[1], "(List[T]) -> Unit",
+        "append every item of another list"),
+    mutating(List, "sort", &[0], "() -> Unit",
+        "sort in place"),
+    mutating(List, "reverse", &[0], "() -> Unit",
+        "reverse in place"),
+    mutating(List, "clear", &[0], "() -> Unit",
+        "remove every item"),
     // --- Map (keys are Bool, Int, or Str; iteration is in key order) ---
-    pure(Map, "len", &[0], "number of entries"),
-    pure(Map, "is_empty", &[0], "whether the map has no entries"),
-    maybe(Map, "get", &[1], "Some(value) for a key, or None"),
-    pure(Map, "get_or", &[2], "the value for a key, or a default"),
-    pure(Map, "contains", &[1], "whether a key is present"),
-    pure(Map, "keys", &[0], "the keys, in order"),
-    pure(Map, "values", &[0], "the values, in key order"),
-    pure(Map, "entries", &[0], "[key, value] pairs, in key order"),
-    mutating(Map, "set", &[2], "insert or replace the value for a key"),
+    pure(Map, "len", &[0], "() -> Int",
+        "number of entries"),
+    pure(Map, "is_empty", &[0], "() -> Bool",
+        "whether the map has no entries"),
+    maybe(Map, "get", &[1], "(K) -> Option[V]",
+        "Some(value) for a key, or None"),
+    pure(Map, "get_or", &[2], "(K, V) -> V",
+        "the value for a key, or a default"),
+    pure(Map, "contains", &[1], "(K) -> Bool",
+        "whether a key is present"),
+    pure(Map, "keys", &[0], "() -> List[K]",
+        "the keys, in order"),
+    pure(Map, "values", &[0], "() -> List[V]",
+        "the values, in key order"),
+    pure(Map, "entries", &[0], "() -> List[List[?]]",
+        "[key, value] pairs, in key order"),
+    mutating(Map, "set", &[2], "(K, V) -> Unit",
+        "insert or replace the value for a key"),
     taking(
         Map,
         "remove",
         &[1],
         Returns::Option,
+        "(K) -> Option[V]",
         "remove a key, returning Some(its value) or None",
     ),
-    mutating(Map, "clear", &[0], "remove every entry"),
+    mutating(Map, "clear", &[0], "() -> Unit",
+        "remove every entry"),
     // --- Numbers ---
-    pure(Int, "abs", &[0], "absolute value (checked)"),
-    pure(Int, "min", &[1], "the smaller of two integers"),
-    pure(Int, "max", &[1], "the larger of two integers"),
-    pure(Int, "pow", &[1], "raised to a non-negative power (checked)"),
-    pure(Int, "to_float", &[0], "the same number as a float"),
-    pure(Float, "abs", &[0], "absolute value"),
-    pure(Float, "floor", &[0], "largest integer not above, as an Int"),
-    pure(Float, "ceil", &[0], "smallest integer not below, as an Int"),
-    pure(Float, "round", &[0], "nearest integer, as an Int"),
-    pure(Float, "sqrt", &[0], "square root"),
-    pure(Float, "min", &[1], "the smaller of two floats"),
-    pure(Float, "max", &[1], "the larger of two floats"),
+    pure(Int, "abs", &[0], "() -> Int",
+        "absolute value (checked)"),
+    pure(Int, "min", &[1], "(Int) -> Int",
+        "the smaller of two integers"),
+    pure(Int, "max", &[1], "(Int) -> Int",
+        "the larger of two integers"),
+    pure(Int, "pow", &[1], "(Int) -> Int",
+        "raised to a non-negative power (checked)"),
+    pure(Int, "to_float", &[0], "() -> Float",
+        "the same number as a float"),
+    pure(Float, "abs", &[0], "() -> Float",
+        "absolute value"),
+    pure(Float, "floor", &[0], "() -> Int",
+        "largest integer not above, as an Int"),
+    pure(Float, "ceil", &[0], "() -> Int",
+        "smallest integer not below, as an Int"),
+    pure(Float, "round", &[0], "() -> Int",
+        "nearest integer, as an Int"),
+    pure(Float, "sqrt", &[0], "() -> Float",
+        "square root"),
+    pure(Float, "min", &[1], "(Float) -> Float",
+        "the smaller of two floats"),
+    pure(Float, "max", &[1], "(Float) -> Float",
+        "the larger of two floats"),
     // --- Option / Result ---
     pure(
         Receiver::Option,
         "is_some",
         &[0],
+        "() -> Bool",
         "whether a value is present",
     ),
     pure(
         Receiver::Option,
         "is_none",
         &[0],
+        "() -> Bool",
         "whether no value is present",
     ),
     pure(
         Receiver::Option,
         "unwrap_or",
         &[1],
+        "(T) -> T",
         "the value, or a default",
     ),
     pure(
         Receiver::Option,
         "unwrap",
         &[0],
+        "() -> T",
         "the value; a runtime error on None",
     ),
-    pure(Receiver::Result, "is_ok", &[0], "whether this is Ok"),
-    pure(Receiver::Result, "is_err", &[0], "whether this is Err"),
+    pure(Receiver::Result, "is_ok", &[0], "() -> Bool",
+        "whether this is Ok"),
+    pure(Receiver::Result, "is_err", &[0], "() -> Bool",
+        "whether this is Err"),
     pure(
         Receiver::Result,
         "unwrap_or",
         &[1],
+        "(T) -> T",
         "the Ok value, or a default",
     ),
     pure(
         Receiver::Result,
         "unwrap",
         &[0],
+        "() -> T",
         "the Ok value; a runtime error on Err",
     ),
-    maybe(Receiver::Result, "ok", &[0], "Some(Ok value), or None"),
-    maybe(Receiver::Result, "err", &[0], "Some(Err value), or None"),
+    maybe(Receiver::Result, "ok", &[0], "() -> Option[T]",
+        "Some(Ok value), or None"),
+    maybe(Receiver::Result, "err", &[0], "() -> Option[E]",
+        "Some(Err value), or None"),
     // --- Principal (§9.5): who a run acts as. The interpreter runs these, since it
     // keeps which principals have been revoked. ---
     pure(
         Receiver::Principal,
         "derive",
         &[1],
+        "(Str) -> Principal",
         "a principal derived from this one: me.derive(\"agent:patchbot\")",
     ),
-    pure(
+    acting(
         Receiver::Principal,
         "revoke",
         &[0],
+        "() -> Unit",
         "revoke this principal and every one derived from it; only code acting as a principal it was derived from may",
     ),
     pure(
         Receiver::Principal,
         "is_revoked",
         &[0],
+        "() -> Bool",
         "whether this principal, or one it was derived from, has been revoked",
     ),
     pure(
         Receiver::Principal,
         "chain",
         &[0],
+        "() -> Str",
         "the chain, root first: human:satchel/agent:patchbot",
     ),
     pure(
         Receiver::Principal,
         "kind",
         &[0],
+        "() -> Str",
         "human, service, agent, or model",
     ),
     pure(
         Receiver::Principal,
         "name",
         &[0],
+        "() -> Str",
         "the name, without the kind or a model's version",
     ),
     maybe(
         Receiver::Principal,
         "version",
         &[0],
+        "() -> Option[Str]",
         "Some(a model's version), or None",
     ),
     pure(
         Receiver::Principal,
         "id",
         &[0],
+        "() -> Str",
         "the identity: a hash committing to the whole lineage",
     ),
     // --- Anything ---
-    pure(Any, "to_str", &[0], "the value rendered as text"),
+    pure(Any, "to_str", &[0], "() -> Str",
+        "the value rendered as text"),
 ];
 
 /// Every built-in function.
@@ -384,31 +500,37 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         path: "range",
         arity: &[1, 2],
+        sig: "(Int, Int) -> List[Int]",
         summary: "the integers [0, n) or [start, end) as a list",
     },
     Function {
         path: "Map.new",
         arity: &[0],
+        sig: "() -> Map[?, ?]",
         summary: "an empty map",
     },
     Function {
         path: "Map.from",
         arity: &[1],
+        sig: "(List[?]) -> Map[?, ?]",
         summary: "a map from a list of [key, value] pairs",
     },
     Function {
         path: "json.parse",
         arity: &[1],
+        sig: "(Str) -> Result[?, Str]",
         summary: "Ok(value) for JSON text, or Err(message)",
     },
     Function {
         path: "json.stringify",
         arity: &[1],
+        sig: "(?) -> Str",
         summary: "compact JSON text for a value",
     },
     Function {
         path: "json.pretty",
         arity: &[1],
+        sig: "(?) -> Str",
         summary: "indented JSON text for a value",
     },
     // The toolchain as pure functions (§16.5): they compute, reach nothing, and
@@ -416,16 +538,19 @@ pub const FUNCTIONS: &[Function] = &[
     Function {
         path: "wyrd.check",
         arity: &[1],
-        summary: "check a source text: {diagnostics, holes, definitions}, each diagnostic with its place and repair",
+        sig: "(Str) -> Map[Str, ?]",
+        summary: "check a source text: {diagnostics, holes, hole_names, unwritten, definitions}, each diagnostic with its place and repair",
     },
     Function {
         path: "wyrd.run",
         arity: &[2],
+        sig: "(Str, Str) -> Result[Map[Str, ?], Map[Str, ?]]",
         summary: "check and run a source text from an entry point in a world that grants nothing: Ok({value, output}), or Err(diagnostic) as wyrd.check gives one: {code, message, line, column, repair}",
     },
     Function {
         path: "wyrd.hash",
         arity: &[1],
+        sig: "(Str) -> Str",
         summary: "the BLAKE3 hash of a text, in hex: the name a journal gives the same bytes",
     },
 ];
@@ -444,8 +569,8 @@ pub fn is_mutating_method(name: &str) -> bool {
 
 /// What the built-in calls named `name` that take `arity` arguments give back: every
 /// method by that name, on any receiver, and every prelude capability's operation by
-/// it. Without types the checker cannot tell which receiver a call is on, so it can
-/// rely on the answer only when every candidate gives back the same kind of thing.
+/// it. Where a receiver states no type the checker cannot tell which one a call is on,
+/// so it can rely on the answer only when every candidate gives back the same kind.
 /// Empty when nothing built in has that name and arity.
 #[must_use]
 pub fn returns(name: &str, arity: usize) -> std::collections::BTreeSet<Returns> {
@@ -484,6 +609,9 @@ pub struct Operation {
     pub arity: usize,
     /// What it gives back.
     pub returns: Returns,
+    /// Its type: `(Int) -> Int`. A handler that answers it resumes with a value of the
+    /// type it gives back.
+    pub sig: &'static str,
     pub summary: &'static str,
 }
 
@@ -498,6 +626,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "env",
         arity: 1,
         returns: Returns::Option,
+        sig: "(Str) -> Option[Str]",
         summary: "Some(value) of an environment variable the operator passed, else None",
     },
     Operation {
@@ -505,6 +634,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "random",
         arity: 0,
         returns: Returns::Value,
+        sig: "() -> Int",
         summary: "a uniformly random non-negative integer",
     },
     Operation {
@@ -512,6 +642,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "random",
         arity: 1,
         returns: Returns::Value,
+        sig: "(Int) -> Int",
         summary: "a uniformly random integer in [0, bound)",
     },
     Operation {
@@ -519,6 +650,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "clock",
         arity: 0,
         returns: Returns::Value,
+        sig: "() -> Int",
         summary: "the current time in milliseconds",
     },
     Operation {
@@ -526,6 +658,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "clock",
         arity: 1,
         returns: Returns::Nothing,
+        sig: "(Int) -> Unit",
         summary: "wait the given milliseconds (0 to 600000): really with --real-clock, on the run's own clock otherwise",
     },
     Operation {
@@ -533,6 +666,7 @@ pub const OPERATIONS: &[Operation] = &[
         effect: "io.print",
         arity: 1,
         returns: Returns::Nothing,
+        sig: "(?) -> Unit",
         summary: "write one line of output",
     },
 ];
@@ -553,6 +687,8 @@ pub struct CapabilityOperation {
     pub effect: &'static str,
     /// What it gives back.
     pub returns: Returns,
+    /// Its type: `(Str) -> Result[Str, Str]`.
+    pub sig: &'static str,
     pub summary: &'static str,
 }
 
@@ -584,6 +720,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[1],
                 effect: "io.fs.read",
                 returns: Returns::Result,
+                sig: "(Str) -> Result[Str, Str]",
                 summary: "Ok(text) of a UTF-8 file, or Err(message)",
             },
             CapabilityOperation {
@@ -591,6 +728,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[2],
                 effect: "io.fs.write",
                 returns: Returns::Result,
+                sig: "(Str, Str) -> Result[Unit, Str]",
                 summary: "write text to a file, creating it and its directories; Ok(()) or Err(message)",
             },
             CapabilityOperation {
@@ -598,6 +736,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[1],
                 effect: "io.fs.read",
                 returns: Returns::Result,
+                sig: "(Str) -> Result[List[Str], Str]",
                 summary: "Ok(names) of a directory's entries, sorted, directories ending in `/`; or Err(message)",
             },
             CapabilityOperation {
@@ -605,6 +744,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[1],
                 effect: "io.fs.read",
                 returns: Returns::Value,
+                sig: "(Str) -> Bool",
                 summary: "whether a file or directory is there",
             },
         ],
@@ -619,6 +759,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[1, 2],
                 effect: "io.net",
                 returns: Returns::Result,
+                sig: "(Str, Map[?, ?]) -> Result[Response, Str]",
                 summary: "HTTP GET of a URL, with optional headers; Ok(Response) or Err(message)",
             },
             CapabilityOperation {
@@ -626,6 +767,7 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[2, 3],
                 effect: "io.net",
                 returns: Returns::Result,
+                sig: "(Str, Str, Map[?, ?]) -> Result[Response, Str]",
                 summary: "HTTP POST of a text body to a URL, with optional headers; Ok(Response) or Err(message)",
             },
         ],
@@ -691,12 +833,66 @@ mod tests {
     }
 
     #[test]
-    fn only_a_method_that_changes_its_receiver_gives_back_nothing() {
-        // What lets `x = x.set(…)` be judged by the method's name (W0210): the nothing
-        // assigned back is the receiver's value lost.
+    fn every_signature_is_read_and_agrees_with_its_row() {
+        use crate::ty::{SigTy, Signature};
+        let gives = |sig: &Signature| match sig.ret {
+            SigTy::Unit => Returns::Nothing,
+            SigTy::Option(_) => Returns::Option,
+            SigTy::Result(..) => Returns::Result,
+            _ => Returns::Value,
+        };
+        let read = |what: &str, text: &str| {
+            Signature::parse(text)
+                .unwrap_or_else(|| panic!("`{what}`: `{text}` is not a signature"))
+        };
+        for method in METHODS {
+            let sig = read(method.name, method.sig);
+            let most = method.arity.iter().copied().max().unwrap_or(0);
+            assert_eq!(
+                sig.params.len(),
+                most,
+                "{:?}.{}",
+                method.receiver,
+                method.name
+            );
+            assert_eq!(
+                gives(&sig),
+                method.returns,
+                "{:?}.{}",
+                method.receiver,
+                method.name
+            );
+        }
+        for function in FUNCTIONS {
+            let sig = read(function.path, function.sig);
+            let most = function.arity.iter().copied().max().unwrap_or(0);
+            assert_eq!(sig.params.len(), most, "{}", function.path);
+        }
+        for operation in OPERATIONS {
+            let sig = read(operation.path, operation.sig);
+            assert_eq!(sig.params.len(), operation.arity, "{}", operation.path);
+            assert_eq!(gives(&sig), operation.returns, "{}", operation.path);
+        }
+        for operation in CAPABILITIES.iter().flat_map(|c| c.operations) {
+            let sig = read(operation.name, operation.sig);
+            let most = operation.arity.iter().copied().max().unwrap_or(0);
+            assert_eq!(sig.params.len(), most, "{}", operation.name);
+            assert_eq!(gives(&sig), operation.returns, "{}", operation.name);
+        }
+    }
+
+    #[test]
+    fn a_method_that_gives_back_nothing_is_called_for_what_it_does() {
+        // What lets `x = x.set(…)` be judged (W0210): the nothing assigned back is the
+        // receiver's value lost. Every such method changes its receiver in place, but
+        // for `revoke`, which acts on the run.
         for method in METHODS {
             if method.returns == Returns::Nothing {
-                assert!(method.mutating, "`{}` gives back nothing", method.name);
+                assert!(
+                    method.mutating || method.name == "revoke",
+                    "`{}` gives back nothing",
+                    method.name
+                );
             }
         }
         assert_eq!(returns("set", 2), [Returns::Nothing].into());

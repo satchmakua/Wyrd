@@ -830,8 +830,12 @@ fn a_wait_is_real_only_on_the_real_clock() {
     assert_eq!(real.expect("runs").value, Value::int(1500));
     assert_eq!(world.slept, vec![1500, 0]);
     // A wait is a whole number of milliseconds, at most ten minutes.
+    // The wait reaches `clock.sleep` through a parameter that declares no type: a
+    // `Str` passed straight to it is caught before the program runs.
     for bad in ["-1", "600001", "\"soon\""] {
-        let src = format!("module m\nfn main() uses {{ clock }} {{ clock.sleep({bad}) }}");
+        let src = format!(
+            "module m\nfn nap(ms) uses {{ clock }} {{ clock.sleep(ms) }}\nfn main() uses {{ clock }} {{ nap({bad}) }}"
+        );
         let refused = run(&src, &mut world, &[]).expect_err("refused");
         assert!(refused.to_string().contains("clock.sleep"), "{refused}");
     }

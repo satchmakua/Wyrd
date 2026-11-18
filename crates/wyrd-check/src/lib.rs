@@ -37,13 +37,16 @@ pub mod habits;
 mod names;
 pub use names::closest;
 pub mod prelude;
-mod results;
+pub mod ty;
+mod types;
+pub use types::Typed;
 
 use std::collections::{BTreeSet, HashMap};
 
 use serde::Serialize;
 use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, HandlerArm, Item, Module, Path};
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
+use wyrd_syntax::format::format_expression;
 use wyrd_syntax::Span;
 
 /// An effect row: a set of effect paths (`io.net`, `clock`, …), kept sorted so it is
@@ -117,6 +120,9 @@ pub struct FnEffects {
 pub struct Checked {
     pub functions: Vec<FnEffects>,
     pub diagnostics: Vec<Diagnostic>,
+    /// How much of each function the checker could type (§11.1): the rest is checked
+    /// as it runs.
+    pub typed: Vec<Typed>,
 }
 
 impl Checked {
@@ -173,11 +179,14 @@ pub fn check_module(module: &Module) -> Checked {
     check_continuation_affinity(module, &mut diagnostics);
     check_capability_grants(&decls, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
-    results::check_results(module, &mut diagnostics);
     names::check_names(module, &mut diagnostics);
     // A grant context elaborates to explicit arguments; a call that would take one
     // across into code running as another principal is the one thing it refuses.
-    diagnostics.extend(grants::elaborate(module).1);
+    let (elaborated, refused) = grants::elaborate(module);
+    diagnostics.extend(refused);
+    // Types are checked on the program as it runs: with every grant written out, a
+    // call has the arguments it will be made with.
+    let typed = types::check_types(&elaborated, &mut diagnostics);
     // Two rules can report one mistake from two sides (`fs` is not defined; the
     // function holds no `Fs`), and then they propose the same edit. One report of it
     // is enough, and two would have a reader apply the edit twice.
@@ -197,6 +206,7 @@ pub fn check_module(module: &Module) -> Checked {
     Checked {
         functions,
         diagnostics,
+        typed,
     }
 }
 
@@ -238,23 +248,42 @@ fn check_arm_affinity(body: &Expr, diagnostics: &mut Vec<Diagnostic>) {
     // body's *non-tail* parts looking for one, then recurse into the tail.
     let mut offenders = Vec::new();
     collect_non_tail_resumes(body, &mut offenders);
-    for span in offenders {
-        // If a tail `resume` also exists, the arm resumes twice; otherwise the work
-        // after `resume` is simply unreachable. Both get a specific code.
-        let (code, message, fix) = if tail_resume_span(body).is_some() {
-            (
+    for offender in offenders {
+        let span = offender.span();
+        // If a tail `resume` also exists, the arm resumes twice: this one gives way,
+        // leaving the value it would have resumed with. Otherwise the work after it
+        // could never run, and the arm becomes the `resume` alone.
+        let diagnostic = if tail_resume_span(body).is_some() {
+            let value = match offender {
+                Expr::Call { args, .. } => args.first().map(|arg| &arg.value),
+                _ => None,
+            };
+            let value = value.map_or_else(|| "()".to_string(), |v| format_expression(v, 0));
+            Diagnostic::error(
                 codes::CONTINUATION_NOT_AFFINE,
                 "a continuation may be resumed at most once (§9.3)",
-                "keep a single `resume` in tail position",
+                span,
+            )
+            .with_repair(
+                format!("keep the one `resume` in tail position: here, just `{value}`"),
+                span,
+                value,
             )
         } else {
-            (
+            let resume = format_expression(offender, 0);
+            Diagnostic::error(
                 codes::RESUME_NOT_IN_TAIL_POSITION,
-                "`resume` must be the last thing a handler arm does",
-                "move the `resume` call into tail position",
+                "`resume` must be the last thing a handler arm does: what the arm would do \
+                 with its result belongs around the `handle`, which gives that result back",
+                span,
+            )
+            .with_repair(
+                format!("make `{resume}` the whole arm"),
+                body.span(),
+                resume,
             )
         };
-        diagnostics.push(Diagnostic::error(code, message, span).with_repair(fix, span, "resume"));
+        diagnostics.push(diagnostic);
     }
 }
 
@@ -287,8 +316,8 @@ fn tail_resume_span(expr: &Expr) -> Option<Span> {
     }
 }
 
-/// Collect the spans of every `resume` call that is *not* in tail position.
-fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<Span>) {
+/// Collect every `resume` call that is *not* in tail position.
+fn collect_non_tail_resumes<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     match expr {
         // In a call, the arguments are non-tail; the callee position is the tail only
         // when it is the `resume` itself (handled by `tail_resume_span`).
@@ -333,7 +362,7 @@ fn collect_non_tail_resumes(expr: &Expr, out: &mut Vec<Span>) {
 }
 
 /// A block's statements are never tail positions; its trailing expression is.
-fn collect_non_tail_block(block: &Block, out: &mut Vec<Span>) {
+fn collect_non_tail_block<'a>(block: &'a Block, out: &mut Vec<&'a Expr>) {
     for stmt in &block.stmts {
         stmt.for_each_expr(&mut |expr| collect_resumes_anywhere(expr, out));
     }
@@ -342,11 +371,11 @@ fn collect_non_tail_block(block: &Block, out: &mut Vec<Span>) {
     }
 }
 
-/// Collect the spans of every `resume` call anywhere in an expression.
-fn collect_resumes_anywhere(expr: &Expr, out: &mut Vec<Span>) {
+/// Collect every `resume` call anywhere in an expression.
+fn collect_resumes_anywhere<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     match expr {
-        Expr::Call { callee, args, span } if is_resume(callee) => {
-            out.push(*span);
+        Expr::Call { callee, args, .. } if is_resume(callee) => {
+            out.push(expr);
             for arg in args {
                 collect_resumes_anywhere(&arg.value, out);
             }

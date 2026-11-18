@@ -102,5 +102,6 @@ admission for its current hash.
   `authors` follows names, so a local sharing a module item's name counts as a use.
   A grant fills only trailing capability-typed parameters of direct calls to module
   functions. Verification status at admission is the structural checks — names,
-  effects, capabilities, handlers, grant contexts — and says plainly that types and
-  contracts are not checked yet.
+  effects, capabilities, handlers, grant contexts — and, since static types (ADR-0010),
+  the types a change states. It says plainly that the types it does not state, and
+  contracts, are not checked.

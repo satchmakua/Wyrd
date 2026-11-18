@@ -1,0 +1,80 @@
+## The module as it stands, on the record as its author's
+$ wyrd admit forecast.wy --author human:satchel
+✓ ACCEPTED  forecast.wy as it stands
+  fn     fetch_obs            6bc1e696  adopted
+  fn     assess               585e8084  adopted
+  fn     main                 0a634625  adopted
+  checked:      names, effects, capabilities, handlers, grant contexts, stated types
+  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
+  author:       human:satchel
+  recorded:     3 admissions; store head <store>
+
+## Beat 1 - rejected: the change reaches for the network, and its routine was handed only an Fs
+$ wyrd admit forecast.wy --patch patch-1.wy --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md
+✗ REJECTED  the module, patched, does not check; nothing was recorded or changed
+error[W0207]: `net` is not defined
+  --> 8:20
+  repair: authority arrives as a value: add `net: Net` as a parameter of `fetch_obs`
+
+## Beat 2 - revised from the diagnostic, accepted, and on the record with its author's chain
+$ wyrd admit forecast.wy --patch patch-2.wy --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md
+✓ ACCEPTED  patch-2.wy into forecast.wy
+  fn     fetch_obs            2ac719ba  replaces 6bc1e696
+  checked:      names, effects, capabilities, handlers, grant contexts, stated types
+  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
+  author:       model:scripted@1
+  for:          agent:patchbot, for human:satchel
+  instruction:  7c986438  (ticket.md)
+  recorded:     1 admission; store head <store>
+
+## Nothing is granted by default: without the operator's grant the routine does not start
+$ wyrd run forecast.wy --as human:satchel
+not run — the entry point asks for authority this run was not granted:
+error[W2108]: `main` takes `fs: Fs`, and this run was not granted `Fs`
+  --> 20:9
+  repair: grant it when running: `--grant fs=<path>`
+          the program names: `--grant fs.read=data/obs/`
+          the program names: `--grant fs.write=out/forecast.txt`
+nothing is granted by default: what a run may touch is the operator's decision
+
+## Beat 3 - the routine runs under the operator's grant, recorded
+$ wyrd run forecast.wy --grant fs.read=data --grant fs.write=out --as human:satchel --record run.wyj
+
+main -> PDX: freezing (4 readings)  (2 effect performances, seed 0, as human:satchel)
+recorded run.wyj: 6 interactions, head <journal>
+
+## Beat 4 - the record is intact, and replays offline to the same result
+$ wyrd journal verify run.wyj
+run.wyj: intact — 12 records, 6 interactions; the run finished
+head <journal>
+$ wyrd replay run.wyj
+replayed run.wyj: the same 6 interactions, output, and result as the recorded run
+
+## Beat 5 - the causal answer for the output
+$ wyrd why run.wyj --output out/forecast.txt
+why `out/forecast.txt` — written at interaction 5, in run.wyj (head <journal>)
+
+the interaction
+    5  write 27 bytes (b9970271) to <dir>/out/forecast.txt → done
+       for Fs.write `out/forecast.txt` under #0 `Fs` granted for data (read), out (write) as human:satchel
+
+the code
+  called from  main
+  3 definitions before it:
+    fn     fetch_obs          2ac719ba21c6e4b4  by interaction 2           patch by human:satchel/agent:patchbot/model:scripted@1, against instruction 7c9864386e346493
+    fn     main               0a634625533c4f7d  by interaction 2           adopted by human:satchel
+    fn     assess             585e808413455476  by interaction 4           adopted by human:satchel
+
+the authority
+  #0 `Fs` granted for data (read), out (write)
+  as human:satchel
+
+what it observed before it
+    3  read <dir>/data/obs/PDX.txt → 17 bytes (1906f3d5)
+
+pinned
+  program forecast.wy (source 65585508c24cdb5e), entry main, seed 0, a virtual clock at 0 ms
+  granted fs.read=data, fs.write=out
+  authors from the store at .wyrd (head <store>, 4 admissions)
+
+run-level: the code and observations listed are everything that could have contributed — an upper bound. Which of them actually did is a question about values, and needs labels (Phase 4).

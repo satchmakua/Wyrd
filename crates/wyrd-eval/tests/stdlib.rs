@@ -195,8 +195,12 @@ fn library_misuse_is_a_runtime_error_with_a_message() {
             "module m\nfn main() { var xs = [1] xs.remove(5) }",
             "out of range",
         ),
+        // Each of these the checker catches where it can see the receiver's type, so
+        // the receiver reaches the method through a parameter that declares none — and,
+        // for a method that changes its receiver, in a module that imports, where a
+        // name may be something the prelude does not know.
         (
-            "module m\nfn main() { [1].push(2) }",
+            "module m\nuse std.other.{Thing}\nfn make() { [1] }\nfn main() { make().push(2) }",
             "must be called on a variable",
         ),
         (
@@ -204,7 +208,7 @@ fn library_misuse_is_a_runtime_error_with_a_message() {
             "cannot order",
         ),
         (
-            "module m\nfn main() { \"abc\".nope() }",
+            "module m\nfn call(s) { s.nope() }\nfn main() { call(\"abc\") }",
             "not a method of Str",
         ),
         (

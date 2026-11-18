@@ -199,24 +199,31 @@ fn first_prompt(task: Map, original: Map) -> Str {
     if task.get_or("kind", "repair") == "author" {
         "Fill in every hole (`= ???`) in this Wyrd module so that " ++ task.get_or("spec", "") ++ " Keep every signature as it is.\n\n```wyrd\n" ++ source ++ "\n```"
     } else if task.contains("expected") {
-        // A fault that shows only when the program runs: it checks, and `main` stops.
-        let ran = match wyrd.run(source, "main") {
-            Err(failure) -> "\n\nIt checks, but running `main` fails. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```",
-            Ok(_) -> "",
+        // The task says what `main` returns once the program is right. Where the fault
+        // shows only when the program runs — it checks, and `main` stops — the
+        // runtime's diagnostic is given too.
+        let ran = if original.get_or("diagnostics", []).len() > 0 {
+            ""
+        } else {
+            match wyrd.run(source, "main") {
+                Err(failure) -> "\n\nIt checks, but running `main` fails. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```",
+                Ok(_) -> "",
+            }
         }
-        "Make this Wyrd program pass the compiler's checks and run, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```" ++ ran
+        "Make this Wyrd program pass the compiler's checks and run, keeping every definition it has and what each one does. Once it is right, `main` returns `" ++ task.get_or("expected", "") ++ "`.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```" ++ ran
     } else {
         "Make this Wyrd program pass the compiler's checks, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```"
     }
 }
 
 // What a candidate still gets wrong, as feedback for the next round; empty when it
-// converges: it checks cleanly, keeps every definition the task had, makes none of them a
-// hole (a repair — though it may declare a hole for a definition the program never had,
-// the compiler's own repair for an undefined name) or fills every hole (an authoring
-// task), and — where the task states one — produces the expected result in a world that
-// grants nothing. A runtime error reaches the model as the runtime's diagnostic, with
-// its repair.
+// converges: it checks cleanly, keeps every definition the task had, makes none that had
+// a body a hole (a repair — though it may declare a hole for a definition the program
+// never had, or one it had only a signature for: the compiler's own repairs for an
+// undefined name and a missing body) or fills every hole (an authoring task), and —
+// where the task states one — produces the expected result in a world that grants
+// nothing. A runtime error reaches the model as the runtime's diagnostic, with its
+// repair.
 fn problems(task: Map, original: Map, candidate: Str) -> List {
     let checked = wyrd.check(candidate)
     var found = []
@@ -231,7 +238,8 @@ fn problems(task: Map, original: Map, candidate: Str) -> List {
     }
     if kind != "author" {
         let had = original.get_or("definitions", [])
-        let open = original.get_or("hole_names", [])
+        // What the task itself left unwritten: a hole, or a signature with no body.
+        let open = original.get_or("unwritten", [])
         var emptied = []
         for name in checked.get_or("hole_names", []) {
             if had.contains(name) && !open.contains(name) {
@@ -257,7 +265,11 @@ fn problems(task: Map, original: Map, candidate: Str) -> List {
             Err(failure) -> found.push("Running `main` failed. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```"),
             Ok(ran) -> {
                 if ran.get_or("value", "") != task.get_or("expected", "") {
-                    found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, which is not what the specification asks for.")
+                    if kind == "author" {
+                        found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, which is not what the specification asks for.")
+                    } else {
+                        found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, where it returns `" ++ task.get_or("expected", "") ++ "` once the program is right.")
+                    }
                 }
                 if task.contains("expected_output") && ran.get_or("output", []) != task.get_or("expected_output", []) {
                     found.push("Running `main` printed " ++ json.stringify(ran.get_or("output", [])) ++ ", which is not what the specification asks for.")
@@ -613,7 +625,7 @@ fn row(name: Str, tally: Map) -> Str {
 // measurement says what it measured.
 fn rules() -> List {
     [
-        "A repair task converges when its program checks, keeps every definition it had, and makes none of them a hole; it may declare a hole for a definition it never had, the compiler's own repair for an undefined name (W0207). A repair task whose fault shows only when it runs also has main return the expected value.",
+        "A repair task converges when its program checks, keeps every definition it had, and makes none that had a body a hole; it may declare a hole for a definition it never had, or had only a signature for: the compiler's own repairs for an undefined name (W0207) and a missing body. A repair task that states what main returns is told that value, and also has main return it, in a world that grants nothing.",
         "An authoring task converges when its program checks, fills every hole, keeps every definition, and main returns the expected value in a world that grants nothing.",
         "Feedback is the compiler's diagnostics, each with its repair; a runtime error is sent as the runtime's diagnostic, with its repair where one can be named.",
     ]

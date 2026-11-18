@@ -5,48 +5,11 @@
 //! the name used, the method that gives back a changed copy instead of changing a
 //! value nothing holds, the way to take a value out of an `Option` or a `Result`.
 
-use wyrd_check::habits;
+pub(crate) use wyrd_check::habits::{copying, nearest_method};
 use wyrd_check::prelude::{self, Receiver};
 
 use crate::stdlib::receiver_of;
 use crate::value::{Value, Wrapper, OPTION, RESULT};
-
-/// The method of `kind` that `name` meant, taking `arity` arguments: another language's
-/// name for it on that kind (a map's `insert` is `set`), on any kind (`length` is
-/// `len`), or a close spelling of one of that kind's methods.
-pub(crate) fn nearest_method(kind: Receiver, name: &str, arity: usize) -> Option<&'static str> {
-    let of_kind = |m: &&prelude::Method| {
-        (m.receiver == kind || m.receiver == Receiver::Any) && m.arity.contains(&arity)
-    };
-    let has = |wanted: &str| {
-        prelude::METHODS
-            .iter()
-            .filter(of_kind)
-            .any(|m| m.name == wanted)
-    };
-    let named = habits::KIND_METHODS
-        .iter()
-        .find(|(on, alias)| *on == kind && alias.foreign == name)
-        .map(|(_, alias)| alias.wyrd)
-        .or_else(|| habits::lookup(habits::METHODS, name));
-    if let Some(wyrd) = named.filter(|wyrd| has(wyrd)) {
-        return Some(wyrd);
-    }
-    wyrd_check::closest(
-        name,
-        prelude::METHODS.iter().filter(of_kind).map(|m| m.name),
-    )
-}
-
-/// The method that gives back a changed copy where `method` changes its receiver in
-/// place: `sort` and `sorted`.
-pub(crate) fn copying(method: &str) -> Option<&'static str> {
-    match method {
-        "sort" => Some("sorted"),
-        "reverse" => Some("reversed"),
-        _ => None,
-    }
-}
 
 /// What an `Option` or a `Result` holds.
 #[derive(Clone, Copy)]

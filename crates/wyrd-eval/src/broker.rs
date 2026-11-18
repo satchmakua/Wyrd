@@ -631,6 +631,164 @@ mod tests {
         }
     }
 
+    /// Random derivation trees over a small world of hosts and directories, with the
+    /// seeded generator a run uses for `random`: the same trees every time.
+    struct Trees {
+        rng: crate::effects::SplitMix64,
+    }
+
+    const HOSTS: [&str; 4] = ["a.example", "b.example", "c.example", "d.example"];
+    const DIRS: [&str; 5] = ["/w", "/w/in", "/w/in/deep", "/w/out", "/elsewhere"];
+
+    impl Trees {
+        fn pick(&mut self, n: usize) -> usize {
+            let bound = i64::try_from(n).expect("a small bound");
+            usize::try_from(self.rng.next_int(bound)).expect("non-negative")
+        }
+
+        /// A root the operator might grant, or an unrestricted one.
+        fn root(&mut self, broker: &mut Broker) -> CapId {
+            match self.pick(3) {
+                0 => broker.root("Any"),
+                1 => {
+                    let some: Vec<&str> = HOSTS
+                        .iter()
+                        .copied()
+                        .filter(|_| self.pick(2) == 0)
+                        .collect();
+                    broker.grant("Net", Some(hosts(&some)))
+                }
+                _ => {
+                    let mut roots = Vec::new();
+                    for dir in DIRS {
+                        if self.pick(3) == 0 {
+                            roots.push(root(dir, self.pick(2) == 0, self.pick(2) == 0));
+                        }
+                    }
+                    broker.grant("Fs", Some(Limit::Roots(roots)))
+                }
+            }
+        }
+
+        /// One step of what a program can do with a capability it holds.
+        fn derive(&mut self, broker: &mut Broker, from: CapId) -> CapId {
+            match self.pick(4) {
+                0 => {
+                    let some: Vec<String> = HOSTS
+                        .iter()
+                        .filter(|_| self.pick(2) == 0)
+                        .map(ToString::to_string)
+                        .collect();
+                    broker.narrow(from, &some)
+                }
+                1 => broker.confine(from, root(DIRS[self.pick(DIRS.len())], true, true)),
+                2 => broker.read_only(from),
+                _ => broker.meter(from, 1 + self.pick(3) as u64),
+            }
+        }
+
+        fn access(&mut self) -> (usize, bool, bool) {
+            (
+                self.pick(HOSTS.len().max(DIRS.len())),
+                self.pick(2) == 0,
+                self.pick(2) == 0,
+            )
+        }
+    }
+
+    /// Whether the capability admits the access: a host, or a path read or written.
+    fn admits(broker: &Broker, id: CapId, (which, is_host, write): (usize, bool, bool)) -> bool {
+        if is_host {
+            broker.check(id, host(HOSTS[which % HOSTS.len()])).is_ok()
+        } else {
+            let path = format!("{}/file", DIRS[which % DIRS.len()]);
+            let access = Access::Path {
+                real: Path::new(&path),
+                written: &path,
+                write,
+            };
+            broker.check(id, access).is_ok()
+        }
+    }
+
+    #[test]
+    fn a_derived_capability_admits_nothing_an_ancestor_refuses() {
+        // Monotone attenuation, over 2,000 random trees: whatever a capability admits,
+        // every capability it was derived from admits too.
+        let mut trees = Trees {
+            rng: crate::effects::SplitMix64::new(14),
+        };
+        let mut compared = 0;
+        for _ in 0..2_000 {
+            let mut broker = Broker::new();
+            let mut held = vec![trees.root(&mut broker)];
+            for _ in 0..6 {
+                let from = held[trees.pick(held.len())];
+                held.push(trees.derive(&mut broker, from));
+            }
+            for _ in 0..12 {
+                let access = trees.access();
+                for &id in &held {
+                    if !admits(&broker, id, access) {
+                        continue;
+                    }
+                    for (ancestor, _) in broker.chain(id) {
+                        assert!(
+                            admits(&broker, ancestor, access),
+                            "#{id} admits {access:?} and its ancestor #{ancestor} does not: {:?}",
+                            broker.lineage(id)
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            compared > 10_000,
+            "the trees admit enough to compare: {compared}"
+        );
+    }
+
+    #[test]
+    fn a_revocation_takes_the_whole_subtree_and_nothing_else() {
+        // Total revocation, over 2,000 random trees: once a capability is revoked,
+        // it and everything derived from it admit nothing, and the rest are as they
+        // were.
+        let mut trees = Trees {
+            rng: crate::effects::SplitMix64::new(15),
+        };
+        for _ in 0..2_000 {
+            let mut broker = Broker::new();
+            let mut held = vec![trees.root(&mut broker)];
+            for _ in 0..7 {
+                let from = held[trees.pick(held.len())];
+                held.push(trees.derive(&mut broker, from));
+            }
+            let accesses: Vec<_> = (0..10).map(|_| trees.access()).collect();
+            let before: Vec<Vec<bool>> = held
+                .iter()
+                .map(|&id| accesses.iter().map(|&a| admits(&broker, id, a)).collect())
+                .collect();
+            let revoked = held[trees.pick(held.len())];
+            broker.revoke(revoked);
+            for (index, &id) in held.iter().enumerate() {
+                let beneath = broker.chain(id).any(|(ancestor, _)| ancestor == revoked);
+                for (which, &access) in accesses.iter().enumerate() {
+                    let now = admits(&broker, id, access);
+                    if beneath {
+                        assert!(
+                            !now,
+                            "#{id} is beneath the revoked #{revoked} and still admits"
+                        );
+                        assert!(broker.authorize(id, Access::Operation).is_err());
+                    } else {
+                        assert_eq!(now, before[index][which], "#{id} is not beneath #{revoked}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_unrestricted_root_reaches_anything() {
         let mut b = Broker::new();

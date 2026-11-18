@@ -144,9 +144,12 @@ fn a_record_literal_must_match_its_struct() {
         "{missing}"
     );
 
-    let unknown = try_run("module m\nstruct P { x: Int }\nfn main() { P { x: 1, z: 2 } }")
-        .expect_err("an unknown field is an error");
-    assert!(unknown.to_string().contains("no field `z`"), "{unknown}");
+    // A field the struct does not declare is caught before the program runs.
+    let unknown = parse("module m\nstruct P { x: Int }\nfn main() { P { x: 1, z: 2 } }");
+    let found = wyrd_check::check_module(&unknown.module).diagnostics;
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "W0218");
+    assert!(found[0].message.contains("no field `z`"), "{found:#?}");
 }
 
 #[test]

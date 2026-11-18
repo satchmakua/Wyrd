@@ -1,0 +1,28 @@
+// The flagship demonstration's module (see README.md beside it). `fetch_obs` is a hole:
+// the change that fills it arrives as a patch, written against ticket.md.
+
+module forecast
+
+// The temperature readings for a station, in °C, oldest first.
+fn fetch_obs(site: Str, fs: Fs) -> Result uses { io.fs.read } = ???
+
+// What the readings mean for someone going outside.
+fn assess(readings: List) -> Str {
+    match readings.min() {
+        Some(coldest) -> if coldest < 0.0 { "freezing" } else { "fine" },
+        None -> "unknown",
+    }
+}
+
+fn main(fs: Fs) -> Str uses { io.fs.read, io.fs.write } {
+    match fetch_obs("PDX", fs) {
+        Ok(readings) -> {
+            let report = "PDX: " ++ assess(readings) ++ " (" ++ readings.len() ++ " readings)"
+            match fs.write("out/forecast.txt", report ++ "\n") {
+                Ok(done) -> report,
+                Err(why) -> "could not write the forecast: " ++ why,
+            }
+        },
+        Err(why) -> "no observations: " ++ why,
+    }
+}

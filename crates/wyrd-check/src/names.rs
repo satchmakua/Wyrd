@@ -73,6 +73,8 @@ struct ModuleScope<'m> {
     defined: BTreeSet<&'m str>,
     /// Names that can be called: module functions and imports.
     callable: BTreeSet<&'m str>,
+    /// How many arguments each module function takes.
+    takes: BTreeMap<&'m str, usize>,
     structs: BTreeSet<&'m str>,
     /// Each enum's variants.
     enums: BTreeMap<&'m str, Vec<&'m str>>,
@@ -88,6 +90,7 @@ impl<'m> ModuleScope<'m> {
         let mut scope = ModuleScope {
             defined: BTreeSet::new(),
             callable: BTreeSet::new(),
+            takes: BTreeMap::new(),
             structs: BTreeSet::new(),
             enums: BTreeMap::new(),
             declared_methods: BTreeSet::new(),
@@ -111,6 +114,10 @@ impl<'m> ModuleScope<'m> {
                 Item::Fn { sig, .. } => {
                     scope.defined.insert(&sig.name.text);
                     scope.callable.insert(&sig.name.text);
+                    scope
+                        .takes
+                        .entry(&sig.name.text)
+                        .or_insert(sig.params.len());
                 }
                 Item::Struct { name, .. } => {
                     scope.defined.insert(&name.text);
@@ -202,11 +209,14 @@ fn distance(a: &str, b: &str) -> usize {
 }
 
 /// The candidate closest to `name`, if one is close enough to be what was meant: within
-/// a third of the name's length, and at least one edit. Ties go to the first candidate
-/// in sorted order, so the answer is deterministic.
+/// a third of the name's length, at least one edit, and fewer edits than the name has
+/// characters — every other one-letter name is one edit from `g`, and none of them is
+/// what `g` meant. Ties go to the first candidate in sorted order, so the answer is
+/// deterministic.
 #[must_use]
 pub fn closest<'c>(name: &str, candidates: impl IntoIterator<Item = &'c str>) -> Option<&'c str> {
-    let limit = (name.chars().count() / 3).max(1);
+    let length = name.chars().count();
+    let limit = (length / 3).max(1).min(length.saturating_sub(1));
     let mut sorted: Vec<&str> = candidates.into_iter().filter(|c| *c != name).collect();
     sorted.sort_unstable();
     sorted.dedup();
@@ -537,14 +547,25 @@ impl<'a> Walker<'a, '_> {
         if let Some(fix) = as_method_call(name, args, call) {
             return fix;
         }
+        // What it could have meant takes what the call gives: a near name that takes
+        // another count of arguments is not it.
+        let given = args.len();
         let mut candidates = self.locals();
-        candidates.extend(self.module.callable.iter().copied());
-        candidates.extend(BUILTINS);
+        candidates.extend(
+            self.module
+                .callable
+                .iter()
+                .copied()
+                .filter(|f| self.module.takes.get(f).is_none_or(|takes| *takes == given)),
+        );
+        if given == 1 {
+            candidates.extend(BUILTINS);
+        }
         candidates.extend(
             prelude::FUNCTIONS
                 .iter()
-                .map(|f| f.path)
-                .filter(|p| !p.contains('.')),
+                .filter(|f| !f.path.contains('.') && f.arity.contains(&given))
+                .map(|f| f.path),
         );
         if let Some(near) = closest(name, candidates) {
             return Fix::rename(name, near, name_span);
@@ -614,7 +635,7 @@ impl<'a> Walker<'a, '_> {
     /// enum it names. Imports, structs, capabilities, and functions are opaque here.
     fn path(&mut self, expr: &'a Expr, root: &'a Ident) {
         if self.is_local(&root.text) {
-            return; // a field of a value: unchecked without types
+            return; // a field of a value: the type checker's to judge
         }
         let Some(path) = dotted_path(expr) else {
             return;
@@ -661,24 +682,28 @@ impl<'a> Walker<'a, '_> {
         at: Span,
         what: &str,
     ) {
-        // A namespace or enum is small, so the closest member is always offered; the
-        // message lists them all so the choice is visible.
-        let near = closest(member, members.iter().copied())
-            .or_else(|| members.iter().copied().min_by_key(|m| distance(member, m)));
-        let Some(near) = near else { return };
-        self.report(
-            codes::UNKNOWN_MEMBER,
-            format!(
-                "`{owner}` has no {what} `{member}`; it has {}",
-                members
-                    .iter()
-                    .map(|m| format!("`{m}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            at,
-            Fix::rename(member, near, at),
+        // The message lists every member, so the choice is visible. A near one is
+        // offered as the repair; where none is near, none is: the nearest of a far lot
+        // is a guess, and `Map.empty` is not `Map.from`.
+        let message = format!(
+            "`{owner}` has no {what} `{member}`; it has {}",
+            members
+                .iter()
+                .map(|m| format!("`{m}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
+        match closest(member, members.iter().copied()) {
+            Some(near) => self.report(
+                codes::UNKNOWN_MEMBER,
+                message,
+                at,
+                Fix::rename(member, near, at),
+            ),
+            None => self
+                .diagnostics
+                .push(Diagnostic::error(codes::UNKNOWN_MEMBER, message, at)),
+        }
     }
 
     /// A record literal names a struct.
@@ -744,7 +769,7 @@ fn member_span(expr: &Expr) -> Span {
 /// be written through: `Int.to_string(n)`, `Str.len(s)`.
 const VALUE_TYPES: &[&str] = &[
     "Int", "Str", "Float", "Bool", "List", "Option", "Result", "String", "Integer", "Double",
-    "Boolean",
+    "Boolean", "int", "str", "float", "bool", "string", "list",
 ];
 
 /// `Int.to_string(n)` → `n.to_str()`, `Str.len(s)` → `s.len()`: a method called
@@ -895,8 +920,8 @@ mod tests {
 
     #[test]
     fn an_unknown_method_with_no_likely_meaning_is_left_to_the_runtime() {
-        // Without types, `frobnicate` may be a method of a value from outside the
-        // module, so the checker claims nothing about it.
+        // `x` states no type, so `frobnicate` may be a method of a value from outside
+        // the module, and the checker claims nothing about it.
         assert!(diagnostics("module m\nfn main(x) { x.frobnicate() }").is_empty());
     }
 

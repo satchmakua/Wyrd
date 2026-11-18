@@ -239,32 +239,54 @@ The load-bearing data structures, all rooted in content addressing:
 - **Function literals** — `fn(x) { x * 2 }`, written the way a function's type is.
   A literal closes over the *values* of the locals it mentions, taken when it is made
   (value semantics, §9.2), so later writes are not seen by it and it cannot write to
-  them; a write to a captured binding is rejected with a repair that makes a copy
-  local to the literal. Its effects are charged where it is made, the same rule as a
+  them; a write to a captured binding is rejected. Where the literal is run for each
+  item and its results dropped — `xs.map(fn(x) { sum += x })` as a statement — the
+  repair is the `for` loop that was meant; elsewhere it makes the literal's copy
+  explicit, and the message says to give the new value back instead. Its effects are
+  charged where it is made, the same rule as a
   reference to a named function. `break`, `continue`, and the handler-arm rules stop
   at its edge, since it is a function of its own, and `return` inside it returns from
-  it. At runtime a literal is a value naming its definition plus the snapshot.
+  it. A literal may declare parameter types, `-> T`, and a `uses` row, each checked as
+  a named function's is. At runtime a literal is a value naming its definition plus the
+  snapshot.
 - **Name resolution** (`wyrd-check`) — every name a body uses resolves to a local, a
   module item, a name a `use` imports, a built-in, or a prelude namespace; otherwise it
-  is `W0207`, and an unknown member of a namespace or enum is `W0209`. A method depends
-  on its receiver's type, which is unknown until there is a type checker, and a value
-  from outside the module may have methods this module cannot see; so an unknown
-  method is rejected (`W0208`) only when the method meant can be named.
-- **What a call gives back** (`wyrd-check`) — each prelude row says whether a call gives
-  back nothing, an `Option`, a `Result`, or a value, and the checker relies on it where
-  every candidate by a name agrees: `x = x.set(…)` keeps the nothing an in-place method
-  gives back (`W0210`), and `m.get(k).to_str()` or `"n: " ++ m.get(k)` renders an
-  `Option` as `Some(…)` (`W0211`). A parameter's declared type, or a `let` of a list, a
-  map, or a literal, narrows the candidates to that kind's. A function literal may
-  declare parameter types, `-> T`, and a `uses` row, checked as a named function's is.
+  is `W0207`, and an unknown member of a namespace or enum is `W0209`. A name is
+  offered as a repair only if it is close to the one written and takes the arguments
+  the call gives: a guess that checks and means something else costs more than none.
+- **Types, gradually** (`wyrd-check`, [ADR-0010](docs/adr/0010-gradual-static-types.md))
+  — the checker types every expression it can from what the program states: a literal,
+  a declared parameter or result, a struct's fields, a prelude signature. It reports
+  only what those types make certain to fail when it runs, or what contradicts a type
+  the program declares, each with the edit that fixes it where one can be named: an
+  `Option` or `Result` where its contents were meant (`W0212`), an operator on types
+  it does not take (`W0213`), a value where another type is declared (`W0214`), a
+  condition that is not a `Bool` (`W0215`), a `for` over what cannot be walked
+  (`W0216`), the wrong number of arguments (`W0217`), a field its owner lacks
+  (`W0218`), an in-place method on a value nothing holds (`W0219`), and a method the
+  receiver's type does not have (`W0208`). What the program does not state has the
+  unknown type, which is never an error: the interpreter checks every operation as it
+  runs, as it always has. A function's declared signature is all its callers know, a
+  `var` has the type every assignment to it agrees on, and no check is inserted where
+  an unknown value meets a declared type — so there is no soundness claim, and
+  `wyrd check` reports how many expressions it typed as a count, not a proof (§11.1).
+  The prelude's types are data: each row carries its signature as text, held to the
+  interpreter by a test that calls every method and compares what it gives back.
+  Types are erased; nothing elaborates differently for them (§8.1).
 - **Other languages' habits** — data, like the prelude: a table of names other
   languages use for Wyrd's (`print` → `io.print`, `null` → `None`, `len(xs)` →
   `xs.len()`, `.length()` → `.len()`) drives the resolver's repairs, and the parser
-  reads `let mut`, `=>`, `::`, map literals, `import`, a body written `= expr`, `;`, and
-  `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)` when assigned to) as the Wyrd form they
-  mean (`W0104`), so each habit is one diagnostic with one exact repair rather than a
-  cascade. A tree with only such habits in it is whole, so it is checked in the same
-  pass: a model hears about `let mut` and a misnamed method in one round, not two.
+  reads `let mut`, `=>`, `::`, map literals, `import`, a body written `= expr`, `;`,
+  `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)` when assigned to), a literal written
+  `fn(x) => expr`, and a `match` by list patterns (`[]`, `[x, ..rest]`: the `is_empty`
+  and `len` tests they stand for, where the arms cover every length) as the Wyrd form
+  they mean (`W0104`), so each habit is one diagnostic with one exact repair rather
+  than a cascade. A tree with only such habits in it is whole, so it is checked in the
+  same pass: a model hears about `let mut` and a misnamed method in one round, not two.
+  The type checker answers two more from the receiver's type: a capability's operation
+  by another name (`fs.read_file` is `read`), and a fold over a list, rewritten as the
+  `var` and `for` it means. A repair of several lines is written at the depth of what
+  it replaces.
 - **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
   the broker, which enforces attenuation, metering, and revocation (§9.4). Every check
   walks from the capability to its root, and an operation goes ahead only if every
@@ -330,7 +352,9 @@ The load-bearing data structures, all rooted in content addressing:
 - **Paths and URLs are checked as what they are.** A path is held against the granted
   directories twice: as written, before the filesystem is consulted at all, and then
   as the operating system resolves it, links and `..` followed; the operation is
-  performed on the resolved location. A URL is parsed once, strictly, into scheme,
+  performed on the resolved location. Between the two, an operation that will reach
+  the world is held to the entry point's row, so one outside it asks the filesystem
+  nothing, not even where its path leads. A URL is parsed once, strictly, into scheme,
   host, port, and target; the broker checks the host, and the client is given the URL
   rebuilt from those parts, so nothing reads it a second, different way. A redirect is
   a new request and is authorized as one.
@@ -360,14 +384,18 @@ for adversarial review (§20.3). The ones that bear on early building:
 
 - **Learnability cost (§7.5, §20.2.2).** The corpus program's price for a language
   with a *partial* correctness oracle is the largest unpriced item. Gated by G1,
-  measured twice with `claude-opus-5-5`, **met** both times. The first (M13): 38 of 38
-  WyrdBench tasks within five rounds, cold; the price showed in writing new code — cold,
-  1 of 12 authoring tasks right first time and 10 of 12 within five, the two failures
-  runtime errors that carried no repair then; with a one-page card, 12 of 12 first time.
-  M13.5 repaired what it found, and the second: 49 of 49 within three rounds, cold, and
-  12 of 12 authoring tasks within five ([results](bench/results/README.md)). One model,
-  one run each, a suite near its ceiling: the number is a floor to build on, not a
-  settled question.
+  measured three times with `claude-opus-5-5`, **met** each time. The first (M13): 38
+  of 38 WyrdBench tasks within five rounds, cold; the price showed in writing new code —
+  cold, 1 of 12 authoring tasks right first time and 10 of 12 within five, the two
+  failures runtime errors that carried no repair then; with a one-page card, 12 of 12
+  first time. M13.5 repaired what it found, and the second: 49 of 49 within three
+  rounds, cold, and 12 of 12 authoring tasks within five. M13.6 added static types,
+  corrected five repairs that checked and were wrong, and made 52 of the suite's 69
+  repair tasks converge only on what the program returns; the third: 69 of 69 in the
+  first round, cold, and 12 of 12 authoring tasks within three
+  ([results](bench/results/README.md)). Cold, no authoring task has yet been right first
+  time: a model does not guess Wyrd, it is told. One model, one run each, a suite near
+  its ceiling: the number is a floor to build on, not a settled question.
 - **Grant-context ergonomics (§9.4, §20.3.1).** Whether scoped grant contexts stay
   convenient without leaking ambient authority is answerable only by writing real
   code. They exist now (M10), in the narrowest form that is still useful — trailing
@@ -386,9 +414,15 @@ for adversarial review (§20.3). The ones that bear on early building:
   `RootCaps` (§9.4) starts, and a capability in it that was not granted is refused at
   its first use: which of its fields a program will reach for is not decided
   statically.
-- **Methods without types.** An unknown method is rejected at compile time only when
-  the method meant can be named; any other is a runtime error until a type checker can
-  say what the receiver is. The same gap leaves the effect row's one blind spot.
+- **What gradual types leave open.** The checker holds a declared type only where it
+  can see both sides, and inserts no check where it cannot: a program that checks can
+  still stop with a type error, which then carries its run-time code. Patterns are not
+  typed and `match` is not checked for exhaustiveness; a struct literal missing a
+  field, and a prelude method given the wrong number of arguments, are found by the
+  run. An unknown method on a typed receiver is reported, with a repair only where one
+  can be named. On an untyped receiver it is still the run's to find, and a capability
+  operation there that shares a built-in's name remains the effect row's one blind
+  spot.
 - **What the journal proves, and what it costs.** A hash chain is tamper *evidence*:
   whoever can rewrite the file can rewrite the chain, and nothing signs a journal yet
   (§13.4 wants a runtime key; journal signing is Phase 4). The file holds
@@ -424,7 +458,19 @@ for adversarial review (§20.3). The ones that bear on early building:
 **Gates and kill criteria (§18).** Ten numbered gates (G1–G10) with falsification
 conditions. G1 (learnability ≥ 80% of WyrdBench within 5 repair rounds) and G6
 (mechanized authority-safety theorem before 1.0) are the ones that decide whether the
-thesis holds.
+thesis holds. G1 has been measured and met three times. The theorem G6 asks to be
+mechanized is stated on paper, over the interpreter as built, in
+[`docs/authority-safety.md`](docs/authority-safety.md): what every external interaction
+of a run is contained in, eight lemmas with the code that enforces each and the tests
+that exercise it, and the evidence graded — by construction, property-tested, by
+example — with none of it called a proof. Its citations are checked by a test.
+
+**Phase 1's gate (§17)** asks for the flagship's beats of rejection by grant, verified
+acceptance, a recorded run, and the causal answer, and for that theorem on paper. Both
+exist, on the interpreter: [`examples/flagship/`](examples/flagship/README.md) runs the
+demonstration as one script, with a transcript CI holds it to and a test for each way of
+skipping a beat. Its model turns are scripted, its checks are structural, and its
+`why` is run-level; the example says what it is not. On compiled code it is Phase 2's.
 
 ---
 

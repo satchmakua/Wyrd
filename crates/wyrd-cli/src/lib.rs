@@ -644,29 +644,70 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
 /// about code that is not really there — so those parse errors are reported alone. A
 /// habit the parser read as the Wyrd form it means leaves a whole tree, which is.
 ///
+/// The report says how much of the program was typed (§11.1): the expressions whose
+/// type the checker knows, of all there are. The rest are checked as they run. It is a
+/// count, not a proof: a declared type is not enforced on a value the checker cannot
+/// see the type of.
+///
 /// Returns the report and whether any diagnostic was produced.
 #[must_use]
 pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
     let parsed = parse(source);
     let mut diagnostics = parsed.diagnostics.clone();
-    if parsed.is_whole() {
-        diagnostics.extend(check_module(&parsed.module).diagnostics);
+    let checked = parsed.is_whole().then(|| check_module(&parsed.module));
+    if let Some(checked) = &checked {
+        diagnostics.extend(checked.diagnostics.iter().cloned());
     }
     diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     let with_repair = diagnostics.iter().filter(|d| d.repair.is_some()).count();
     let failed = !diagnostics.is_empty();
+    // How much was typed, where the checker ran: (expressions, of them known).
+    let coverage = checked.as_ref().map(|checked| {
+        let expressions: usize = checked.typed.iter().map(|t| t.expressions).sum();
+        let known: usize = checked.typed.iter().map(|t| t.typed).sum();
+        (expressions, known)
+    });
     if json {
+        let counted = match (&checked, coverage) {
+            (Some(checked), Some((expressions, known))) => serde_json::json!({
+                "expressions": expressions,
+                "typed": known,
+                "at_run_time": expressions - known,
+                "functions": checked.typed,
+            }),
+            _ => serde_json::Value::Null,
+        };
         let value = serde_json::json!({
             "schema": "wyrd.check.v0",
             "file": path,
             "ok": !failed,
             "diagnostics": diagnostics,
             "with_repair": with_repair,
+            "types": counted,
         });
         return (value.to_string(), failed);
     }
+    let summary = match coverage {
+        Some((expressions, known)) if expressions > 0 && known == expressions => {
+            format!(
+                "types: {known} of {expressions} expressions typed
+"
+            )
+        }
+        Some((expressions, known)) if expressions > 0 => format!(
+            "types: {known} of {expressions} expressions typed; the rest are checked as they run
+"
+        ),
+        _ => String::new(),
+    };
     if !failed {
-        return (format!("{path}: ok, no diagnostics\n"), false);
+        return (
+            format!(
+                "{path}: ok, no diagnostics
+{summary}"
+            ),
+            false,
+        );
     }
     let mut out = String::new();
     for diag in &diagnostics {
@@ -678,6 +719,7 @@ pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
         "\n{path}: {} ({with_repair} with a machine-applicable repair)",
         count(diagnostics.len(), "diagnostic")
     );
+    out.push_str(&summary);
     (out, true)
 }
 

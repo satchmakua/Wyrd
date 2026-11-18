@@ -1,8 +1,9 @@
-//! What the first G1 measurement found, fixed where it happened (M13.5): the programs
+//! What the first G1 measurement found, fixed where it happened (M13.5, M13.6): the programs
 //! the model actually wrote in the cold trials, as the run's journal
 //! (`bench/results/learnability.public.wyj`) records them. Applying the toolchain's own
 //! repairs — the checker's, then the runtime's — one per round, each reaches the value
-//! its task expects. Two of them are the programs that never converged.
+//! its task expects. Two of them are the programs that never converged. Since M13.6
+//! every repair here is the checker's: what M13.5 met at run time, types catch first.
 
 use wyrd_bench::{apply_repair, diagnose, run_main};
 
@@ -91,7 +92,7 @@ pears x 3")
     );
 }
 
-/// `word-counts`, cold, round 3: a map's `insert`, met at run time, then the assignment back.
+/// `word-counts`, cold, round 3: `counts = counts.insert(…)`: the assignment back, then a map's `insert`, both before it runs.
 #[test]
 fn word_counts_round_3() {
     let source = r#"module task
@@ -109,7 +110,7 @@ fn main() -> Map {
     word_counts("the cat saw The dog")
 }"#;
     let (codes, value) = repaired(source);
-    assert_eq!(codes, ["W3001", "W0210"]);
+    assert_eq!(codes, ["W0210", "W0208"]);
     assert_eq!(
         value.as_deref(),
         Ok(r#"{"cat": 1, "dog": 1, "saw": 1, "the": 2}"#)
@@ -141,7 +142,7 @@ fn main() -> Map {
     );
 }
 
-/// `inventory`, cold, round 1: a body written `= expr`, `Str.from`, an Option as text, `sort` on a temporary.
+/// `inventory`, cold, round 1: a body written `= expr`, `sort` on a temporary, `Str.from`, an Option as text.
 #[test]
 fn inventory_round_1() {
     let source = r#"module task
@@ -152,7 +153,7 @@ fn main() -> Str {
     inventory(Map.from([["pears", 3], ["apples", 10], ["figs", 7]]))
 }"#;
     let (codes, value) = repaired(source);
-    assert_eq!(codes, ["W0104", "W0207", "W0211", "W3002"]);
+    assert_eq!(codes, ["W0104", "W0219", "W0207", "W0211"]);
     assert_eq!(
         value.as_deref(),
         Ok(r"apples x 10

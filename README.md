@@ -13,14 +13,17 @@ It makes machine-written code *trustworthy*: what a function can attempt is in i
 type, what an execution may actually do is bounded by explicit capabilities, and
 every external interaction lands in a replayable journal.
 
-**Status:** **Phase 0 complete** (M0–M5); **Phase 1 under way** — capabilities and the
-broker (M6), a language you can write real programs in (M7), honest effect rows with
+**Status:** **Phase 0 complete** (M0–M5); **Phase 1's gate is met, on the interpreter**
+(M6–M14.5) — capabilities and the broker (M6), a language you can write real programs in (M7), honest effect rows with
 a compiler that answers other languages' habits (M7.5), function literals (M7.6),
 operator-granted authority with real file and network I/O (M8), the journal (M9),
 principals with authorship on the record (M10), Weft for processes in any language —
 `libweft` and a Python SDK (M11) — the causal answer, `wyrd why` (M12), the first
-learnability measurement (M13), and the repairs it called for, measured again (M13.5),
-have shipped. A Wyrd program reads files
+learnability measurement (M13), the repairs it called for, measured again (M13.5),
+static types, checked gradually and measured a third time (M13.6), the
+authority-safety theorem, on paper with its evidence (M14), and the flagship
+demonstration end to end (M14.5) have shipped. A Wyrd
+program reads files
 and makes HTTP requests only through capabilities, and a run gets only the capabilities
 its operator grants on the command line: nothing by default. A run can be recorded to a
 hash-chained journal of every external interaction, checked link by link, and replayed
@@ -32,21 +35,37 @@ has control flow, records, enums, `Result`/`Option` with `?`, maps, function lit
 (`xs.map(fn(x) { x * 2 })`), and a standard library; effects are answered by one-shot
 handlers that resume or abort; a function's effect row counts everything it performs,
 including through function values, and the runtime holds a run to its entry point's
-row; integer arithmetic is checked; and every rejection, at compile time or at run
-time, carries a code and, wherever one can be named, a machine-applicable repair —
-WyrdBench publishes **100% diagnostics-with-repair coverage** over 49 tasks, gated in CI.
+row; integer arithmetic is checked; types are checked wherever a program states them,
+and what it leaves unstated is checked as it runs; and every rejection, at compile time
+or at run time, carries a code and, wherever one can be named, a machine-applicable
+repair — WyrdBench publishes **100% diagnostics-with-repair coverage** over 69 tasks,
+gated in CI, and 52 of those tasks converge only when the repaired program also returns
+what it should.
 What that number does not show is whether a *model* can write Wyrd from diagnostics
 alone, so M13 measured it, with a Wyrd program that puts a model in the repair loop and
-records the run so the number can be replayed. **G1 is met**, measured twice with
-`claude-opus-5-5`. The first run found where the model got stuck; M13.5 repaired it, and
-in the second, all 49 WyrdBench tasks reach a program that checks within three rounds of
-the compiler's diagnostics, cold — 47 in the first — and all 12 authoring tasks reach the
-right answer within five, where the first run left two that never did. With a one-page
-card, all 12 are right the first time. One model, one run each, and a suite near its
-ceiling — [the results](bench/results/README.md) say what that does and does not show, and
-each journal replays offline, with the toolchain that recorded it, to the same report.
-Next: static types (**M13.6**), with what the second run found; the authority-safety
-theorem (M14); and the flagship demonstration end to end (M14.5), which closes Phase 1. After that comes the first
+records the run so the number can be replayed. **G1 is met**, measured three times with
+`claude-opus-5-5`. The first two runs each found where the model got stuck, and the
+milestone after repaired it. In the third, cold, all 69 WyrdBench tasks are repaired in
+the first round
+from the compiler's diagnostics, and all 12 authoring tasks reach the right answer
+within three rounds, where the second run needed five and the first left two that never
+did. With a one-page card, everything is right the first time. One model, one run each,
+and a suite near its ceiling — [the results](bench/results/README.md) say what that does
+and does not show, and each journal replays offline, with the toolchain that recorded
+it, to the same report.
+What all of that is for is stated as one theorem, [authority
+safety](docs/authority-safety.md): everything a run asks of the world is contained in
+what its operator granted, done as the principal it was started as or one derived from
+it, and within its entry point's effect row. It is on paper, not mechanized: each lemma
+names the code that enforces it and the tests that exercise it, and a test fails the
+build if a citation stops being true.
+And all of it runs as one demonstration, [the flagship](examples/flagship/README.md):
+a change that reaches for the network is rejected because its routine was handed only a
+filesystem, revised from the diagnostic, admitted on the record with its author's chain,
+run recorded, replayed offline, and explained by `wyrd why` — with a transcript CI holds
+it to, and tests for each way of skipping a beat. It is the interpreter's version, with
+the model's turns scripted, and says so.
+Next comes the first
 application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
 accounts under a warrant they approve.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
@@ -88,6 +107,7 @@ cargo run -q --bin wyrd -- hash   examples/forecast.wy         # content address
 cargo run -q --bin wyrd -- run    examples/dice.wy --seed 3    # run it (§9.3 handlers)
 cargo run -q --bin wyrd -- holes  examples/dedupe.wy          # open holes + obligations (§6.6)
 cargo run -q --bin wyrd -- bench                              # WyrdBench: repair coverage (§7.1)
+sh examples/flagship/flagship.sh                              # the flagship demonstration, end to end
 ```
 
 Lexing and parsing both recover from errors, and every diagnostic carries a
@@ -109,7 +129,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
-| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair; exits 1 if any |
+| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
@@ -122,7 +142,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (425 passing) |
+| `cargo test --all` | Run the tests (465 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -370,12 +390,13 @@ checks within five rounds of the compiler's diagnostics, cold. If not, the surfa
 the defect, and it is simplified before anything is added to it.
 [`bench/learnability.wy`](bench/learnability.wy) measures it, and is itself a Wyrd
 program. For each task in [`bench/learnability-tasks.json`](bench/learnability-tasks.json)
-— WyrdBench's 49 programs (48 broken, one already right), and 12 holes to fill from a
+— WyrdBench's 69 programs (68 broken, one already right), and 12 holes to fill from a
 specification — it asks
 the model for a whole program, checks it with `wyrd.check`, runs it with `wyrd.run` in a
 world that grants nothing, and sends back what is still wrong, repairs included, for up
-to five rounds. Each task runs twice: cold, and with a one-page
-[language card](bench/learnability-card.md).
+to five rounds. A repair has to do more than check: 52 of the 69 tasks state what `main`
+returns once the program is right, and converge only when it does. Each task runs
+twice: cold, and with a one-page [language card](bench/learnability-card.md).
 
 ```bash
 wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
@@ -383,7 +404,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-2.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-3.wyj
 ```
 
 - **The key never enters the run.** The host attaches it; the program never has it,
@@ -403,13 +424,17 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
 
 The whole loop runs in CI against a scripted model on a loopback port
 ([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)).
-**Two real runs** (2026-11-17, `claude-opus-5-5`, $1.61 and $1.63): **G1 met** both
-times. The first: 38 of 38 WyrdBench tasks within five rounds, cold; authoring 10 of 12
-cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49 within three; authoring
-12 of 12 cold and with the card. [`bench/results/README.md`](bench/results/README.md) has
-the numbers, what they do and do not show, an audit of every converged repair, what is
-still found, and the journals: `wyrd replay bench/results/learnability-2.public.wyj`
-replays the second with this toolchain, which recorded it.
+**Three real runs** (2026-11-17 and -18, `claude-opus-5-5`, $1.61, $1.63, and $1.80):
+**G1 met** each time. The first: 38 of 38 WyrdBench tasks within five rounds, cold;
+authoring 10 of 12 cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49 within
+three; authoring 12 of 12 within five, cold. After M13.6's types and repairs: 69 of 69
+in the first round, 52 of them held to what the program returns; authoring 12 of 12
+within three, cold; everything first time with the card. On the 12 authoring tasks,
+which never changed, cold took 38 requests, then 30, then 26.
+[`bench/results/README.md`](bench/results/README.md) has the numbers, what they do and do
+not show, an audit of every converged repair, what is still found, and the journals:
+`wyrd replay bench/results/learnability-3.public.wyj` replays the third with this
+toolchain, which recorded it.
 
 ### A taste of the language
 
@@ -436,23 +461,72 @@ Code is mostly going to be written by models that learned other languages first,
 the compiler recognises their habits and answers each with one exact repair rather than
 a cascade of parse errors: `let mut x` becomes `var x`, `=>` in a match arm becomes
 `->`, `Map::new()` becomes `Map.new()`, `{"a": 1}` becomes `Map.from([["a", 1]])`,
-`|x| x * 2`, `x => x * 2`, and `lambda x: x * 2` become `fn(x) { x * 2 }`, a body
-written `= x * 2` becomes `{ x * 2 }`, a `;` is dropped, `xs[0]` becomes
-`xs.get(0).unwrap()` and `xs[i] = v` becomes `xs.set(i, v)`, `print(…)` becomes
-`io.print(…)`, `null` becomes `None`, `len(xs)` becomes `xs.len()`, `Str.from(n)` becomes
-`n.to_str()`, and `xs.length()` becomes `xs.len()`. A program whose only syntax mistakes
-are such habits is checked in the same pass, so they and the checker's findings come back
-together. Every name a
-body uses must resolve; a call to a helper nothing defines is repaired by declaring it as
-a hole to implement. Two mistakes that run but go wrong are caught before they do:
-`m = m.set(k, v)`, which keeps the nothing an in-place method gives back (`W0210`), and
-`m.get(k).to_str()`, which renders `Some(7)` (`W0211`). And a run that stops says how to
-fix it where it can: a map's `insert` is `set`, `sort` on a value nothing holds is
-`sorted`, and an `Option` used as its contents takes `.unwrap()` or `?`.
+`|x| x * 2`, `x => x * 2`, `lambda x: x * 2`, and `fn(x) => x * 2` become
+`fn(x) { x * 2 }`, a body written `= x * 2` becomes `{ x * 2 }`, a `;` is dropped,
+`xs[0]` becomes `xs.get(0).unwrap()` and `xs[i] = v` becomes `xs.set(i, v)`, a `match`
+on `[]` and `[x, ..rest]` becomes the `is_empty` test and the `get` and `skip` it stands
+for, `print(…)` becomes `io.print(…)`, `null` becomes `None`, `len(xs)` becomes
+`xs.len()`, `Str.from(n)` and `int.to_string(n)` become `n.to_str()`, `Map.empty()`
+becomes `Map.new()`, and `xs.length()` becomes `xs.len()`. A program whose only syntax
+mistakes are such habits is checked in the same pass, so they and the checker's findings
+come back together. Every name a body uses must resolve; a call to a helper nothing
+defines is repaired by declaring it as a hole to implement.
 
-**Known gaps, stated plainly:** there is no static type checker yet, so a type mismatch
-is a runtime error rather than a compile-time one — with a code, a location, and, for the
-classes the measurement met, a repair; `wyrd fmt`
+**Types are checked where the program states them, and only there.** A parameter may
+say `n: Int`, `xs: List[Int]`, or nothing at all. The checker types what it can from
+what is stated — literals, declared parameters and results, struct fields, the
+prelude's signatures — and reports only what those types make certain to go wrong,
+each with its fix:
+
+```wyrd
+module shop
+
+fn restock(stock: Map) -> Int {
+    stock.get("figs") + 1
+}
+
+fn greet(name: Str) -> Str {
+    "hello, " + name
+}
+
+fn any(xs: List) -> Bool {
+    if xs.len() { true } else { false }
+}
+```
+
+```
+error[W0212]: `stock.get("figs")` is an `Option`, and `+` needs the value inside it
+  --> 4:5
+  repair: take the value out with `.unwrap()`, which stops the run if there is none (`.unwrap_or(default)` gives a default instead): `stock.get("figs").unwrap()`
+error[W0213]: cannot apply `+` to a `Str` and a `Str`
+  --> 8:5
+  repair: join with `++`, which renders either side as text
+error[W0215]: a condition is a `Bool`, and `xs.len()` is an `Int`
+  --> 12:8
+  repair: test what was meant: `xs.len() != 0`
+```
+
+So are a value where another type is declared (`W0214`), a `for` over a number
+(`W0216`, `range(n)`), a call with the wrong number of arguments (`W0217`), a field a
+struct does not have (`W0218`), `sort` on a value nothing holds (`W0219`, `sorted`), a
+method the receiver's type does not have (`W0208`: a map's `insert` is `set`; a fold
+over a list becomes the `var` and `for` it means), `m = m.set(k, v)` (`W0210`), and
+`m.get(k).to_str()` (`W0211`). What the program does not state is left to the run, which
+checks every operation as it always has, and a run that stops says how to fix it where
+it can. `wyrd check` says how much it typed:
+
+```
+examples/wordfreq.wy: ok, no diagnostics
+types: 101 of 109 expressions typed; the rest are checked as they run
+```
+
+That figure is a count, not a proof: nothing is checked where a value of unknown type
+meets a declared one, so a program that checks can still stop with a type error
+([ADR-0010](docs/adr/0010-gradual-static-types.md)).
+
+**Known gaps, stated plainly:** types are gradual and make no soundness claim; patterns
+are not typed and `match` is not checked for exhaustiveness; a module's own functions
+cannot take type parameters, and a function's type cannot be written; `wyrd fmt`
 drops comments, so print to stdout rather than overwriting a file; and strings have no
 interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text
 only; a `net` grant names an exact host, with no wildcard for subdomains; proxies are
@@ -463,9 +537,7 @@ process racing it inside a granted directory. A journal is tamper-evident, not s
 it holds the secret values replay needs; and it replays on the operating system it was
 recorded on, since the real paths it records are that system's. Principal chains are
 bound by hashes, not signed, and an author is the operator's word. Authorship is on the
-record only for what came in through `wyrd admit`. And without a type checker a call's
-arity is checked when it runs, so a call that leaves off a capability no grant supplies
-fails then rather than at compile time.
+record only for what came in through `wyrd admit`.
 
 ---
 
@@ -488,6 +560,8 @@ Every milestone in [ROADMAP.md](ROADMAP.md) ends with explicit **Test** steps.
 | [DESIGN.md](DESIGN.md) | Build-facing orientation; points into the foundational spec. |
 | [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md) | **The authoritative design** — the full thesis, kernel, strata, runtime, phases, gates. |
 | [ROADMAP.md](ROADMAP.md) | The milestone plan, each milestone's acceptance test, and what has shipped. |
+| [`docs/authority-safety.md`](docs/authority-safety.md) | The authority-safety theorem, on paper: what a run's interactions with the world are contained in, a proof sketch per lemma, and the code and tests behind each. |
+| [`examples/flagship/`](examples/flagship/README.md) | The flagship demonstration: reject, revise, admit, record, replay, explain — one script, its transcript, and what it is not. |
 | [`docs/reeve.md`](docs/reeve.md) | Reeve, the first application to be built on Wyrd: its loop, architecture, guarantees, and success criteria. |
 | [`docs/`](docs/) | The foundational design suite and the architecture decision records (`docs/adr/`). |
 

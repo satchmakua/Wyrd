@@ -48,6 +48,7 @@ tmp/
 # secret and no account identifier (bench/results/README.md)
 !bench/results/learnability.public.wyj
 !bench/results/learnability-2.public.wyj
+!bench/results/learnability-3.public.wyj
 
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json

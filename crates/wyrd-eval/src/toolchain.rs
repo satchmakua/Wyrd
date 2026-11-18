@@ -65,11 +65,12 @@ fn diagnostic(d: &Diagnostic, source: &str) -> Value {
     record(fields)
 }
 
-/// `wyrd.check(source)`: `{diagnostics, holes, hole_names, definitions}` — every
-/// diagnostic with its place and repair, how many functions are still holes (`= ???`)
-/// and which, and the names the module defines. A source that does not parse reports its
-/// parse diagnostics alone, as `wyrd check` does — unless every one is a habit read as
-/// the Wyrd form it means, which leaves a tree whole enough to check.
+/// `wyrd.check(source)`: `{diagnostics, holes, hole_names, unwritten, definitions}` —
+/// every diagnostic with its place and repair, how many functions are still holes
+/// (`= ???`) and which, the functions nothing has written yet (a hole, or a signature
+/// with no body at all), and the names the module defines. A source that does not parse
+/// reports its parse diagnostics alone, as `wyrd check` does — unless every one is a
+/// habit read as the Wyrd form it means, which leaves a tree whole enough to check.
 pub(crate) fn check(source: &str) -> Value {
     let parsed = parse(source);
     let mut diagnostics = parsed.diagnostics.clone();
@@ -77,19 +78,23 @@ pub(crate) fn check(source: &str) -> Value {
         diagnostics.extend(check_module(&parsed.module).diagnostics);
         diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     }
-    let hole_names: Vec<Value> = parsed
-        .module
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Fn {
-                sig,
-                body: FnBody::Hole { .. },
-                ..
-            } => Some(Value::str(sig.name.text.as_str())),
-            _ => None,
-        })
-        .collect();
+    // The functions with a body of the given kind, by name, in source order.
+    let named = |wanted: fn(&FnBody) -> bool| -> Vec<Value> {
+        parsed
+            .module
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Fn { sig, body, .. } if wanted(body) => {
+                    Some(Value::str(sig.name.text.as_str()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let hole_names = named(|body| matches!(body, FnBody::Hole { .. }));
+    // A signature with no body is as unwritten as a hole: giving it one empties nothing.
+    let unwritten = named(|body| matches!(body, FnBody::Hole { .. } | FnBody::Signature));
     let holes = hole_names.len();
     let definitions = parsed
         .module
@@ -109,6 +114,7 @@ pub(crate) fn check(source: &str) -> Value {
             Value::int(i64::try_from(holes).unwrap_or(i64::MAX)),
         ),
         ("hole_names", Value::list(hole_names)),
+        ("unwritten", Value::list(unwritten)),
         ("definitions", Value::list(definitions)),
     ])
 }

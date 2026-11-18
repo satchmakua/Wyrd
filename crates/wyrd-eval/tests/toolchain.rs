@@ -56,6 +56,24 @@ fn check_counts_holes_and_a_clean_program_has_no_diagnostics() {
 }
 
 #[test]
+fn check_names_what_nothing_has_written_yet() {
+    // A hole and a signature with no body are both unwritten; only the first is a hole.
+    let source = "module m\nfn f() -> Int = ???\nfn g() -> Int { 1 }\nfn h() -> Int\n";
+    assert_eq!(
+        call("wyrd.check(program).get(\"unwritten\").unwrap()", source).to_string(),
+        "[\"f\", \"h\"]"
+    );
+    assert_eq!(
+        call("wyrd.check(program).get(\"hole_names\").unwrap()", source).to_string(),
+        "[\"f\"]"
+    );
+    assert_eq!(
+        call("wyrd.check(program).get(\"definitions\").unwrap()", source).to_string(),
+        "[\"f\", \"g\", \"h\"]"
+    );
+}
+
+#[test]
 fn run_returns_the_value_and_output_in_a_world_that_grants_nothing() {
     let program = "module m\nfn main() uses { io.print } {\n    io.print(\"hi\")\n    [1, 2].map(fn(x) { x * 10 })\n}\n";
     let result = call("wyrd.run(program, \"main\")", program).to_string();
@@ -81,7 +99,7 @@ fn run_returns_the_value_and_output_in_a_world_that_grants_nothing() {
 
     // A runtime error is a diagnostic too: its code, its place, and the repair the
     // runtime can name from the value it met — here, a map's method for `insert`.
-    let inserts = "module m\nfn main() -> Map {\n    var m = Map.new()\n    m = m.insert(\"a\", 1)\n    m\n}\n";
+    let inserts = "module m\nfn add(var m) {\n    m.insert(\"a\", 1)\n    m\n}\nfn main() -> Map {\n    add(Map.new())\n}\n";
     let failed = call("wyrd.run(program, \"main\")", inserts).to_string();
     assert!(failed.contains("\"code\": \"W3001\""), "{failed}");
     assert!(
@@ -89,7 +107,7 @@ fn run_returns_the_value_and_output_in_a_world_that_grants_nothing() {
         "{failed}"
     );
     assert!(failed.contains("\"replacement\": \"set\""), "{failed}");
-    assert!(failed.contains("\"line\": 4"), "{failed}");
+    assert!(failed.contains("\"line\": 3"), "{failed}");
 
     // Nothing is granted: a program that asks for a filesystem does not start.
     let wants_files =

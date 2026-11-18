@@ -53,9 +53,12 @@ pub(crate) fn check_bodies(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
         };
         let mut walker = Walker {
             scopes: vec![Vec::new()],
+            blocks: 0,
+            dropped: false,
             loops: 0,
             arms: 0,
             closures: Vec::new(),
+            each: None,
             capability_ops: &capability_ops,
             diagnostics,
         };
@@ -79,17 +82,31 @@ pub(crate) fn check_bodies(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
+/// A function literal around the point being walked: the number of scopes outside it
+/// (bindings there are what it closed over), its body, and — for a literal handed to a
+/// per-item call whose result is dropped — that call and the `for` loop it means.
+type Literal<'a> = (usize, &'a Block, Option<(Span, String)>);
+
 struct Walker<'a, 'd> {
     /// Lexical scopes, innermost last; later entries in a scope shadow earlier ones.
     scopes: Vec<Vec<(&'a str, Binding<'a>)>>,
+    /// Blocks enclosing the current point: how deep a statement here is indented, in
+    /// the canonical form, so a repair of several lines can be written at that depth.
+    blocks: usize,
+    /// Whether the value of the expression about to be walked is dropped: a statement,
+    /// a loop's body, or the last expression of a block that is itself one of those.
+    /// Read, and cleared, by the walk it is set for.
+    dropped: bool,
     /// Loops enclosing the current point, counted only within the current handler arm:
     /// an arm runs where the effect was performed, not where the loop is.
     loops: usize,
     /// Handler arms enclosing the current point.
     arms: usize,
-    /// Function literals enclosing the current point, innermost last: the number of
-    /// scopes outside each (bindings there are what it closed over), and its body.
-    closures: Vec<(usize, &'a Block)>,
+    /// Function literals enclosing the current point, innermost last.
+    closures: Vec<Literal<'a>>,
+    /// The statement being walked, if it is such a call: the literal's body and the
+    /// loop.
+    each: Option<(Span, Span, String)>,
     capability_ops: &'d BTreeSet<&'a str>,
     diagnostics: &'d mut Vec<Diagnostic>,
 }
@@ -134,7 +151,16 @@ impl<'a> Walker<'a, '_> {
         }
         let loops = std::mem::replace(&mut self.loops, 0);
         let arms = std::mem::replace(&mut self.arms, 0);
-        self.closures.push((outside, body));
+        let as_loop = match self.each.take() {
+            Some((literal, statement, written)) if literal == body.span => {
+                Some((statement, written))
+            }
+            other => {
+                self.each = other;
+                None
+            }
+        };
+        self.closures.push((outside, body, as_loop));
         self.block(body);
         self.closures.pop();
         self.arms = arms;
@@ -159,7 +185,9 @@ impl<'a> Walker<'a, '_> {
     }
 
     fn block(&mut self, block: &'a Block) {
+        let tail_dropped = std::mem::take(&mut self.dropped);
         self.scopes.push(Vec::new());
+        self.blocks += 1;
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let {
@@ -180,7 +208,7 @@ impl<'a> Walker<'a, '_> {
                     };
                     self.bind(&name.text, binding);
                 }
-                Stmt::Expr { expr, .. } => self.standalone(expr),
+                Stmt::Expr { expr, span } => self.for_effect(expr, *span),
                 Stmt::Assign { target, value, .. } => {
                     self.expr(target);
                     self.expr(value);
@@ -189,9 +217,23 @@ impl<'a> Walker<'a, '_> {
             }
         }
         if let Some(tail) = &block.tail {
-            self.standalone(tail);
+            if tail_dropped {
+                self.for_effect(tail, tail.span());
+            } else {
+                self.standalone(tail);
+            }
         }
+        self.blocks -= 1;
         self.scopes.pop();
+    }
+
+    /// An expression whose value is dropped: it is there for what it does.
+    fn for_effect(&mut self, expr: &'a Expr, span: Span) {
+        self.each = each_as_loop(expr, span, self.blocks);
+        self.dropped = true;
+        self.standalone(expr);
+        self.dropped = false;
+        self.each = None;
     }
 
     /// An expression standing alone as a statement or a block's tail. A stray `break`
@@ -207,6 +249,9 @@ impl<'a> Walker<'a, '_> {
     }
 
     fn expr(&mut self, expr: &'a Expr) {
+        // Whether this expression's value is dropped: its blocks' last expressions are
+        // then dropped too, and nothing inside it otherwise inherits that.
+        let dropped = std::mem::take(&mut self.dropped);
         match expr {
             Expr::Break { span } | Expr::Continue { span } if self.loops == 0 => {
                 self.loop_control(expr, *span, "{}");
@@ -221,7 +266,10 @@ impl<'a> Walker<'a, '_> {
                 self.try_in_arm(inner, *span);
                 self.expr(inner);
             }
-            Expr::Block { block, .. } => self.block(block),
+            Expr::Block { block, .. } => {
+                self.dropped = dropped;
+                self.block(block);
+            }
             Expr::If {
                 cond,
                 then_block,
@@ -229,14 +277,17 @@ impl<'a> Walker<'a, '_> {
                 ..
             } => {
                 self.expr(cond);
+                self.dropped = dropped;
                 self.block(then_block);
                 if let Some(other) = else_branch {
+                    self.dropped = dropped;
                     self.expr(other);
                 }
             }
             Expr::While { cond, body, .. } => {
                 self.expr(cond);
                 self.loops += 1;
+                self.dropped = true; // a loop's body is run for what it does
                 self.block(body);
                 self.loops -= 1;
             }
@@ -258,23 +309,7 @@ impl<'a> Walker<'a, '_> {
                 iter,
                 body,
                 ..
-            } => {
-                self.expr(iter);
-                self.scopes.push(Vec::new());
-                let binding = if *mutable {
-                    Binding::Mutable
-                } else {
-                    Binding::Declared {
-                        name: var.span,
-                        what: "loop variable",
-                    }
-                };
-                self.bind(&var.text, binding);
-                self.loops += 1;
-                self.block(body);
-                self.loops -= 1;
-                self.scopes.pop();
-            }
+            } => self.for_loop(var, *mutable, iter, body),
             Expr::Match {
                 scrutinee, arms, ..
             } => {
@@ -307,6 +342,27 @@ impl<'a> Walker<'a, '_> {
             }
             other => other.for_each_child(&mut |child| self.expr(child)),
         }
+    }
+
+    /// `for var in iter { body }`: the loop variable is bound for the body, which is
+    /// run for what it does.
+    fn for_loop(&mut self, var: &'a Ident, mutable: bool, iter: &'a Expr, body: &'a Block) {
+        self.expr(iter);
+        self.scopes.push(Vec::new());
+        let binding = if mutable {
+            Binding::Mutable
+        } else {
+            Binding::Declared {
+                name: var.span,
+                what: "loop variable",
+            }
+        };
+        self.bind(&var.text, binding);
+        self.loops += 1;
+        self.dropped = true;
+        self.block(body);
+        self.loops -= 1;
+        self.scopes.pop();
     }
 
     fn handler_arm(&mut self, arm: &'a HandlerArm) {
@@ -343,9 +399,9 @@ impl<'a> Walker<'a, '_> {
             return;
         };
         let name = &root.text;
-        if let Some(&(outside, body)) = self.closures.last() {
+        if let Some((outside, body, as_loop)) = self.closures.last().cloned() {
             if depth < outside {
-                return self.captured_write(target, name, via, body);
+                return self.captured_write(target, name, via, body, as_loop);
             }
         }
         let (message, description, span, replacement) = match binding {
@@ -399,10 +455,43 @@ impl<'a> Walker<'a, '_> {
 
     /// A write, inside a function literal, to a binding it closed over. The literal
     /// holds a snapshot of that value (§9.2), so the write could only ever change its
-    /// own copy; the repair makes that copy explicit, at the top of the literal's body.
-    fn captured_write(&mut self, target: &Expr, name: &str, via: Option<&str>, body: &Block) {
+    /// own copy. Where the literal is handed to a per-item call that stands alone as a
+    /// statement — `xs.map(fn(x) { sum += x })` — what was meant is a `for` loop, which
+    /// can write `sum`, and the repair is that loop. Elsewhere the repair makes the
+    /// copy explicit, at the top of the literal's body: it checks, and the write still
+    /// reaches nothing outside.
+    fn captured_write(
+        &mut self,
+        target: &Expr,
+        name: &str,
+        via: Option<&str>,
+        body: &Block,
+        as_loop: Option<(Span, String)>,
+    ) {
         let rebind = format!("var {name} = {name}");
         let after_brace = body.span.start as usize + 1;
+        // Where the repair is only the copy, the message says what does reach outside.
+        let only_a_copy = if as_loop.is_some() {
+            ""
+        } else {
+            ": it holds a copy, so give the new value back and assign it where the literal \
+             is called"
+        };
+        let (description, span, replacement) = match as_loop {
+            Some((statement, written)) => (
+                format!("walk the items with `for`, which can change `{name}`"),
+                statement,
+                written,
+            ),
+            None => (
+                format!(
+                    "make the literal's copy explicit, `{rebind}`: the write still reaches \
+                     nothing outside it"
+                ),
+                Span::new(after_brace, after_brace),
+                format!("\n{rebind}\n"),
+            ),
+        };
         let message = match via {
             Some(method) => format!(
                 "`{name}` is closed over by this function literal, and `{method}` would modify \
@@ -413,11 +502,12 @@ impl<'a> Walker<'a, '_> {
                  closes over"
             ),
         };
+        let message = format!("{message}{only_a_copy}");
         self.diagnostics.push(
             Diagnostic::error(codes::ASSIGN_TO_IMMUTABLE, message, target.span()).with_repair(
-                format!("work on a copy local to the literal: `{rebind}`"),
-                Span::new(after_brace, after_brace),
-                format!("\n{rebind}\n"),
+                description,
+                span,
+                replacement,
             ),
         );
     }
@@ -498,6 +588,63 @@ impl Walker<'_, '_> {
     }
 }
 
+/// `xs.map(fn(x) { … })` standing alone as a statement: the literal is run for each
+/// item and what the call gives back is dropped, which is a `for` loop. Gives the
+/// literal's body, the statement, and the loop, written for a statement `depth` blocks
+/// deep — unless the literal `return`s, which in a loop would leave the function
+/// around it.
+fn each_as_loop(statement: &Expr, span: Span, depth: usize) -> Option<(Span, Span, String)> {
+    let Expr::Call { callee, args, .. } = statement else {
+        return None;
+    };
+    let Expr::Field { base, field, .. } = callee.as_ref() else {
+        return None;
+    };
+    if !matches!(field.text.as_str(), "map" | "filter" | "any" | "all") {
+        return None;
+    }
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    let Expr::Closure { params, body, .. } = &arg.value else {
+        return None;
+    };
+    let [param] = params.as_slice() else {
+        return None;
+    };
+    if returns_early(body) {
+        return None;
+    }
+    let walk = Expr::For {
+        var: param.name.clone(),
+        mutable: param.mutable,
+        iter: base.clone(),
+        body: body.clone(),
+        span,
+    };
+    Some((body.span, span, format_expression(&walk, depth)))
+}
+
+/// Whether a function literal's body has a `return` of its own — one that, were the
+/// body written out as a loop's, would leave the function around the loop instead. A
+/// `return` inside a literal nested in it belongs to that literal.
+pub(crate) fn returns_early(body: &Block) -> bool {
+    fn returns(expr: &Expr) -> bool {
+        match expr {
+            Expr::Return { .. } => true,
+            Expr::Closure { .. } => false,
+            other => {
+                let mut found = false;
+                other.for_each_child(&mut |child| found |= returns(child));
+                found
+            }
+        }
+    }
+    let mut leaves = false;
+    body.for_each_expr(&mut |expr| leaves |= returns(expr));
+    leaves
+}
+
 /// Whether a pattern identifier binds a name (lowercase or `_`-prefixed) rather than
 /// naming a variant.
 pub(crate) fn is_binding_name(name: &str) -> bool {
@@ -515,6 +662,34 @@ fn place_root(target: &Expr) -> Option<&Ident> {
 
 #[cfg(test)]
 mod tests {
+    /// The `for` a per-item call means is written at the depth of the call it replaces.
+    #[test]
+    fn the_loop_repair_is_indented_as_the_statement_it_replaces() {
+        let src = "module m\nfn f(xs: List, on: Bool) -> Int {\n    var sum = 0\n    if on {\n        xs.map(fn(x) { sum += x })\n    }\n    sum\n}";
+        let parsed = wyrd_syntax::parse(src);
+        let found = crate::check_module(&parsed.module).diagnostics;
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let repair = found[0].repair.as_ref().expect("a repair");
+        assert_eq!(
+            repair.replacement,
+            "for x in xs {\n            sum += x\n        }"
+        );
+        let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+        let fixed = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+        assert_eq!(
+            fixed,
+            "module m\nfn f(xs: List, on: Bool) -> Int {\n    var sum = 0\n    if on {\n        for x in xs {\n            sum += x\n        }\n    }\n    sum\n}"
+        );
+        // And it is the canonical form already.
+        let reparsed = wyrd_syntax::parse(&fixed);
+        assert!(
+            reparsed.diagnostics.is_empty(),
+            "{:#?}",
+            reparsed.diagnostics
+        );
+        assert!(crate::check_module(&reparsed.module).diagnostics.is_empty());
+    }
+
     use wyrd_syntax::diagnostic::codes;
     use wyrd_syntax::{parse, Diagnostic};
 
@@ -672,6 +847,7 @@ fn f(r: R) {
 
     #[test]
     fn a_function_literal_cannot_change_what_it_closes_over() {
+        // Run for each item and its result dropped: what was meant is a loop.
         let src = "module m
 fn main() {
     var total = 0
@@ -681,6 +857,44 @@ fn main() {
         let diag = only(src, codes::ASSIGN_TO_IMMUTABLE);
         assert!(diag.message.contains("closed over"), "{diag:#?}");
         let fixed = repaired(src, &diag);
+        assert!(
+            fixed.contains("    for x in [1, 2] {\n        total += x\n    }\n    total"),
+            "{fixed}"
+        );
+
+        // The same call as the last thing a loop's body does is dropped as well.
+        let nested = "module m
+fn main(rows: List) {
+    var total = 0
+    for row in rows {
+        row.map(fn(x) { total += x })
+    }
+    total
+}";
+        let fixed = repaired(nested, &only(nested, codes::ASSIGN_TO_IMMUTABLE));
+        assert!(
+            fixed.contains("        for x in row {\n            total += x\n        }\n    }"),
+            "{fixed}"
+        );
+
+        // A literal kept as a value is not a loop: the repair makes its copy explicit.
+        let kept = "module m
+fn main() {
+    var total = 0
+    let add = fn(x) { total += x }
+    add(1)
+    total
+}";
+        let fixed = repaired(kept, &only(kept, codes::ASSIGN_TO_IMMUTABLE));
+        assert!(fixed.contains("var total = total"), "{fixed}");
+
+        // Nor is one whose results the function gives back.
+        let given = "module m
+fn main() -> List {
+    var total = 0
+    [1, 2].map(fn(x) { total += x })
+}";
+        let fixed = repaired(given, &only(given, codes::ASSIGN_TO_IMMUTABLE));
         assert!(fixed.contains("var total = total"), "{fixed}");
     }
 

@@ -101,3 +101,27 @@ fn spans_point_at_the_right_place() {
     let at = tok.span.locate(src);
     assert_eq!((at.line, at.col), (1, 3));
 }
+
+#[test]
+fn an_unterminated_string_ends_before_the_closers_it_never_opened() {
+    // `g("oops) }`: the `)` and `}` are the code's, and the one mistake is one
+    // diagnostic, whose repair puts the quote before them.
+    let src = "module m\nfn f() { g(\"oops) }";
+    let lexed = lex(src);
+    assert_eq!(lexed.diagnostics.len(), 1, "{:#?}", lexed.diagnostics);
+    let repair = lexed.diagnostics[0].repair.as_ref().unwrap();
+    let at = repair.span.start as usize;
+    let fixed = format!("{}{}{}", &src[..at], repair.replacement, &src[at..]);
+    assert_eq!(fixed, "module m\nfn f() { g(\"oops\") }");
+    assert!(lex(&fixed).diagnostics.is_empty());
+    // A closer the string opened itself stays in it.
+    let src = "module m\nfn f() { g(\"(see below)";
+    let lexed = lex(src);
+    let at = lexed.diagnostics[0].repair.as_ref().unwrap().span.start as usize;
+    assert_eq!(at, src.len(), "the quote goes at the end of the line");
+    // With nothing to close, the string runs to the end of its line, as before.
+    let src = "let s = \"hello world";
+    let lexed = lex(src);
+    let at = lexed.diagnostics[0].repair.as_ref().unwrap().span.start as usize;
+    assert_eq!(at, src.len());
+}

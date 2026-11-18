@@ -28,3 +28,7 @@ bench/** text eol=lf
 *.woff2 binary
 *.ttf binary
 *.pdf binary
+
+# The flagship demonstration publishes hashes and byte counts of its files in a
+# transcript: the same bytes on every checkout.
+examples/flagship/** text eol=lf

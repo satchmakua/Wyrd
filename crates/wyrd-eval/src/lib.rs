@@ -1644,6 +1644,13 @@ impl<'a> Interpreter<'a> {
             write,
         };
         self.check(id, as_written, span)?;
+        // An operation that will reach the world is held to the entry point's row
+        // before the filesystem is asked anything on its behalf, even where its path
+        // leads. One a handler answers reaches nothing itself.
+        let handled = self.has_handler(path);
+        if !handled {
+            self.reach(operation.effect, span)?;
+        }
         self.tell(path, &written, Some(id), span)?;
         // Then where it really is: a symbolic link or a `..` that leads out of the
         // granted directory is seen for what it is.
@@ -1654,10 +1661,9 @@ impl<'a> Interpreter<'a> {
             write,
         };
         self.authorize(id, access, span)?;
-        if self.has_handler(path) {
+        if handled {
             return self.perform(path, values, span);
         }
-        self.reach(operation.effect, span)?;
         if operation.name == "exists" {
             let there = self.host.fs_exists(&real);
             self.halt_check(span)?;
