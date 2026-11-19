@@ -703,6 +703,8 @@ pub struct Capability {
     /// The grant that supplies it: `--grant <grant>=…`. Also the conventional name of a
     /// parameter holding it.
     pub grant: &'static str,
+    /// What `narrow` takes by name on a value of it: `net.narrow(hosts: […])`.
+    pub narrow_by: &'static [&'static str],
     pub operations: &'static [CapabilityOperation],
     pub summary: &'static str,
 }
@@ -713,6 +715,7 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "Fs",
         grant: "fs",
+        narrow_by: &["dir"],
         summary: "files beneath the directories the operator granted",
         operations: &[
             CapabilityOperation {
@@ -752,7 +755,8 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "Net",
         grant: "net",
-        summary: "HTTP to the hosts the operator granted",
+        narrow_by: &["hosts", "methods"],
+        summary: "HTTP to the hosts the operator granted, by the methods they allowed",
         operations: &[
             CapabilityOperation {
                 name: "get",
@@ -767,12 +771,105 @@ pub const CAPABILITIES: &[Capability] = &[
                 arity: &[2, 3],
                 effect: "io.net",
                 returns: Returns::Result,
-                sig: "(Str, Str, Map[?, ?]) -> Result[Response, Str]",
-                summary: "HTTP POST of a text body to a URL, with optional headers; Ok(Response) or Err(message)",
+                sig: "(Str, ?, Map[?, ?]) -> Result[Response, Str]",
+                summary: "HTTP POST of a body to a URL — text as it is, a map or a list as JSON — with optional headers; Ok(Response) or Err(message)",
+            },
+            CapabilityOperation {
+                name: "put",
+                arity: &[2, 3],
+                effect: "io.net",
+                returns: Returns::Result,
+                sig: "(Str, ?, Map[?, ?]) -> Result[Response, Str]",
+                summary: "HTTP PUT of a body to a URL — text as it is, a map or a list as JSON — with optional headers; Ok(Response) or Err(message)",
+            },
+            CapabilityOperation {
+                name: "patch",
+                arity: &[2, 3],
+                effect: "io.net",
+                returns: Returns::Result,
+                sig: "(Str, ?, Map[?, ?]) -> Result[Response, Str]",
+                summary: "HTTP PATCH of a body to a URL — text as it is, a map or a list as JSON — with optional headers; Ok(Response) or Err(message)",
+            },
+            CapabilityOperation {
+                name: "delete",
+                arity: &[1, 2],
+                effect: "io.net",
+                returns: Returns::Result,
+                sig: "(Str, Map[?, ?]) -> Result[Response, Str]",
+                summary: "HTTP DELETE of a URL, with optional headers; Ok(Response) or Err(message)",
+            },
+        ],
+    },
+    // A model call carries no tools: what comes back is text, or data checked against
+    // a shape, and never authority (§14.5).
+    Capability {
+        name: "Model",
+        grant: "model",
+        narrow_by: &["models"],
+        summary: "calls to the models the operator granted",
+        operations: &[
+            CapabilityOperation {
+                name: "complete",
+                arity: &[1, 2, 3],
+                effect: "io.model",
+                returns: Returns::Result,
+                sig: "(Str, ?, ?) -> Result[Str, Str]",
+                summary: "ask the model for text; `system: text` says what it is told first, `max_tokens: n` caps the answer; Ok(answer), or Err(message) if it failed, declined, or was cut off",
+            },
+            CapabilityOperation {
+                name: "extract",
+                arity: &[2, 3],
+                effect: "io.model",
+                returns: Returns::Result,
+                sig: "(Str, Map[Str, ?], ?) -> Result[Map[Str, ?], Str]",
+                summary: "read fields out of a text: the shape names each field and its type (\"Str\", \"Int\", \"Float\", \"Bool\", with `?` if it may be absent; `[shape]` for a list; a map for a nested one); Ok(map) holding exactly those fields, checked, or Err(message)",
             },
         ],
     },
 ];
+
+/// The HTTP methods a `Net` can make a request with, each with the operation that
+/// makes it. A grant or a narrowing names methods from this list.
+pub const HTTP_METHODS: &[(&str, &str)] = &[
+    ("GET", "get"),
+    ("POST", "post"),
+    ("PUT", "put"),
+    ("PATCH", "patch"),
+    ("DELETE", "delete"),
+];
+
+/// The method `name` spells, in capitals, if it is one a `Net` can use.
+#[must_use]
+pub fn http_method(name: &str) -> Option<&'static str> {
+    HTTP_METHODS
+        .iter()
+        .map(|(method, _)| *method)
+        .find(|method| method.eq_ignore_ascii_case(name))
+}
+
+/// A provider of models the toolchain knows how to speak to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Provider {
+    /// Its name in a grant: `--grant model=<name>/<model id>`.
+    pub name: &'static str,
+    /// Where its calls go, unless the operator says otherwise
+    /// (`--grant model.endpoint=<name>=<url>`).
+    pub endpoint: &'static str,
+    pub summary: &'static str,
+}
+
+/// The providers. One, so far: its name also says how a call is written on the wire.
+pub const PROVIDERS: &[Provider] = &[Provider {
+    name: "anthropic",
+    endpoint: "https://api.anthropic.com/v1/messages",
+    summary: "the Messages API",
+}];
+
+/// The provider called `name`, if the toolchain speaks to it.
+#[must_use]
+pub fn provider(name: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.name == name)
+}
 
 /// The prelude capability called `name`, if there is one.
 #[must_use]
@@ -803,7 +900,7 @@ pub const RECORDS: &[Record] = &[
     },
     Record {
         name: "RootCaps",
-        fields: &[("fs", "Fs"), ("net", "Net")],
+        fields: &[("fs", "Fs"), ("net", "Net"), ("model", "Model")],
         summary: "every prelude capability, each limited to what the operator granted",
     },
 ];

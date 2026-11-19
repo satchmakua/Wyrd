@@ -1,0 +1,59 @@
+// issues: a capability a module declares, narrowed by what it may be given.
+//
+//     wyrd run examples/issues.wy \
+//         --grant net=api.github.com --grant net.methods=GET,POST \
+//         --grant Issues.repo=satchel/wyrd \
+//         --credential authorization@api.github.com=GITHUB_AUTH
+//
+// `Issues` is this module's own capability: an interface the broker governs and a
+// handler implements, here over a `Net`. `triage` holds an `Issues` and nothing else,
+// so it can do to a repository only what `Issues` has an operation for.
+//
+// Which repository is the operator's to say: `--grant Issues.repo=satchel/wyrd` hands
+// `main` an `Issues` that may be given that `repo` and no other, and the `Net`
+// beneath it may only GET and POST. A program can narrow what it holds the same way
+// (`issues.narrow(repo: "…")`) and can never widen it. An argument is compared
+// exactly, so no other spelling of a repository gets through, and an operation that
+// takes no `repo` at all is refused, since it could not be held to one.
+//
+// (`GITHUB_AUTH` holds the whole header: `Bearer <token>`. `--env ISSUES_API=<url>`
+// points the same program at another server, and `--env ISSUES_REPO=<owner>/<name>` at
+// another repository — which the grant then has to allow.)
+
+module issues
+
+capability Issues {
+    fn list(self, repo: Str) -> Result uses { io.net }
+    fn label(self, repo: Str, number: Int, label: Str) -> Result uses { io.net }
+    fn comment(self, repo: Str, number: Int, body: Str) -> Result uses { io.net }
+    fn close(self, repo: Str, number: Int) -> Result uses { io.net }
+}
+
+fn triage(issues: Issues, repo: Str) -> Result uses { io.net, io.print } {
+    let open = json.parse(issues.list(repo)?.body)?
+    for issue in open {
+        let number = issue.get_or("number", 0)
+        let title = issue.get_or("title", "")
+        if title.lower().contains("crash") {
+            issues.label(repo, number, "bug")?
+            issues.comment(repo, number, "Thanks. Labelled as a bug.")?
+            io.print("#" ++ number ++ " " ++ title ++ ": labelled bug")
+        } else {
+            io.print("#" ++ number ++ " " ++ title ++ ": left as it is")
+        }
+    }
+    Ok(open.len())
+}
+
+fn main(net: Net, issues: Issues) -> Result uses { io.net, io.print, env } {
+    let api = env.get("ISSUES_API").unwrap_or("https://api.github.com")
+    let repo = env.get("ISSUES_REPO").unwrap_or("satchel/wyrd")
+    // What `Issues` means. Each operation is one request, and this is the only place
+    // a URL is built. The broker has admitted the operation before an arm runs.
+    handle triage(issues, repo) {
+        Issues.list(repo) -> resume(net.get(api ++ "/repos/" ++ repo ++ "/issues")),
+        Issues.label(repo, number, label) -> resume(net.post(api ++ "/repos/" ++ repo ++ "/issues/" ++ number ++ "/labels", Map.from([["labels", [label]]]))),
+        Issues.comment(repo, number, body) -> resume(net.post(api ++ "/repos/" ++ repo ++ "/issues/" ++ number ++ "/comments", Map.from([["body", body]]))),
+        Issues.close(repo, number) -> resume(net.patch(api ++ "/repos/" ++ repo ++ "/issues/" ++ number, Map.from([["state", "closed"]]))),
+    }
+}

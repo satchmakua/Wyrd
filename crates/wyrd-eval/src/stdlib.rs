@@ -592,6 +592,12 @@ fn from_json(json: serde_json::Value) -> Value {
     }
 }
 
+/// A value as compact JSON text: what a request sends for a map or a list.
+pub(crate) fn json_of(value: &Value) -> Result<String, EvalError> {
+    serde_json::to_string(&to_json(value)?)
+        .map_err(|e| error(format!("cannot encode as JSON: {e}")))
+}
+
 fn json_text(value: &Value, pretty: bool) -> Outcome {
     let json = to_json(value)?;
     let text = if pretty {

@@ -24,13 +24,15 @@
 
 mod fs;
 mod http;
+mod model;
 
 pub use http::{Credential, DEFAULT_TIMEOUT};
+pub use model::DEFAULT_MODEL_TIMEOUT;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wyrd_eval::{Host, HttpRequest, HttpResponse};
+use wyrd_eval::{Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall};
 
 /// The real world: this machine's filesystem, the network, the process environment,
 /// and the system clock.
@@ -39,6 +41,8 @@ pub struct RealHost {
     /// Where relative paths start.
     cwd: PathBuf,
     agent: ureq::Agent,
+    /// The same client with a model call's patience: an answer may be long in coming.
+    model_agent: ureq::Agent,
     /// Secrets attached to requests to the services they are for; never shown to the
     /// program.
     credentials: Vec<Credential>,
@@ -60,6 +64,7 @@ impl RealHost {
         RealHost {
             cwd: dir.into(),
             agent: http::agent(DEFAULT_TIMEOUT),
+            model_agent: http::agent(DEFAULT_MODEL_TIMEOUT),
             credentials: Vec::new(),
         }
     }
@@ -69,6 +74,14 @@ impl RealHost {
     #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.agent = http::agent(timeout);
+        self
+    }
+
+    /// How long one model call may take, connecting to the last byte, in place of
+    /// [`DEFAULT_MODEL_TIMEOUT`].
+    #[must_use]
+    pub fn with_model_timeout(mut self, timeout: Duration) -> Self {
+        self.model_agent = http::agent(timeout);
         self
     }
 
@@ -107,6 +120,14 @@ impl Host for RealHost {
 
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         http::request(&self.agent, request, &self.credentials)
+    }
+
+    /// One request to the endpoint the call names, written as its provider's API
+    /// takes it. The credential for that endpoint is attached as for any request.
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        let request = model::request(call)?;
+        let response = http::request(&self.model_agent, &request, &self.credentials)?;
+        model::answer(&response)
     }
 
     fn env(&mut self, name: &str) -> Option<String> {

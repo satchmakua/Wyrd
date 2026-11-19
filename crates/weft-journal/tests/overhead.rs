@@ -40,7 +40,9 @@ use std::time::{Duration, Instant};
 
 use weft_host::RealHost;
 use weft_journal::{Clock, Recorder, Recording};
-use wyrd_eval::{run_in_world, Grants, Host, HttpRequest, HttpResponse, RunConfig};
+use wyrd_eval::{
+    run_in_world, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, RunConfig,
+};
 use wyrd_syntax::{parse, Module};
 
 const COUNT: usize = 2000;
@@ -128,6 +130,10 @@ impl Host for Memory {
             ],
             body,
         })
+    }
+
+    fn model(&mut self, _call: &ModelCall) -> Result<ModelAnswer, String> {
+        Err("no model here".to_string())
     }
 
     fn env(&mut self, _name: &str) -> Option<String> {

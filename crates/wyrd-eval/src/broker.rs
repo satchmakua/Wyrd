@@ -10,7 +10,9 @@
 //!
 //! - **Attenuation** — [`Broker::narrow`], [`Broker::confine`], and
 //!   [`Broker::read_only`] derive a *strictly weaker* capability: to fewer hosts, to a
-//!   directory, without writing.
+//!   directory, without writing. [`Broker::narrow_methods`] and
+//!   [`Broker::narrow_args`] narrow by what an operation may be given rather than
+//!   where it reaches: which HTTP methods, and which values of a named argument.
 //! - **Metering** — [`Broker::meter`] attaches a budget consumed at use. Spend is not
 //!   an effect; it is a metered facet of the capability that authorizes the spending.
 //! - **Revocation** — [`Broker::revoke`] kills a capability *and its whole subtree*,
@@ -27,7 +29,7 @@
 //! The broker does no I/O. It is told the *real* location a path names (see
 //! [`crate::host::Host::fs_resolve`]) and compares paths.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// A handle into [`Broker`] state.
@@ -61,6 +63,52 @@ impl Root {
     }
 }
 
+/// A value an argument may be narrowed to. It is compared exactly, kind and all: the
+/// text `"7"` is not the number `7`, and no other spelling of a value equals it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Exact {
+    Str(String),
+    Int(i64),
+    Bool(bool),
+}
+
+impl std::fmt::Display for Exact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Exact::Str(text) => write!(f, "{text:?}"),
+            Exact::Int(number) => write!(f, "{number}"),
+            Exact::Bool(flag) => write!(f, "{flag}"),
+        }
+    }
+}
+
+/// What an operation was given for one of its parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Given {
+    /// A value an argument can be narrowed to.
+    Value(Exact),
+    /// A value of another kind, named: `a List`. No narrowing admits it.
+    Other(String),
+    /// No argument at all.
+    Nothing,
+}
+
+impl std::fmt::Display for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Given::Value(value) => write!(f, "{value}"),
+            Given::Other(kind) => write!(f, "{kind}"),
+            Given::Nothing => f.write_str("nothing"),
+        }
+    }
+}
+
+/// The values a parameter is narrowed to, as a message lists them.
+fn any_of(allowed: &BTreeSet<Exact>) -> String {
+    let listed: Vec<String> = allowed.iter().map(ToString::to_string).collect();
+    listed.join(" or ")
+}
+
 /// One capability's own restriction on what it may reach.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Limit {
@@ -70,6 +118,14 @@ pub enum Limit {
     Roots(Vec<Root>),
     /// No writing.
     ReadOnly,
+    /// Only these models, each written `provider/id`.
+    Models(BTreeSet<String>),
+    /// Only these HTTP methods, in capitals.
+    Methods(BTreeSet<String>),
+    /// Only operations given these arguments: for each parameter named, one of the
+    /// values listed. An operation that does not take the parameter is not admitted,
+    /// because it cannot be held to it.
+    Args(BTreeMap<String, BTreeSet<Exact>>),
 }
 
 /// What an operation reaches for, which the broker checks against the capability.
@@ -93,6 +149,16 @@ pub enum Access<'a> {
         real: &'a Path,
         written: &'a str,
         write: bool,
+    },
+    /// A model, as `provider/id`.
+    Model { id: &'a str },
+    /// The method of an HTTP request, in capitals.
+    Method { method: &'a str },
+    /// What an operation of a capability a module declares was given: its parameters
+    /// in the order it declares them, each with its argument.
+    Args {
+        operation: &'a str,
+        given: &'a [(&'a str, Given)],
     },
 }
 
@@ -124,13 +190,205 @@ pub enum Denial {
     },
     /// The capability was made read-only.
     ReadOnly { name: String, path: String },
-    /// The capability's budget is exhausted.
-    BudgetExhausted { name: String },
+    /// The capability's budget is exhausted. `granted` says whether the budget is one
+    /// the operator set.
+    BudgetExhausted { name: String, granted: bool },
     /// The capability does not declare this operation.
     UnknownOperation { name: String, operation: String },
+    /// The model is outside what the capability may call. `granted` says whether the
+    /// limit that refused it is the operator's grant.
+    ModelNotAllowed {
+        name: String,
+        model: String,
+        allowed: Vec<String>,
+        granted: bool,
+    },
+    /// A budget of tokens or of money does not cover the most this call could take.
+    /// `needs` and `left` are tokens, or nanodollars. `granted` says whether the budget
+    /// is one the operator set.
+    OverBudget {
+        name: String,
+        money: bool,
+        needs: u64,
+        left: u64,
+        granted: bool,
+    },
+    /// The capability has a budget of money, and the operator gave no price for the
+    /// model, so what a call could cost cannot be known.
+    Unpriced { name: String, model: String },
+    /// The capability may call several models, and a call goes to one: the broker
+    /// does not choose for the program.
+    SeveralModels { name: String, models: Vec<String> },
+    /// The request's method is outside what the capability may use.
+    MethodNotAllowed {
+        name: String,
+        method: String,
+        allowed: Vec<String>,
+        granted: bool,
+    },
+    /// An argument is not one the capability was narrowed to.
+    ArgNotAllowed {
+        name: String,
+        operation: String,
+        parameter: String,
+        /// Boxed, so that a denial stays small enough to pass around.
+        given: Box<Given>,
+        /// The values it was narrowed to, as a message lists them.
+        allowed: String,
+        granted: bool,
+    },
+    /// The capability is narrowed by a parameter this operation does not take, so the
+    /// operation cannot be held to it.
+    ArgNotTaken {
+        name: String,
+        operation: String,
+        parameter: String,
+        granted: bool,
+    },
+    /// On a capability narrowed by argument, an argument was named for one parameter
+    /// and put in another's place. What the broker judges by name has to be what the
+    /// operation receives by position.
+    ArgOutOfPlace {
+        name: String,
+        operation: String,
+        argument: String,
+        /// Where it was put: "in the place of `repo`".
+        place: String,
+    },
+}
+
+/// The limit that refused an operation, as data: which capability, what kind of limit,
+/// who set it, what it allows, and what was asked of it. A report carries this beside
+/// the sentence, so that a tool reading a refusal does not have to parse one (§16.5).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Refused {
+    pub capability: String,
+    /// `host`, `path`, `read-only`, `model`, `method`, `argument`, `budget`,
+    /// `revoked`, or `operation`.
+    pub limit: &'static str,
+    /// Who set it: `operator`, for a grant, or `program`, for a narrowing or a budget
+    /// of its own.
+    pub set_by: &'static str,
+    /// What the limit allows, as it was written.
+    pub allows: Vec<String>,
+    /// What was asked for.
+    pub asked: String,
 }
 
 impl Denial {
+    /// The limit that refused, as data.
+    #[must_use]
+    pub fn refused(&self) -> Refused {
+        let (limit, granted) = self.limit();
+        let (allows, asked) = self.asked();
+        Refused {
+            capability: self.capability().to_string(),
+            limit,
+            set_by: if granted { "operator" } else { "program" },
+            allows,
+            asked,
+        }
+    }
+
+    /// The capability that refused.
+    fn capability(&self) -> &str {
+        match self {
+            Denial::Revoked { name }
+            | Denial::HostNotAllowed { name, .. }
+            | Denial::PathNotAllowed { name, .. }
+            | Denial::ReadOnly { name, .. }
+            | Denial::BudgetExhausted { name, .. }
+            | Denial::UnknownOperation { name, .. }
+            | Denial::ModelNotAllowed { name, .. }
+            | Denial::OverBudget { name, .. }
+            | Denial::Unpriced { name, .. }
+            | Denial::SeveralModels { name, .. }
+            | Denial::MethodNotAllowed { name, .. }
+            | Denial::ArgNotAllowed { name, .. }
+            | Denial::ArgNotTaken { name, .. }
+            | Denial::ArgOutOfPlace { name, .. } => name,
+        }
+    }
+
+    /// What kind of limit refused, and whether the operator set it.
+    fn limit(&self) -> (&'static str, bool) {
+        match self {
+            Denial::Revoked { .. } => ("revoked", false),
+            Denial::HostNotAllowed { granted, .. } => ("host", *granted),
+            Denial::PathNotAllowed { granted, .. } => ("path", *granted),
+            Denial::ReadOnly { .. } => ("read-only", false),
+            Denial::BudgetExhausted { granted, .. } | Denial::OverBudget { granted, .. } => {
+                ("budget", *granted)
+            }
+            Denial::Unpriced { .. } => ("budget", false),
+            Denial::UnknownOperation { .. } => ("operation", false),
+            Denial::ModelNotAllowed { granted, .. } => ("model", *granted),
+            Denial::SeveralModels { .. } => ("model", false),
+            Denial::MethodNotAllowed { granted, .. } => ("method", *granted),
+            Denial::ArgNotAllowed { granted, .. } | Denial::ArgNotTaken { granted, .. } => {
+                ("argument", *granted)
+            }
+            Denial::ArgOutOfPlace { .. } => ("argument", false),
+        }
+    }
+
+    /// What the limit allows, as it was written, and what was asked of it.
+    fn asked(&self) -> (Vec<String>, String) {
+        match self {
+            Denial::Revoked { .. } => (Vec::new(), String::new()),
+            Denial::HostNotAllowed { host, allowed, .. } => (allowed.clone(), host.clone()),
+            Denial::PathNotAllowed { path, allowed, .. } => (allowed.clone(), path.clone()),
+            Denial::ReadOnly { path, .. } => (Vec::new(), path.clone()),
+            Denial::BudgetExhausted { .. } => (Vec::new(), "one use".to_string()),
+            Denial::UnknownOperation { operation, .. } => (Vec::new(), operation.clone()),
+            Denial::ModelNotAllowed { model, allowed, .. } => (allowed.clone(), model.clone()),
+            Denial::SeveralModels { models, .. } => (models.clone(), String::new()),
+            Denial::OverBudget {
+                money, needs, left, ..
+            } => {
+                let amount = |n: u64| {
+                    if *money {
+                        crate::host::dollars(n)
+                    } else {
+                        format!("{n} tokens")
+                    }
+                };
+                // What is left is rounded down and what was asked up, as in the message.
+                let asked = if *money {
+                    needs.saturating_add(999)
+                } else {
+                    *needs
+                };
+                (vec![amount(*left)], amount(asked))
+            }
+            Denial::Unpriced { model, .. } => (Vec::new(), model.clone()),
+            Denial::MethodNotAllowed {
+                method, allowed, ..
+            } => (allowed.clone(), method.clone()),
+            Denial::ArgNotAllowed {
+                operation,
+                parameter,
+                given,
+                allowed,
+                ..
+            } => (
+                vec![format!("{parameter}: {allowed}")],
+                format!("{operation}({parameter}: {given})"),
+            ),
+            Denial::ArgNotTaken {
+                operation,
+                parameter,
+                ..
+            } => (vec![parameter.clone()], operation.clone()),
+            Denial::ArgOutOfPlace {
+                operation,
+                argument,
+                place,
+                ..
+            } => (Vec::new(), format!("{operation}({argument}: … {place})")),
+        }
+    }
+
     /// The grant that would permit what was refused, when it was the operator's grant
     /// that refused it. Granting it is the operator's decision; this names the flag.
     #[must_use]
@@ -149,6 +407,63 @@ impl Denial {
             } => {
                 let kind = if *write { "fs.write" } else { "fs.read" };
                 Some(format!("--grant {kind}={path}"))
+            }
+            Denial::ModelNotAllowed {
+                model,
+                granted: true,
+                ..
+            } if model.is_empty() => Some("--grant model=<provider>/<id>".to_string()),
+            Denial::ModelNotAllowed {
+                model,
+                granted: true,
+                ..
+            } => Some(format!("--grant model={model}")),
+            Denial::Unpriced { model, .. } => Some(format!(
+                "--grant model.price={model}=<dollars per million input tokens>:<per million output tokens>"
+            )),
+            Denial::MethodNotAllowed {
+                method,
+                allowed,
+                granted: true,
+                ..
+            } => {
+                let mut methods = allowed.clone();
+                methods.push(method.clone());
+                Some(format!("--grant net.methods={}", methods.join(",")))
+            }
+            Denial::ArgNotAllowed {
+                name,
+                parameter,
+                given,
+                granted: true,
+                ..
+            } => match given.as_ref() {
+                Given::Value(Exact::Str(text)) => Some(format!("--grant {name}.{parameter}={text}")),
+                Given::Value(other) => Some(format!("--grant {name}.{parameter}={other}")),
+                Given::Other(_) | Given::Nothing => None,
+            },
+            // A budget the operator set is the operator's to raise.
+            Denial::BudgetExhausted {
+                name,
+                granted: true,
+            } => {
+                let scope = if name == "Net" { "requests" } else { "calls" };
+                Some(format!(
+                    "--grant {}.{scope}=<a larger budget>",
+                    name.to_lowercase()
+                ))
+            }
+            Denial::OverBudget {
+                name,
+                money,
+                granted: true,
+                ..
+            } => {
+                let scope = if *money { "usd" } else { "tokens" };
+                Some(format!(
+                    "--grant {}.{scope}=<a larger budget>",
+                    name.to_lowercase()
+                ))
             }
             _ => None,
         }
@@ -215,13 +530,227 @@ impl std::fmt::Display for Denial {
                 f,
                 "capability `{name}` is read-only and does not authorize writing `{path}`"
             ),
-            Denial::BudgetExhausted { name } => {
+            Denial::BudgetExhausted {
+                name,
+                granted: true,
+            } => write!(f, "this run's budget for `{name}` is exhausted"),
+            Denial::BudgetExhausted { name, .. } => {
                 write!(f, "capability `{name}` has exhausted its budget")
             }
+            Denial::MethodNotAllowed { .. }
+            | Denial::ArgNotAllowed { .. }
+            | Denial::ArgOutOfPlace { .. }
+            | Denial::ArgNotTaken { .. } => f.write_str(&self.of_what_was_given()),
             Denial::UnknownOperation { name, operation } => {
                 write!(f, "capability `{name}` has no operation `{operation}`")
             }
+            Denial::ModelNotAllowed { .. }
+            | Denial::OverBudget { .. }
+            | Denial::Unpriced { .. }
+            | Denial::SeveralModels { .. } => f.write_str(&self.of_a_model()),
         }
+    }
+}
+
+impl Denial {
+    /// A refusal of what an operation was given — its method, or an argument — in
+    /// words; nothing, for a refusal of anything else.
+    fn of_what_was_given(&self) -> String {
+        match self {
+            Denial::MethodNotAllowed {
+                name,
+                method,
+                allowed,
+                granted,
+            } => {
+                let (whose, list) = if *granted {
+                    ("this run's grant of", "granted")
+                } else {
+                    ("capability", "allowed")
+                };
+                format!(
+                    "{whose} `{name}` does not authorize `{method}` requests ({list}: {})",
+                    allowed.join(", ")
+                )
+            }
+            Denial::ArgNotAllowed {
+                name,
+                operation,
+                parameter,
+                given,
+                allowed,
+                granted,
+            } => {
+                let whose = if *granted {
+                    format!("this run's grant of `{name}` is for")
+                } else {
+                    format!("capability `{name}` is narrowed to")
+                };
+                format!(
+                    "{whose} `{parameter}: {allowed}`, and `{operation}` was given \
+                     `{parameter}: {given}`"
+                )
+            }
+            Denial::ArgOutOfPlace {
+                name,
+                operation,
+                argument,
+                place,
+            } => format!(
+                "capability `{name}` is narrowed by argument, and `{operation}` was given \
+                 `{argument}:` {place}: each argument has to be where its parameter is, so \
+                 that what is judged is what the operation receives"
+            ),
+            Denial::ArgNotTaken {
+                name,
+                operation,
+                parameter,
+                granted,
+            } => {
+                let whose = if *granted {
+                    format!("this run's grant of `{name}` is narrowed by")
+                } else {
+                    format!("capability `{name}` is narrowed by")
+                };
+                format!(
+                    "{whose} `{parameter}`, and `{operation}` takes no `{parameter}`, so it \
+                     cannot be held to that"
+                )
+            }
+            _ => String::new(),
+        }
+    }
+
+    /// A refusal of a model call, in words; nothing, for a refusal of anything else.
+    fn of_a_model(&self) -> String {
+        match self {
+            Denial::ModelNotAllowed {
+                name,
+                allowed,
+                granted: true,
+                ..
+            } if allowed.is_empty() => format!("this run was not granted `{name}`"),
+            Denial::ModelNotAllowed { name, allowed, .. } if allowed.is_empty() => {
+                format!("capability `{name}` was narrowed to no model")
+            }
+            Denial::ModelNotAllowed {
+                name,
+                model,
+                allowed,
+                granted,
+            } => {
+                let (whose, list) = if *granted {
+                    ("this run's grant of", "granted")
+                } else {
+                    ("capability", "allowed")
+                };
+                format!(
+                    "{whose} `{name}` does not authorize the model `{model}` ({list}: {})",
+                    allowed.join(", ")
+                )
+            }
+            Denial::OverBudget {
+                name,
+                money: false,
+                needs,
+                left,
+                granted,
+            } => format!(
+                "{} has {left} tokens left of its budget, and this call could take {needs}: \
+                 its prompt at a token a byte, and the most its answer may be",
+                whose_budget(name, *granted)
+            ),
+            // What is left is rounded down and what the call could cost up, so the two
+            // never read the same.
+            Denial::OverBudget {
+                name,
+                needs,
+                left,
+                granted,
+                ..
+            } => format!(
+                "{} has {} left of its budget, and this call could cost {}: its prompt at a \
+                 token a byte, and the most its answer may be",
+                whose_budget(name, *granted),
+                crate::host::dollars(*left),
+                crate::host::dollars(needs.saturating_add(999))
+            ),
+            Denial::Unpriced { name, model } => format!(
+                "capability `{name}` has a budget in dollars, and no price was given for \
+                 `{model}`, so what a call could cost is not known"
+            ),
+            Denial::SeveralModels { name, models } => format!(
+                "capability `{name}` may call {} models ({}), and a call goes to one: narrow \
+                 it to that one first, as `model.narrow(models: [\"{}\"])`",
+                models.len(),
+                models.join(", "),
+                models.first().map_or("", String::as_str)
+            ),
+            _ => String::new(),
+        }
+    }
+}
+
+/// A host that a limit on hosts does not admit, as a refusal names it: the narrowest
+/// grant that would admit it — with its port when that is not a web default, or when
+/// the limit is already port-specific for that host. Nothing, if the limit admits it.
+fn host_outside(allowed: &BTreeSet<String>, host: &str, port: Option<u16>) -> Option<String> {
+    let with_port = port.map(|p| format!("{host}:{p}"));
+    if allowed.contains(host) || with_port.as_ref().is_some_and(|hp| allowed.contains(hp)) {
+        return None;
+    }
+    let specific = allowed.iter().any(|a| {
+        a.rsplit_once(':')
+            .is_some_and(|(h, p)| h == host && p.chars().all(|c| c.is_ascii_digit()))
+    });
+    let unusual = port.is_some_and(|p| !matches!(p, 80 | 443));
+    Some(match with_port {
+        Some(with_port) if specific || unusual => with_port,
+        _ => host.to_string(),
+    })
+}
+
+/// The first parameter a limit names that an operation was not given an allowed value
+/// for, as a denial: a value outside the limit, or no such parameter at all.
+fn args_denial(
+    limits: &BTreeMap<String, BTreeSet<Exact>>,
+    operation: &str,
+    given: &[(&str, Given)],
+    name: &str,
+    granted: bool,
+) -> Option<Denial> {
+    for (parameter, allowed) in limits {
+        match given.iter().find(|(passed, _)| passed == parameter) {
+            None => {
+                return Some(Denial::ArgNotTaken {
+                    name: name.to_string(),
+                    operation: operation.to_string(),
+                    parameter: parameter.clone(),
+                    granted,
+                })
+            }
+            Some((_, Given::Value(value))) if allowed.contains(value) => {}
+            Some((_, given)) => {
+                return Some(Denial::ArgNotAllowed {
+                    name: name.to_string(),
+                    operation: operation.to_string(),
+                    parameter: parameter.clone(),
+                    given: Box::new(given.clone()),
+                    allowed: any_of(allowed),
+                    granted,
+                })
+            }
+        }
+    }
+    None
+}
+
+/// Whose budget a refusal is about: the program's own, or one the operator set.
+fn whose_budget(name: &str, granted: bool) -> String {
+    if granted {
+        format!("this run's grant of `{name}`")
+    } else {
+        format!("capability `{name}`")
     }
 }
 
@@ -237,6 +766,12 @@ struct CapState {
     remaining: Option<u64>,
     /// The budget it was metered with, for describing how it came to be.
     budget: Option<u64>,
+    /// Remaining tokens; `None` means no budget of tokens.
+    tokens: Option<u64>,
+    /// Remaining money, in nanodollars; `None` means no budget of money.
+    money: Option<u64>,
+    /// The budgets of tokens and money it was metered with.
+    spend: (Option<u64>, Option<u64>),
     revoked: bool,
     /// The capability this was derived from, if any — the derivation chain.
     parent: Option<CapId>,
@@ -256,23 +791,60 @@ impl CapState {
         match (self.parent, &self.limit) {
             (None, _) if !self.granted => format!("`{name}` minted for the entry point"),
             (None, None) => format!("`{name}` granted in full"),
-            (None, Some(Limit::Hosts(allowed))) if allowed.is_empty() => {
+            (None, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) if allowed.is_empty() => {
                 format!("`{name}` not granted")
             }
             (None, Some(Limit::Roots(roots))) if roots.is_empty() => {
                 format!("`{name}` not granted")
             }
-            (None, Some(Limit::Hosts(allowed))) => {
+            (None, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) => {
                 format!("`{name}` granted for {}", hosts(allowed))
             }
             (None, Some(Limit::Roots(roots))) => format!("`{name}` granted for {}", places(roots)),
-            (_, Some(Limit::Hosts(allowed))) => format!("narrowed to {}", hosts(allowed)),
+            (_, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) => {
+                format!("narrowed to {}", hosts(allowed))
+            }
             (_, Some(Limit::Roots(roots))) => format!("confined to {}", places(roots)),
             (_, Some(Limit::ReadOnly)) => "made read-only".to_string(),
-            (_, None) => match self.budget {
-                Some(budget) => format!("metered to {budget} uses"),
-                None => "derived".to_string(),
-            },
+            (_, Some(Limit::Methods(allowed))) => {
+                format!("{} {}", self.narrowing(), hosts(allowed))
+            }
+            (_, Some(Limit::Args(limits))) => {
+                let each: Vec<String> = limits
+                    .iter()
+                    .map(|(parameter, allowed)| format!("{parameter}: {}", any_of(allowed)))
+                    .collect();
+                format!("{} {}", self.narrowing(), each.join(", "))
+            }
+            (_, None) => {
+                let mut budgets = Vec::new();
+                if let Some(uses) = self.budget {
+                    budgets.push(format!("{uses} uses"));
+                }
+                if let Some(tokens) = self.spend.0 {
+                    budgets.push(format!("{tokens} tokens"));
+                }
+                if let Some(money) = self.spend.1 {
+                    budgets.push(crate::host::dollars(money));
+                }
+                if budgets.is_empty() {
+                    "derived".to_string()
+                } else if self.granted {
+                    format!("limited by the operator to {}", budgets.join(", "))
+                } else {
+                    format!("metered to {}", budgets.join(", "))
+                }
+            }
+        }
+    }
+
+    /// How a narrowing reads, by whose it is: the program's, or one the operator made
+    /// before the program had the capability.
+    fn narrowing(&self) -> &'static str {
+        if self.granted {
+            "limited by the operator to"
+        } else {
+            "narrowed to"
         }
     }
 }
@@ -304,6 +876,9 @@ impl Broker {
             granted,
             remaining: None,
             budget: None,
+            tokens: None,
+            money: None,
+            spend: (None, None),
             revoked: false,
             parent: None,
         });
@@ -318,6 +893,9 @@ impl Broker {
             granted: false,
             remaining,
             budget: remaining,
+            tokens: None,
+            money: None,
+            spend: (None, None),
             revoked: false,
             parent: Some(id),
         });
@@ -381,6 +959,185 @@ impl Broker {
         self.derive(id, None, Some(requests))
     }
 
+    /// Derive a capability restricted to these HTTP methods. The parent's limits still
+    /// apply, so naming a method the parent cannot use gains nothing.
+    pub fn narrow_methods(&mut self, id: CapId, methods: &[String]) -> CapId {
+        let methods = methods.iter().map(|m| m.to_ascii_uppercase()).collect();
+        self.derive(id, Some(Limit::Methods(methods)), None)
+    }
+
+    /// Derive a capability restricted by what its operations may be given: for each
+    /// parameter named, only the values listed. The parent's limits still apply.
+    pub fn narrow_args(&mut self, id: CapId, args: BTreeMap<String, BTreeSet<Exact>>) -> CapId {
+        self.derive(id, Some(Limit::Args(args)), None)
+    }
+
+    /// Say that a derived capability's limit or budget is the operator's: one the run
+    /// was started with, set before the program held anything. A refusal by it then
+    /// names the flag, as a refusal by any grant does.
+    pub fn by_operator(&mut self, id: CapId) {
+        if let Some(cap) = self.caps.get_mut(id) {
+            cap.granted = true;
+        }
+    }
+
+    /// Whether any limit on the capability's chain is over arguments.
+    #[must_use]
+    pub fn narrowed_by_argument(&self, id: CapId) -> bool {
+        self.chain(id)
+            .any(|(_, cap)| matches!(cap.limit, Some(Limit::Args(_))))
+    }
+
+    /// Derive a capability restricted to `models`, each `provider/id`. The parent's
+    /// limits still apply, so naming a model the parent cannot call gains nothing.
+    pub fn narrow_models(&mut self, id: CapId, models: &[String]) -> CapId {
+        let models = models.iter().cloned().collect();
+        self.derive(id, Some(Limit::Models(models)), None)
+    }
+
+    /// Derive a capability with budgets of uses, of tokens, and of money in
+    /// nanodollars: whichever are given. The parent's budgets still apply: every
+    /// budget on the chain has to cover a call, and every one is charged for it.
+    pub fn meter_spend(
+        &mut self,
+        id: CapId,
+        uses: Option<u64>,
+        tokens: Option<u64>,
+        nanodollars: Option<u64>,
+    ) -> CapId {
+        let derived = self.derive(id, None, uses);
+        let cap = &mut self.caps[derived];
+        cap.tokens = tokens;
+        cap.money = nanodollars;
+        cap.spend = (tokens, nanodollars);
+        derived
+    }
+
+    /// The models a capability may call: the ones every limit on its chain names.
+    #[must_use]
+    pub fn models(&self, id: CapId) -> Vec<String> {
+        let mut limits = self.chain(id).filter_map(|(_, cap)| match &cap.limit {
+            Some(Limit::Models(models)) => Some(models),
+            _ => None,
+        });
+        let Some(nearest) = limits.next() else {
+            return Vec::new();
+        };
+        let above: Vec<&BTreeSet<String>> = limits.collect();
+        nearest
+            .iter()
+            .filter(|model| above.iter().all(|limit| limit.contains(*model)))
+            .cloned()
+            .collect()
+    }
+
+    /// The one model a call on this capability goes to. A program says which by
+    /// narrowing, and the operator by granting one; the broker never chooses.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Denial`] saying why there is no one model: the capability is
+    /// revoked, a limit on its chain refuses what it was narrowed to, or it may call
+    /// several.
+    pub fn model_for(&self, id: CapId) -> Result<String, Denial> {
+        let mut models = self.models(id);
+        if models.len() > 1 {
+            return Err(Denial::SeveralModels {
+                name: self.name_of(id).to_string(),
+                models,
+            });
+        }
+        if let Some(model) = models.pop() {
+            self.check(id, Access::Model { id: &model })?;
+            return Ok(model);
+        }
+        // None: say which limit refuses what the nearest one names.
+        let named = self
+            .chain(id)
+            .find_map(|(_, cap)| match &cap.limit {
+                Some(Limit::Models(models)) => models.iter().next().cloned(),
+                _ => None,
+            })
+            .unwrap_or_default();
+        self.check(id, Access::Model { id: &named })?;
+        Err(Denial::ModelNotAllowed {
+            name: self.name_of(id).to_string(),
+            model: named,
+            allowed: Vec::new(),
+            granted: false,
+        })
+    }
+
+    /// Whether every budget of tokens and of money on the chain covers the most a
+    /// call to `model` could take — `tokens`, and `cost` in nanodollars if the model
+    /// has a price — without spending anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`Denial`] naming the budget that does not cover it, or the budget
+    /// of money that cannot be held to a model with no price.
+    pub fn admit(
+        &self,
+        id: CapId,
+        model: &str,
+        tokens: u64,
+        cost: Option<u64>,
+    ) -> Result<(), Denial> {
+        for (_, cap) in self.chain(id) {
+            if let Some(left) = cap.tokens {
+                if tokens > left {
+                    return Err(Denial::OverBudget {
+                        name: cap.name.clone(),
+                        money: false,
+                        needs: tokens,
+                        left,
+                        granted: cap.granted,
+                    });
+                }
+            }
+            if let Some(left) = cap.money {
+                let Some(cost) = cost else {
+                    return Err(Denial::Unpriced {
+                        name: cap.name.clone(),
+                        model: model.to_string(),
+                    });
+                };
+                if cost > left {
+                    return Err(Denial::OverBudget {
+                        name: cap.name.clone(),
+                        money: true,
+                        needs: cost,
+                        left,
+                        granted: cap.granted,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Charge what a call used — `tokens`, and `cost` in nanodollars if it has one —
+    /// to every budget of tokens and of money on the chain.
+    pub fn charge(&mut self, id: CapId, tokens: u64, cost: Option<u64>) {
+        let chain: Vec<CapId> = self.chain(id).map(|(id, _)| id).collect();
+        for id in chain {
+            let cap = &mut self.caps[id];
+            cap.tokens = cap.tokens.map(|left| left.saturating_sub(tokens));
+            if let Some(cost) = cost {
+                cap.money = cap.money.map(|left| left.saturating_sub(cost));
+            }
+        }
+    }
+
+    /// What is left of a capability's own budgets of tokens and of money, for
+    /// reporting.
+    #[must_use]
+    pub fn spend_left(&self, id: CapId) -> (Option<u64>, Option<u64>) {
+        self.caps
+            .get(id)
+            .map_or((None, None), |cap| (cap.tokens, cap.money))
+    }
+
     /// Revoke a capability. Every capability derived from it is dead too, because
     /// authorization walks the chain.
     pub fn revoke(&mut self, id: CapId) {
@@ -415,23 +1172,7 @@ impl Broker {
             let name = cap.name.clone();
             match (limit, access) {
                 (Limit::Hosts(allowed), Access::Host { host, port }) => {
-                    let with_port = port.map(|p| format!("{host}:{p}"));
-                    let admitted = allowed.contains(host)
-                        || with_port.as_ref().is_some_and(|hp| allowed.contains(hp));
-                    if !admitted {
-                        // Name the host as the narrowest grant that would admit it:
-                        // with its port when that is not a web default, or when the
-                        // limit is already port-specific for that host.
-                        let specific = allowed.iter().any(|a| {
-                            a.rsplit_once(':').is_some_and(|(h, p)| {
-                                h == host && p.chars().all(|c| c.is_ascii_digit())
-                            })
-                        });
-                        let unusual = port.is_some_and(|p| !matches!(p, 80 | 443));
-                        let shown = match with_port {
-                            Some(with_port) if specific || unusual => with_port,
-                            _ => host.to_string(),
-                        };
+                    if let Some(shown) = host_outside(allowed, host, port) {
                         return Some(Denial::HostNotAllowed {
                             name,
                             host: shown,
@@ -485,6 +1226,30 @@ impl Broker {
                     return Some(Denial::ReadOnly {
                         name,
                         path: written.to_string(),
+                    });
+                }
+                (Limit::Methods(allowed), Access::Method { method })
+                    if !allowed.contains(method) =>
+                {
+                    return Some(Denial::MethodNotAllowed {
+                        name,
+                        method: method.to_string(),
+                        allowed: allowed.iter().cloned().collect(),
+                        granted: cap.granted,
+                    });
+                }
+                (Limit::Args(limits), Access::Args { operation, given }) => {
+                    let refused = args_denial(limits, operation, given, &name, cap.granted);
+                    if refused.is_some() {
+                        return refused;
+                    }
+                }
+                (Limit::Models(allowed), Access::Model { id }) if !allowed.contains(id) => {
+                    return Some(Denial::ModelNotAllowed {
+                        name,
+                        model: id.to_string(),
+                        allowed: allowed.iter().cloned().collect(),
+                        granted: cap.granted,
                     });
                 }
                 // A limit of one kind says nothing about an access of another.
@@ -554,6 +1319,7 @@ impl Broker {
         {
             return Err(Denial::BudgetExhausted {
                 name: self.caps[*spent].name.clone(),
+                granted: self.caps[*spent].granted,
             });
         }
         for id in metered {
@@ -1071,5 +1837,651 @@ mod tests {
         );
         let withheld = b.grant("Net", Some(Limit::Hosts(BTreeSet::new())));
         assert_eq!(b.lineage(withheld), ["#7 `Net` not granted"]);
+    }
+
+    // --- Models -------------------------------------------------------------------
+
+    const HAIKU: &str = "anthropic/claude-haiku-5-5";
+    const OPUS: &str = "anthropic/claude-opus-5-5";
+
+    fn models(names: &[&str]) -> Limit {
+        Limit::Models(names.iter().map(ToString::to_string).collect())
+    }
+
+    fn named(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_call_goes_to_the_one_model_every_limit_names() {
+        let mut b = Broker::new();
+        let one = b.grant("Model", Some(models(&[HAIKU])));
+        assert_eq!(b.model_for(one).as_deref(), Ok(HAIKU));
+
+        // Several: the broker does not choose, and says how the program does.
+        let two = b.grant("Model", Some(models(&[HAIKU, OPUS])));
+        assert_eq!(
+            b.model_for(two),
+            Err(Denial::SeveralModels {
+                name: "Model".to_string(),
+                models: named(&[HAIKU, OPUS]),
+            })
+        );
+        let strong = b.narrow_models(two, &named(&[OPUS]));
+        assert_eq!(b.model_for(strong).as_deref(), Ok(OPUS));
+        // What a narrowing names beyond the grant is not there to call.
+        let hopeful = b.narrow_models(two, &named(&[OPUS, "anthropic/claude-fable-5-2"]));
+        assert_eq!(b.model_for(hopeful).as_deref(), Ok(OPUS));
+
+        // Narrowing to a model the grant lacks: the grant refuses, and names the flag.
+        let outside = b.narrow_models(one, &named(&[OPUS]));
+        let denial = b.model_for(outside).unwrap_err();
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant model=anthropic/claude-opus-5-5")
+        );
+        // Narrowing back out to one given up: the narrowing refuses, and no flag helps.
+        let back = b.narrow_models(strong, &named(&[HAIKU]));
+        let denial = b.model_for(back).unwrap_err();
+        assert!(
+            matches!(&denial, Denial::ModelNotAllowed { granted: false, model, .. } if model == HAIKU),
+            "{denial:?}"
+        );
+        assert_eq!(denial.grant_flag(), None);
+
+        // Nothing granted, and narrowed to nothing.
+        let withheld = b.grant("Model", Some(models(&[])));
+        let denial = b.model_for(withheld).unwrap_err();
+        assert_eq!(denial.to_string(), "this run was not granted `Model`");
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant model=<provider>/<id>")
+        );
+        let none = b.narrow_models(one, &[]);
+        assert_eq!(
+            b.model_for(none).unwrap_err().to_string(),
+            "capability `Model` was narrowed to no model"
+        );
+
+        // Revoked: nothing, whatever it names.
+        b.revoke(two);
+        assert_eq!(
+            b.model_for(strong),
+            Err(Denial::Revoked {
+                name: "Model".to_string()
+            })
+        );
+        // A model's name is not a host's: a `Net` limit says nothing about a model.
+        let net = b.grant("Net", Some(hosts(&["a.example"])));
+        assert!(b.check(net, Access::Model { id: HAIKU }).is_ok());
+        assert_eq!(b.models(net), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_budget_of_tokens_or_money_admits_only_what_it_covers() {
+        let mut b = Broker::new();
+        let model = b.grant("Model", Some(models(&[HAIKU])));
+        let task = b.meter_spend(model, None, Some(1_000), Some(50_000));
+        let step = b.meter_spend(task, Some(2), Some(400), None);
+
+        // Admitting spends nothing.
+        assert!(b.admit(step, HAIKU, 400, Some(50_000)).is_ok());
+        assert!(b.admit(step, HAIKU, 400, Some(50_000)).is_ok());
+        assert_eq!(b.spend_left(step), (Some(400), None));
+        assert_eq!(b.spend_left(task), (Some(1_000), Some(50_000)));
+
+        // The nearest budget that does not cover the call refuses it.
+        assert_eq!(
+            b.admit(step, HAIKU, 401, Some(1)),
+            Err(Denial::OverBudget {
+                name: "Model".to_string(),
+                money: false,
+                needs: 401,
+                left: 400,
+                granted: false,
+            })
+        );
+        assert_eq!(
+            b.admit(step, HAIKU, 1, Some(50_001)),
+            Err(Denial::OverBudget {
+                name: "Model".to_string(),
+                money: true,
+                needs: 50_001,
+                left: 50_000,
+                granted: false,
+            })
+        );
+        // Money with no price to count it in: refused, with the flag that gives one.
+        let denial = b.admit(step, HAIKU, 1, None).unwrap_err();
+        assert_eq!(
+            denial,
+            Denial::Unpriced {
+                name: "Model".to_string(),
+                model: HAIKU.to_string(),
+            }
+        );
+        assert!(denial
+            .grant_flag()
+            .is_some_and(|flag| flag.starts_with("--grant model.price=")));
+        // With no budget of money on the chain, no price is needed.
+        let unpriced = b.meter_spend(model, None, Some(10), None);
+        assert!(b.admit(unpriced, HAIKU, 10, None).is_ok());
+
+        // What a call used is charged to every budget above it.
+        b.charge(step, 300, Some(20_000));
+        assert_eq!(b.spend_left(step), (Some(100), None));
+        assert_eq!(b.spend_left(task), (Some(700), Some(30_000)));
+        // A sibling step starts with its own budget, inside what the task has left.
+        let next = b.meter_spend(task, None, Some(900), None);
+        assert!(b.admit(next, HAIKU, 700, Some(30_000)).is_ok());
+        assert_eq!(
+            b.admit(next, HAIKU, 701, Some(1)),
+            Err(Denial::OverBudget {
+                name: "Model".to_string(),
+                money: false,
+                needs: 701,
+                left: 700,
+                granted: false,
+            })
+        );
+        // A service that reports more than there was leaves nothing, not a debt.
+        b.charge(next, 5_000, Some(1_000_000));
+        assert_eq!(b.spend_left(task), (Some(0), Some(0)));
+        assert!(b.admit(step, HAIKU, 1, Some(1)).is_err());
+
+        // A budget of calls is the use budget every capability has.
+        assert!(b.authorize(step, Access::Model { id: HAIKU }).is_ok());
+        assert!(b.authorize(step, Access::Model { id: HAIKU }).is_ok());
+        assert_eq!(
+            b.authorize(step, Access::Model { id: HAIKU }),
+            Err(Denial::BudgetExhausted {
+                name: "Model".to_string(),
+                granted: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_models_lineage_reads_from_the_grant_down() {
+        let mut b = Broker::new();
+        let model = b.grant("Model", Some(models(&[HAIKU, OPUS])));
+        let cheap = b.narrow_models(model, &named(&[HAIKU]));
+        let task = b.meter_spend(cheap, Some(20), Some(40_000), Some(400_000_000));
+        let tokens = b.meter_spend(task, None, Some(500), None);
+        assert_eq!(
+            b.lineage(tokens),
+            [
+                "#0 `Model` granted for anthropic/claude-haiku-5-5, anthropic/claude-opus-5-5",
+                "#1 narrowed to anthropic/claude-haiku-5-5",
+                "#2 metered to 20 uses, 40000 tokens, $0.400000",
+                "#3 metered to 500 tokens",
+            ]
+        );
+        let withheld = b.grant("Model", Some(models(&[])));
+        assert_eq!(b.lineage(withheld), ["#4 `Model` not granted"]);
+    }
+
+    const WORLD: [&str; 4] = ["p/a", "p/b", "p/c", "p/d"];
+
+    #[test]
+    fn a_model_call_is_within_every_limit_and_budget_above_it() {
+        // Over 2,000 random trees of narrowings and budgets: a call is admitted only to
+        // the one model every limit on its chain names, and what is charged through a
+        // capability — by calls on it, or on anything derived from it — never passes a
+        // budget it was given. The test keeps its own account beside the broker's.
+        let mut trees = Trees {
+            rng: crate::effects::SplitMix64::new(16),
+        };
+        let mut made = 0;
+        for _ in 0..2_000 {
+            let mut broker = Broker::new();
+            let granted: BTreeSet<String> = WORLD
+                .iter()
+                .filter(|_| trees.pick(3) != 0)
+                .map(ToString::to_string)
+                .collect();
+            let mut held = vec![broker.grant("Model", Some(Limit::Models(granted.clone())))];
+            // For each capability: what it was limited to, what it was given to spend,
+            // and which one it was derived from.
+            let mut limits = vec![Some(granted)];
+            let mut budgets: Vec<(Option<u64>, Option<u64>)> = vec![(None, None)];
+            let mut parents: Vec<Option<usize>> = vec![None];
+            for _ in 0..6 {
+                let from = trees.pick(held.len());
+                if trees.pick(2) == 0 {
+                    let some: Vec<String> = WORLD
+                        .iter()
+                        .filter(|_| trees.pick(2) == 0)
+                        .map(ToString::to_string)
+                        .collect();
+                    held.push(broker.narrow_models(held[from], &some));
+                    limits.push(Some(some.into_iter().collect()));
+                    budgets.push((None, None));
+                } else {
+                    let tokens = (trees.pick(2) == 0).then(|| 50 + trees.pick(400) as u64);
+                    let money = (trees.pick(2) == 0).then(|| 1_000 + trees.pick(40_000) as u64);
+                    held.push(broker.meter_spend(held[from], None, tokens, money));
+                    limits.push(None);
+                    budgets.push((tokens, money));
+                }
+                parents.push(Some(from));
+            }
+            let mut spent = vec![(0u64, 0u64); held.len()];
+            for _ in 0..20 {
+                let which = trees.pick(held.len());
+                let mut chain = vec![which];
+                while let Some(parent) = parents[chain[chain.len() - 1]] {
+                    chain.push(parent);
+                }
+                let Ok(model) = broker.model_for(held[which]) else {
+                    continue;
+                };
+                let every_limit_names: Vec<&str> = WORLD
+                    .iter()
+                    .copied()
+                    .filter(|model| {
+                        chain.iter().all(|&at| {
+                            limits[at]
+                                .as_ref()
+                                .is_none_or(|limit| limit.contains(*model))
+                        })
+                    })
+                    .collect();
+                assert_eq!(every_limit_names, [model.as_str()]);
+
+                let most = 10 + trees.pick(200) as u64;
+                let price = 1 + trees.pick(100) as u64;
+                let priced = trees.pick(4) != 0;
+                let cost = priced.then_some(most * price);
+                if broker.admit(held[which], &model, most, cost).is_err()
+                    || broker
+                        .authorize(held[which], Access::Model { id: &model })
+                        .is_err()
+                {
+                    continue;
+                }
+                // What a call uses is no more than the most it could have.
+                let used = trees.pick(usize::try_from(most).expect("small") + 1) as u64;
+                broker.charge(held[which], used, priced.then_some(used * price));
+                for &at in &chain {
+                    spent[at].0 += used;
+                    if priced {
+                        spent[at].1 += used * price;
+                    }
+                }
+                made += 1;
+            }
+            for (at, (tokens, money)) in budgets.iter().enumerate() {
+                if let Some(tokens) = tokens {
+                    assert!(
+                        spent[at].0 <= *tokens,
+                        "{} tokens went through a budget of {tokens}: {:?}",
+                        spent[at].0,
+                        broker.lineage(held[at])
+                    );
+                }
+                if let Some(money) = money {
+                    assert!(
+                        spent[at].1 <= *money,
+                        "{} nanodollars went through a budget of {money}: {:?}",
+                        spent[at].1,
+                        broker.lineage(held[at])
+                    );
+                }
+            }
+        }
+        assert!(made > 3_000, "enough calls were made to compare: {made}");
+    }
+
+    // --- Narrowing by what an operation is given ------------------------------------
+
+    fn text(value: &str) -> Exact {
+        Exact::Str(value.to_string())
+    }
+
+    fn only(parameter: &str, values: &[Exact]) -> BTreeMap<String, BTreeSet<Exact>> {
+        BTreeMap::from([(parameter.to_string(), values.iter().cloned().collect())])
+    }
+
+    /// The arguments of an operation whose parameters are `repo` and `number`.
+    fn issue(repo: &str, number: i64) -> Vec<(&'static str, Given)> {
+        vec![
+            ("repo", Given::Value(text(repo))),
+            ("number", Given::Value(Exact::Int(number))),
+        ]
+    }
+
+    fn method(method: &str) -> Access<'_> {
+        Access::Method { method }
+    }
+
+    #[test]
+    fn a_method_limit_admits_only_the_methods_it_names() {
+        let mut b = Broker::new();
+        let net = b.grant("Net", Some(hosts(&["api.example"])));
+        // No limit on methods: any.
+        assert!(b.check(net, method("DELETE")).is_ok());
+
+        let reader = b.narrow_methods(net, &["get".to_string()]);
+        assert!(b.check(reader, method("GET")).is_ok());
+        let denial = b.check(reader, method("POST")).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "capability `Net` does not authorize `POST` requests (allowed: GET)"
+        );
+        assert_eq!(
+            denial.grant_flag(),
+            None,
+            "the program narrowed it, not the operator"
+        );
+        // A method limit says nothing about where a request goes, and a host limit
+        // nothing about its method.
+        assert!(b.check(reader, host("api.example")).is_ok());
+        assert!(b.check(reader, host("evil.example")).is_err());
+
+        // Narrowing again cannot bring a method back.
+        let wider = b.narrow_methods(reader, &["GET".to_string(), "POST".to_string()]);
+        assert!(b.check(wider, method("GET")).is_ok());
+        assert!(b.check(wider, method("POST")).is_err());
+
+        // The operator's limit is said to be the operator's, with the flag that would
+        // widen it.
+        let granted = b.narrow_methods(net, &["GET".to_string(), "PATCH".to_string()]);
+        b.by_operator(granted);
+        let denial = b.check(granted, method("DELETE")).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "this run's grant of `Net` does not authorize `DELETE` requests (granted: GET, PATCH)"
+        );
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant net.methods=GET,PATCH,DELETE")
+        );
+        assert_eq!(
+            b.lineage(granted),
+            [
+                "#0 `Net` granted for api.example",
+                "#3 limited by the operator to GET, PATCH"
+            ]
+        );
+        assert_eq!(b.lineage(reader)[1], "#1 narrowed to GET");
+    }
+
+    #[test]
+    fn an_argument_limit_admits_only_the_values_it_names_exactly() {
+        let mut b = Broker::new();
+        let issues = b.root("Issues");
+        let mine = b.narrow_args(issues, only("repo", &[text("satchel/wyrd")]));
+        let admits = |b: &Broker, id, given: &[(&str, Given)]| {
+            b.check(
+                id,
+                Access::Args {
+                    operation: "comment",
+                    given,
+                },
+            )
+        };
+        assert!(admits(&b, mine, &issue("satchel/wyrd", 7)).is_ok());
+        // Any other spelling is another value.
+        for other in [
+            "satchel/other",
+            "Satchel/Wyrd",
+            "satchel/wyrd/",
+            " satchel/wyrd",
+            "satchel/wyrd/../other",
+            "satchel%2Fwyrd",
+            "",
+        ] {
+            let denial = admits(&b, mine, &issue(other, 7)).unwrap_err();
+            assert!(
+                matches!(&denial, Denial::ArgNotAllowed { parameter, .. } if parameter == "repo"),
+                "{other}: {denial:?}"
+            );
+        }
+        let denial = admits(&b, mine, &issue("satchel/other", 7)).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "capability `Issues` is narrowed to `repo: \"satchel/wyrd\"`, and `comment` was \
+             given `repo: \"satchel/other\"`"
+        );
+        assert_eq!(denial.grant_flag(), None);
+        // A value of another kind is not the value: the number 7 is not the text "7",
+        // and a list holding the value is not the value.
+        let kinds = [
+            Given::Value(Exact::Int(7)),
+            Given::Other("a List".to_string()),
+            Given::Nothing,
+        ];
+        for given in kinds {
+            let passed = [("repo", given.clone())];
+            assert!(admits(&b, mine, &passed).is_err(), "{given:?}");
+        }
+
+        // An operation that takes no `repo` cannot be held to one, so it is refused.
+        let search = [("query", Given::Value(text("crash")))];
+        let denial = b
+            .check(
+                mine,
+                Access::Args {
+                    operation: "search",
+                    given: &search,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "capability `Issues` is narrowed by `repo`, and `search` takes no `repo`, so it \
+             cannot be held to that"
+        );
+
+        // Several values, and a second parameter: every limit has to admit its own.
+        let either = b.narrow_args(
+            issues,
+            only("repo", &[text("satchel/wyrd"), text("satchel/weft")]),
+        );
+        let seventh = b.narrow_args(either, only("number", &[Exact::Int(7)]));
+        assert!(admits(&b, seventh, &issue("satchel/weft", 7)).is_ok());
+        assert!(admits(&b, seventh, &issue("satchel/weft", 8)).is_err());
+        assert!(admits(&b, seventh, &issue("satchel/other", 7)).is_err());
+        assert!(b.narrowed_by_argument(seventh));
+        assert!(!b.narrowed_by_argument(issues));
+        assert_eq!(
+            b.lineage(seventh),
+            [
+                "#0 `Issues` minted for the entry point",
+                "#2 narrowed to repo: \"satchel/weft\" or \"satchel/wyrd\"",
+                "#3 narrowed to number: 7",
+            ]
+        );
+    }
+
+    #[test]
+    fn narrowing_by_argument_only_ever_shrinks_and_the_operators_names_its_flag() {
+        let mut b = Broker::new();
+        let issues = b.root("Issues");
+        let mine = b.narrow_args(issues, only("repo", &[text("satchel/wyrd")]));
+        let list = |b: &Broker, id, repo: &str| {
+            let given = [("repo", Given::Value(text(repo)))];
+            b.check(
+                id,
+                Access::Args {
+                    operation: "list",
+                    given: &given,
+                },
+            )
+        };
+        // Narrowing again to another value reaches nothing: one limit refuses the new
+        // value and the other the old.
+        let other = b.narrow_args(mine, only("repo", &[text("satchel/other")]));
+        assert!(list(&b, other, "satchel/other").is_err());
+        assert!(list(&b, other, "satchel/wyrd").is_err());
+        // Naming more than the parent has gains nothing.
+        let both = b.narrow_args(
+            mine,
+            only("repo", &[text("satchel/wyrd"), text("satchel/other")]),
+        );
+        assert!(list(&b, both, "satchel/wyrd").is_ok());
+        assert!(list(&b, both, "satchel/other").is_err());
+        // Revoking the narrowed capability kills what was derived from it.
+        b.revoke(mine);
+        assert!(list(&b, both, "satchel/wyrd").is_err());
+        assert!(
+            list(&b, issues, "anything").is_ok(),
+            "the root is untouched"
+        );
+
+        // The operator's narrowing reads as theirs.
+        let held = b.narrow_args(issues, only("repo", &[text("satchel/wyrd")]));
+        b.by_operator(held);
+        let denial = list(&b, held, "satchel/other").unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "this run's grant of `Issues` is for `repo: \"satchel/wyrd\"`, and `list` was given \
+             `repo: \"satchel/other\"`"
+        );
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant Issues.repo=satchel/other")
+        );
+        assert_eq!(
+            b.lineage(held)[1],
+            "#4 limited by the operator to repo: \"satchel/wyrd\""
+        );
+        let refused = denial.refused();
+        assert_eq!(
+            (refused.limit, refused.set_by, refused.asked.as_str()),
+            ("argument", "operator", "list(repo: \"satchel/other\")")
+        );
+    }
+
+    #[test]
+    fn a_budget_the_operator_set_names_the_flag_that_would_raise_it() {
+        let mut b = Broker::new();
+        let net = b.grant("Net", None);
+        let few = b.meter(net, 1);
+        b.by_operator(few);
+        assert!(b.authorize(few, host("a.example")).is_ok());
+        let denial = b.authorize(few, host("a.example")).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "this run's budget for `Net` is exhausted"
+        );
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant net.requests=<a larger budget>")
+        );
+        assert_eq!(b.lineage(few)[1], "#1 limited by the operator to 1 uses");
+
+        let model = b.grant("Model", Some(models(&[HAIKU])));
+        let capped = b.meter_spend(model, Some(5), Some(100), Some(1_000));
+        b.by_operator(capped);
+        let denial = b.admit(capped, HAIKU, 101, Some(1)).unwrap_err();
+        assert!(
+            denial
+                .to_string()
+                .starts_with("this run's grant of `Model` has 100 tokens left of its budget"),
+            "{denial}"
+        );
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant model.tokens=<a larger budget>")
+        );
+        let denial = b.admit(capped, HAIKU, 1, Some(1_001)).unwrap_err();
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant model.usd=<a larger budget>")
+        );
+        // A program's own budget inside it still reads as the program's.
+        let step = b.meter_spend(capped, None, Some(10), None);
+        let denial = b.admit(step, HAIKU, 11, Some(1)).unwrap_err();
+        assert!(denial
+            .to_string()
+            .starts_with("capability `Model` has 10 tokens left"));
+        assert_eq!(denial.grant_flag(), None);
+    }
+
+    const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    const REPOS: [&str; 4] = ["a/one", "a/two", "b/one", "b/two"];
+
+    #[test]
+    fn what_a_narrowed_capability_may_be_given_every_ancestor_may() {
+        // Monotone attenuation for the limits on what an operation is given, over
+        // 2,000 random trees of narrowings by method, by repository, and by number:
+        // whatever a capability admits, every capability it was derived from admits.
+        let mut trees = Trees {
+            rng: crate::effects::SplitMix64::new(17),
+        };
+        let mut compared = 0;
+        for _ in 0..2_000 {
+            let mut broker = Broker::new();
+            let mut held = vec![broker.root("Issues")];
+            for _ in 0..6 {
+                let from = held[trees.pick(held.len())];
+                let derived = match trees.pick(3) {
+                    0 => {
+                        let some: Vec<String> = METHODS
+                            .iter()
+                            .filter(|_| trees.pick(2) == 0)
+                            .map(ToString::to_string)
+                            .collect();
+                        broker.narrow_methods(from, &some)
+                    }
+                    1 => {
+                        let some: Vec<Exact> = REPOS
+                            .iter()
+                            .filter(|_| trees.pick(2) == 0)
+                            .map(|repo| text(repo))
+                            .collect();
+                        broker.narrow_args(from, only("repo", &some))
+                    }
+                    _ => {
+                        let some: Vec<Exact> = (0..3)
+                            .filter(|_| trees.pick(2) == 0)
+                            .map(Exact::Int)
+                            .collect();
+                        broker.narrow_args(from, only("number", &some))
+                    }
+                };
+                held.push(derived);
+            }
+            for _ in 0..12 {
+                let asked_method = METHODS[trees.pick(METHODS.len())];
+                let repo = REPOS[trees.pick(REPOS.len())];
+                let number = i64::try_from(trees.pick(3)).expect("small");
+                // An operation with both parameters, or one with only the first.
+                let both = trees.pick(4) != 0;
+                let mut given = vec![("repo", Given::Value(text(repo)))];
+                if both {
+                    given.push(("number", Given::Value(Exact::Int(number))));
+                }
+                let accesses = [
+                    method(asked_method),
+                    Access::Args {
+                        operation: "comment",
+                        given: &given,
+                    },
+                ];
+                for access in accesses {
+                    for &id in &held {
+                        if broker.check(id, access).is_err() {
+                            continue;
+                        }
+                        for (ancestor, _) in broker.chain(id) {
+                            assert!(
+                                broker.check(ancestor, access).is_ok(),
+                                "#{id} admits {access:?} and its ancestor #{ancestor} does not: \
+                                 {:?}",
+                                broker.lineage(id)
+                            );
+                            compared += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            compared > 10_000,
+            "the trees admit enough to compare: {compared}"
+        );
     }
 }

@@ -147,11 +147,12 @@ crates/
                  functions (`wyrd.check`, `wyrd.run`, `wyrd.hash`).
                  Performs no I/O itself                                   → §9.3, §9.4, §13, §16.5
   weft-host/     the real world behind a run: confined files, HTTP,
-                 environment, clock and waits, and the credentials the
-                 operator holds. The one crate that does I/O for a
-                 program                                                  → §9.4, §12, §15.1
-  weft-journal/  the journal: a recording host, a replaying host, the
-                 hash chain and its reader                                → §13.2–§13.4
+                 model calls, environment, clock and waits, and the
+                 credentials the operator holds. The one crate that does
+                 I/O for a program                                        → §9.4, §12, §15.1
+  weft-journal/  the journal: a recording host, a replaying host, a
+                 previewing host and an executing one, the hash chain
+                 and its reader                                           → §13.2–§13.4
   libweft/       Weft embedded in a process: a session holds a process's
                  calls to its grants and journals them; `wyrd session`
                  serves one over JSON lines (`wyrd.session.v0`)            → §9.6, §15.3, §15.4
@@ -164,6 +165,10 @@ examples/
   fetch.wy       an HTTP GET of a URL the operator names
   broker.wy      a narrowed capability, refused past its limit
   delegate.wy    a person hands part of a job to an agent; the record shows who
+  triage.wy      issue reports sorted by a model, within budgets, its
+                 answers held to a shape
+  issues.wy      a capability the module declares, implemented over a `Net`
+                 and narrowed to one repository
 docs/            the foundational design suite + ADRs
 ```
 
@@ -293,8 +298,12 @@ The load-bearing data structures, all rooted in content addressing:
   capability on that chain admits it, so a derived capability can never reach past
   what it was derived from.
 - **Grants** — what the operator gives a run: `net=<host>`, `fs=<path>`,
-  `fs.read=<path>`, `fs.write=<path>`. The prelude declares two capabilities, `Fs` and
-  `Net`, and the runtime mints one only from a grant, as the limit on a root in the
+  `fs.read=<path>`, `fs.write=<path>`, `model=<provider>/<id>`; and what narrows it
+  before the program holds it: `net.methods=…`, `net.requests=<n>`, budgets on a
+  `Model`, and `<Capability>.<parameter>=<value>` for a capability the module declares.
+  The prelude declares
+  three capabilities, `Fs`, `Net`, and `Model`, and the runtime mints one only from a
+  grant, as the limit on a root in the
   broker. Nothing is granted by default: an entry point with a parameter of a
   capability no grant supplies is refused before it runs (`W2108`). A capability a
   module declares itself is an interface — the broker governs it, a handler implements
@@ -311,6 +320,33 @@ The load-bearing data structures, all rooted in content addressing:
   whether to stop. A credential the operator names with `--credential` is attached by
   the real host beneath the recorder, so neither the program nor its journal ever holds
   it ([ADR-0007](docs/adr/0007-credentials-held-by-the-host.md)).
+- **Narrowing by what an operation is given** (`wyrd-eval`;
+  [ADR-0012](docs/adr/0012-narrowing-by-argument.md)) — a `Net` is narrowed by method
+  (`net.narrow(methods: ["GET"])`), checked before the host on every hop; a capability a
+  module declares is narrowed by argument (`issues.narrow(repo: "satchel/wyrd")`),
+  checked before any handler is asked. Arguments are compared exactly — text, whole
+  numbers, and `Bool`s, each as what it is — an operation that does not take the
+  parameter is refused, and on a narrowed capability an argument has to be in its
+  parameter's place, so that what the broker judges by name is what a handler's arm
+  receives by position. The operator's narrowing flags are the same derivations, made
+  by the runtime before the program holds anything and marked as the operator's, so a
+  refusal names the flag; one that narrows nothing stops the run before it starts
+  (`W2112`). A refusal carries the limit that refused as data.
+- **Model calls** (`wyrd-eval`, `weft-host`;
+  [ADR-0011](docs/adr/0011-model-calls-as-a-capability.md)) — a `Model` is a capability
+  like the other two, and `model.complete` and `model.extract` perform `io.model`, so a
+  row shows which functions ask a model anything. A model is granted by its exact id.
+  A call names no model: it goes to the one every limit on its capability's chain
+  names, so which model is part of the capability's lineage and a program chooses only
+  by narrowing. Budgets of calls, tokens, and money are held before a call, against the
+  most it could take — a token a byte for what it sends, and all the output it allows —
+  and charged after it with what the service says it used; what a model costs is the
+  operator's to state, and a budget in dollars on a model with no price refuses. The
+  request offers no tools. `extract` reads the answer against a shape the program
+  wrote, as data, and keeps exactly the fields it asked for. Each call is one
+  interaction: the journal holds the prompt, the answer, the tokens, and the cost, and
+  replay answers from it without asking anyone. The key is a credential the host
+  attaches, like any other.
 - **The journal** (`weft-journal`) — one file per run, one record per line: a BLAKE3
   link over the previous link and the record's bytes as written, then the record as
   JSON. A `run` header (definition hashes, grants, environment names, seed, clock
@@ -328,6 +364,16 @@ The load-bearing data structures, all rooted in content addressing:
   unions them into the answer for any output — the code that ran before it, each
   definition's author from the store, the observations before it, and the capability's
   lineage (§1.5 beat 5, at run level: an upper bound until labels arrive in Phase 4).
+- **Preview and execute** (`weft-journal`;
+  [ADR-0013](docs/adr/0013-preview-and-execute.md)) — two more hosts. `Preview` passes a
+  run's observations to the world and records its acts — writes, and requests other
+  than GET — without performing them, answering each as though it had succeeded; its
+  journal says it is a preview and marks what was not made. `Execute` runs the program
+  again with every observation answered from that journal, and passes an act on only
+  when it is the next interaction recorded: the same operation, arguments by hash, and
+  authority. The first that is not stops the run before it is made, so what is
+  performed is a prefix of what was previewed. A model call is an observation: made in
+  the preview, answered from it in the execution.
 - **Principals** (`wyrd-store`, §9.5) — `human:`, `service:`, `agent:`, or
   `model:name@version`, with the principal each was derived from; written root first,
   `human:satchel/agent:patchbot`. A principal's id is a BLAKE3 hash over its parent's

@@ -117,18 +117,32 @@ pub(crate) fn request(
     credentials: &[Credential],
 ) -> Result<HttpResponse, String> {
     let headers = headers(request, credentials);
-    let outcome = if request.method == "POST" {
-        let mut builder = agent.post(&request.url);
-        for (name, value) in &headers {
-            builder = builder.header(name.as_str(), value.as_str());
+    // The method asked for is the method sent, or nothing is: a request of a kind this
+    // host does not make is refused rather than made as some other kind.
+    let outcome = match request.method {
+        "POST" | "PUT" | "PATCH" => {
+            let mut builder = match request.method {
+                "PUT" => agent.put(&request.url),
+                "PATCH" => agent.patch(&request.url),
+                _ => agent.post(&request.url),
+            };
+            for (name, value) in &headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+            builder.send(request.body.as_deref().unwrap_or_default())
         }
-        builder.send(request.body.as_deref().unwrap_or_default())
-    } else {
-        let mut builder = agent.get(&request.url);
-        for (name, value) in &headers {
-            builder = builder.header(name.as_str(), value.as_str());
+        "GET" | "DELETE" => {
+            let mut builder = if request.method == "DELETE" {
+                agent.delete(&request.url)
+            } else {
+                agent.get(&request.url)
+            };
+            for (name, value) in &headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+            builder.call()
         }
-        builder.call()
+        other => return Err(format!("this host does not make `{other}` requests")),
     };
     let mut response = outcome.map_err(|error| describe(&error))?;
     let status = response.status().as_u16();

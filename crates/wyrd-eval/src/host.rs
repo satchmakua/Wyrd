@@ -71,7 +71,7 @@ pub struct Provenance {
 /// what the transport needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequest {
-    /// `GET` or `POST`.
+    /// `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`.
     pub method: &'static str,
     /// An absolute URL, already parsed and rebuilt (see [`crate::url`]).
     pub url: String,
@@ -98,6 +98,63 @@ impl HttpResponse {
             .find(|(header, _)| header == name)
             .map(|(_, value)| value.as_str())
     }
+}
+
+/// What the operator says a model costs: nanodollars for each input token and for each
+/// output token. A dollar per million tokens is a thousand of these a token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Price {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl Price {
+    /// What `input` and `output` tokens cost, in nanodollars.
+    #[must_use]
+    pub fn of(self, input: u64, output: u64) -> u64 {
+        input
+            .saturating_mul(self.input)
+            .saturating_add(output.saturating_mul(self.output))
+    }
+}
+
+/// Nanodollars as dollars, to the millionth: `$0.003140`.
+#[must_use]
+pub fn dollars(nanodollars: u64) -> String {
+    let micro = nanodollars / 1_000;
+    format!("${}.{:06}", micro / 1_000_000, micro % 1_000_000)
+}
+
+/// One call to a model: text in, text out. It carries no tools, so what comes back is
+/// data and never authority (§14.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelCall {
+    /// The provider the model is granted under, which says how it is spoken to:
+    /// `anthropic`.
+    pub provider: String,
+    /// The model's id with that provider: `claude-opus-5-5`.
+    pub model: String,
+    /// Where that provider's calls go. The operator decides this, never the program.
+    pub endpoint: String,
+    /// What the model is told before the prompt, if anything.
+    pub system: Option<String>,
+    pub prompt: String,
+    /// The most output tokens the answer may take.
+    pub max_tokens: u64,
+    /// What the operator said the model costs, so a record of the call can say what
+    /// it cost.
+    pub price: Option<Price>,
+}
+
+/// A model's answer, and what the service says the call used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelAnswer {
+    pub text: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    /// Why the answer ended: `end`, `max_tokens`, `refusal`, or the service's own word
+    /// for anything else.
+    pub stop: String,
 }
 
 /// The world outside a run.
@@ -162,6 +219,16 @@ pub trait Host {
     /// Returns a message if no response arrived: the host was not found, the
     /// connection failed, the request timed out.
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String>;
+
+    /// Ask a model one thing and return its answer, with what the call used. There
+    /// is no default: every host decides what a model is — a service, a record, or
+    /// nothing at all.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if no answer arrived: the endpoint was not reached, the
+    /// service refused the request or was busy, or the answer could not be read.
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String>;
 
     /// The real value of an environment variable, if it is set.
     fn env(&mut self, name: &str) -> Option<String>;
@@ -231,6 +298,10 @@ impl<H: Host + ?Sized> Host for &mut H {
         (**self).http(request)
     }
 
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        (**self).model(call)
+    }
+
     fn env(&mut self, name: &str) -> Option<String> {
         (**self).env(name)
     }
@@ -294,6 +365,10 @@ impl Host for NoWorld {
     }
 
     fn http(&mut self, _request: &HttpRequest) -> Result<HttpResponse, String> {
+        Err(NO_WORLD.to_string())
+    }
+
+    fn model(&mut self, _call: &ModelCall) -> Result<ModelAnswer, String> {
         Err(NO_WORLD.to_string())
     }
 

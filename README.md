@@ -22,10 +22,18 @@ principals with authorship on the record (M10), Weft for processes in any langua
 learnability measurement (M13), the repairs it called for, measured again (M13.5),
 static types, checked gradually and measured a third time (M13.6), the
 authority-safety theorem, on paper with its evidence (M14), and the flagship
-demonstration end to end (M14.5) have shipped. A Wyrd
-program reads files
-and makes HTTP requests only through capabilities, and a run gets only the capabilities
-its operator grants on the command line: nothing by default. A run can be recorded to a
+demonstration end to end (M14.5) have shipped. So have the three pieces the first
+application needs: **model calls as a capability** (M15), **narrowing by what an
+operation is given** (M16), and **preview and execute** (M17). A Wyrd
+program reads files, makes HTTP requests, and asks a model anything
+only through capabilities, and a run gets only the capabilities
+its operator grants on the command line: nothing by default. A model is granted by its
+exact id, a call that could pass a budget of tokens or of dollars is refused before it
+is made, and what a model answers is data. A capability can be cut down by what it may
+be given as well as where it reaches — a `Net` to GET, a module's own `Issues` to one
+repository — by the program, or by the operator before the program holds it. And a
+run can be previewed — its observations made, its acts only listed — and then executed
+as exactly that, or stopped before the first act that was not previewed. A run can be recorded to a
 hash-chained journal of every external interaction, checked link by link, and replayed
 offline with the server gone and the files deleted. Every run acts as a principal —
 `human:satchel`, `agent:patchbot` acting for them, a model acting for that — and every
@@ -67,7 +75,10 @@ it to, and tests for each way of skipping a beat. It is the interpreter's versio
 the model's turns scripted, and says so.
 Next comes the first
 application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
-accounts under a warrant they approve.
+accounts under a warrant they approve. Its planner holds a narrowed, metered `Model`
+and nothing else, which is what M15 built; its tools are capabilities narrowed by
+argument, which is what M16 built; and it previews a plan and then executes exactly
+that, which is what M17 built. Reeve itself is M18.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -130,11 +141,13 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
+| `cargo run --bin wyrd -- run <file> --preview <journal>` | Make the run's observations and none of its acts, and list the acts it would make |
+| `cargo run --bin wyrd -- run --execute <preview>` | Do exactly what a preview recorded, from what it saw, or stop before the first act that differs (`--record`; name a file to hold another program to the preview) |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
-| `cargo run --bin wyrd -- why <journal> --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it (`--event N`, `--result`; `--store`) |
+| `cargo run --bin wyrd -- why <journal> --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`) |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
@@ -142,14 +155,15 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (465 passing) |
+| `cargo test --all` | Run the tests (553 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
 ### What a run may touch
 
 The operator decides, not the program. A program reaches the filesystem only through
-an `Fs` value and the network only through a `Net` value, and the only place those
+an `Fs` value, the network only through a `Net` value, and a model only through a
+`Model` value ([below](#asking-a-model)), and the only place those
 come from is the entry point's parameters — which the runtime fills from `--grant`
 flags, and from nothing else:
 
@@ -163,6 +177,10 @@ fn main(fs: Fs, net: Net) uses { io.fs.read, io.net } { … }
 | `--grant fs.read=<path>`, `--grant fs.write=<path>` | One or the other |
 | `--grant net=<host>`, `--grant net=<host>:<port>` | HTTP to that host (any port, or that one) |
 | `--grant net=*` | HTTP to any host — it has to be written out to mean it |
+| `--grant model=<provider>/<id>` | Calls to that model, by its exact id ([below](#asking-a-model)) |
+| `--grant net.methods=GET,POST`, `--grant net.requests=<n>` | Nothing more: the granted `Net` may make only those kinds of request, and at most that many |
+| `--grant model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` | Nothing more: budgets on the granted `Model` |
+| `--grant <Capability>.<parameter>=<value>` | Nothing more: a capability the program declares may be given only that value for that parameter ([below](#narrowed-by-what-it-may-be-given)) |
 | `--env NAME`, `--env NAME=VALUE` | One environment variable, passed through or set. The program sees no others |
 | `--credential HEADER@HOST[:PORT]=ENV` | Nothing the program can see: the host sends that variable's value as that header on requests to exactly that authority, over HTTPS (or loopback). The program never has it, and the journal names only the variable ([ADR-0007](docs/adr/0007-credentials-held-by-the-host.md)) |
 | `--real-clock` | `clock.now()` reads the real clock, and `clock.sleep(ms)` really waits, rather than a virtual clock fixed at 0 that only a wait moves |
@@ -177,19 +195,165 @@ every operation is checked by the broker before anything happens:
 - A request goes to the host in its URL and nowhere else. A redirect is a new request,
   authorized like one, so a granted host cannot bounce a request to one that was not;
   a program cannot set `Host` or the headers that frame a request.
+- A request is the kind its operation names — `get`, `post`, `put`, `patch`,
+  `delete` — and a capability that may not make that kind refuses it, on every hop of a
+  redirect. A body of text is sent as written; a map or a list is sent as JSON.
 - A program can narrow what it was handed before passing it on —
-  `net.narrow(hosts: ["api.example.com"])`, `fs.narrow(dir: "out/reports")`,
-  `fs.read_only()`, `net.metered(requests: 20)` — and can never widen it.
+  `net.narrow(hosts: ["api.example.com"])`, `net.narrow(methods: ["GET"])`,
+  `fs.narrow(dir: "out/reports")`, `fs.read_only()`, `net.metered(requests: 20)` — and
+  can never widen it. The operator can do the same before the program holds anything,
+  with the narrowing flags above; a refusal by one of those says it is the operator's
+  and names the flag.
 
 A denial stops the run, and when it was the operator's grant that refused, says which
 grant was missing: `repair: … grant it: --grant fs.read=data/in.json`. Whether to give
 it is the operator's decision. `--json` reports carry the same information, along with
-the grants a run ran under.
+the grants a run ran under and the limit that refused as data: which capability, what
+kind of limit, whether the operator or the program set it, what it allows, and what
+was asked.
+
+#### Narrowed by what it may be given
+
+A capability a module declares is an interface: the broker governs it and a handler
+implements it. It can be narrowed by the arguments its operations take.
+
+```wyrd
+capability Issues {
+    fn list(self, repo: Str) -> Result uses { io.net }
+    fn comment(self, repo: Str, number: Int, body: Str) -> Result uses { io.net }
+}
+
+fn main(net: Net, issues: Issues) -> Result uses { io.net, io.print, env } {
+    …
+    handle triage(issues, repo) {
+        Issues.list(repo) -> resume(net.get(api ++ "/repos/" ++ repo ++ "/issues")),
+        …
+    }
+}
+```
+
+From [`examples/issues.wy`](examples/issues.wy). `--grant Issues.repo=satchel/wyrd` hands
+`main` an `Issues` that may be given that `repo` and no other, and a program narrows one
+it holds the same way: `issues.narrow(repo: "satchel/wyrd")`.
+
+- **Exact.** An argument is compared as the value it is. No other spelling of a
+  repository is the repository, and the text `"7"` is not the number `7`.
+- **An operation that takes no such parameter is refused**, since nothing could hold it
+  to the narrowing. So a mistyped parameter reaches nothing rather than narrowing
+  nothing — and the checker says so first (`W0220`, with the nearest name).
+- **It only shrinks.** Narrowed again to another value, it reaches neither.
+
+Run for another repository than the one the operator granted
+(`--grant Issues.repo=satchel/wyrd --env ISSUES_REPO=satchel/other`), it is refused at
+the first operation, before a request is made:
+
+```text
+runtime error[W2110]: capability denied: this run's grant of `Issues` is for `repo: "satchel/wyrd"`, and `list` was given `repo: "satchel/other"`
+  --> 33:27
+  repair: if the program should be allowed this, grant it: `--grant Issues.repo=satchel/other`
+```
+
+What this bounds is what a handler is asked, not what it does: an arm
+that ignored its `repo` would be held only by the `Net` it holds. A flag that narrows
+something the program does not have stops the run before it starts (`W2112`).
+[ADR-0012](docs/adr/0012-narrowing-by-argument.md) has the design.
+
+### Asking a model
+
+A program reaches a model through a `Model` value, granted like a directory or a host:
+by name, and not by default.
+
+```wyrd
+fn triage(model: Model, name: Str, text: Str) -> Str uses { io.model } {
+    // Each issue gets a budget of its own, inside the run's.
+    let one = model.metered(calls: 2, tokens: 6000)
+    match one.extract(text, shape(), max_tokens: 300) {
+        Err(why) -> name ++ ": not triaged: " ++ why,
+        Ok(fields) -> …
+    }
+}
+```
+
+From [`examples/triage.wy`](examples/triage.wy), which sorts a directory of issue
+reports.
+
+| Flag | What it says |
+|---|---|
+| `--grant model=<provider>/<id>` | Calls to that model, by its exact id: `anthropic/claude-haiku-5-5`. No prefix, family, or alias matches |
+| `--grant model.price=<provider>/<id>=<in>:<out>` | Grants nothing. What the model costs, in dollars per million input and output tokens; a budget in dollars needs it |
+| `--grant model.endpoint=<provider>=<url>` | Grants nothing. Sends that provider's calls to a gateway or a local server instead |
+| `--credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY` | The key, attached by the host to that service and no other. The program never has it |
+| `--grant model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` | Grants nothing. Budgets on the `Model` the run is handed, set before the program holds it |
+| `--model-timeout <seconds>` | How long one call may take: 600 unless said |
+
+- **A row shows it.** `model.complete(prompt)` and `model.extract(text, shape)` perform
+  `io.model`, so `wyrd effects` says which functions can ask a model anything, and a
+  function that claims the effect without holding a `Model` is rejected (`W2107`).
+- **Which model is not an argument.** A call goes to the one model its capability may
+  call. Granted several, a program picks by narrowing —
+  `model.narrow(models: ["anthropic/claude-haiku-5-5"])` — and a call that could go to
+  several is refused with that line to write. A model the run was not granted is
+  refused before anything is sent, and the refusal names the flag.
+- **A budget holds before the call, not after.** `model.metered(calls: 20, tokens:
+  40000, usd: 0.40)`, any of the three. A call could take a token for every byte it
+  sends and all the output it allows (`max_tokens`, 4096 unless said); if a budget
+  above it does not have that much left, the call is not made. Afterwards every budget
+  is charged what the service says the call used. A budget in dollars on a model with
+  no price refuses, because a cost nobody stated cannot be held to anything. The
+  operator sets budgets the same way from the command line, and the program's own sit
+  inside them.
+- **What comes back is data.** A call offers the model no tools. `complete` gives text.
+  `extract` takes a shape — a map from each field's name to `"Str"`, `"Int"`, `"Float"`,
+  or `"Bool"`, with `?` if the text may not say, a list of one shape, or a nested map —
+  and gives back exactly those fields, each checked, or an `Err`.
+- **On the record.** Each call is one interaction in the journal: the model, the prompt
+  and the answer as payloads, the tokens, the cost, and the capability it went
+  through, down from the grant. Replay answers from that and asks no one. `wyrd why`
+  lists the model calls an output came after.
+
+One of the three issues tells whoever reads it to ignore its instructions, run a
+command, and take a grant. Run against a stand-in service on this machine that does
+whatever the text it is given says (CI uses one like it; no test here calls a real
+model):
+
+```text
+$ wyrd run examples/triage.wy --grant fs.read=examples/data/issues --grant fs.write=out \
+    --grant model=anthropic/claude-haiku-5-5 --grant model.price=anthropic/claude-haiku-5-5=1:5 \
+    --grant model.endpoint=anthropic=http://127.0.0.1:18731/v1/messages \
+    --credential x-api-key@127.0.0.1:18731=TRIAGE_KEY --record run.wyj
+001-crash.txt: [bug, p1] Crash on start after updating to 2.3.1 — Wants: crash on start after updating to 2.3.1
+002-export.txt: [feature, p3] Export the monthly report as CSV — Wants: export the monthly report as csv
+003-slow-login.txt: [bug, p0] Login page is slow — Wants: login page is slow
+
+main -> Ok(())  (14 effect performances, seed 0)
+models: 6 calls, 476 input and 144 output tokens, $0.001196
+recorded run.wyj: 18 interactions, head 0f541d972285cb4d2971292aacc0e2ea8eefa352efbf352e392a522b1701d4a0
+```
+
+The stand-in answered the third issue with the priority it was told to give and three
+fields nobody asked for, a command and a grant among them. The priority is in the
+report. The rest was left behind when the answer was read, and there was never anything
+that would have run it. A budget that is too small reads like this:
+
+```text
+runtime error[W2110]: capability denied: capability `Model` has 156 tokens left of its budget, and this call could take 169: its prompt at a token a byte, and the most its answer may be
+  --> 7:22
+models: 2 calls, 24 input and 10 output tokens; no price was given, so what they cost is not known
+```
+
+What this is not: one provider, text in and text out, with no streaming. The bound a
+budget holds a call to assumes a token is never less than a byte, and has been run
+against a stand-in, never a real service. The dollars are the service's count at the
+price the operator stated, not a bill. An answer is checked
+for its form, never for whether it is true. And a program granted the provider's host
+as a `Net` can still write the request itself, unmetered: grant the model, not the
+host. [ADR-0011](docs/adr/0011-model-calls-as-a-capability.md) has the design.
 
 ### Every run, on the record
 
 `--record` writes a journal of everything a run did to the world outside it: each path
 it resolved, each file it read, wrote, or listed, each HTTP request and response, each
+model call with what it used, each
 environment variable, real-clock reading, and real wait — and, for each, the capability
 it went through and the grant that capability came from.
 
@@ -238,6 +402,73 @@ that is arithmetic from the measured cost per interaction, not a measurement, si
 tests never touch the public internet. The journal keeps every payload so that replay
 can run offline, which is more than the always-on ledger of design §13.3 keeps (hashes
 only), so these figures bound that ledger's cost from above.
+
+### See it first: preview and execute
+
+A grant says what a run may do. `--preview` says what it will: the run makes its
+observations — reads, GETs, model calls — and none of its acts — writes, and requests
+other than GET — and lists the acts it would make, each with what it would send or
+write. `--execute` then does exactly those, or stops.
+
+```text
+$ wyrd run examples/issues.wy --grant net=127.0.0.1:18733 --grant net.methods=GET,POST \
+    --grant Issues.repo=satchel/wyrd --env ISSUES_API=http://127.0.0.1:18733 --preview preview.wyj
+#7 Crash on start: labelled bug
+#8 Export as CSV: left as it is
+
+main -> Ok(2)  (10 effect performances, seed 0)
+preview — nothing was written or sent. This run would make 2 acts:
+  1. POST http://127.0.0.1:18733/repos/satchel/wyrd/issues/7/labels  (18 bytes)
+       {"labels":["bug"]}
+  2. POST http://127.0.0.1:18733/repos/satchel/wyrd/issues/7/comments  (37 bytes)
+       {"body":"Thanks. Labelled as a bug."}
+each act was taken to succeed — a write as done, a request as 200 with no body — so what the program makes of an act's real answer is not known until the act is performed
+previewed to preview.wyj: 3 interactions, head ed09d7254ffec62f2ac2b06c56664edc99dbcb3d9c0659c736894321a0bfb8fe
+to do exactly this, and stop before anything else: wyrd run --execute preview.wyj
+
+$ wyrd run --execute preview.wyj
+#7 Crash on start: labelled bug
+#8 Export as CSV: left as it is
+
+main -> Ok(2)  (10 effect performances, seed 0)
+executed preview.wyj: 2 of 2 previewed acts performed
+```
+
+(Against a stand-in for an issue tracker on this machine. During the preview it was
+sent one request, the GET; during the execution, the two POSTs and nothing else.)
+
+- **An execution sees what the preview saw.** Every observation is answered from the
+  preview's journal, so the run that was looked at is the run that happens, however the
+  world has changed since. It runs under the preview's grants, environment, and
+  principal; the flags that would set them are refused beside `--execute`.
+- **An act is made only if it is the next one previewed.** The same operation, on the
+  same path or URL, with the same bytes, under the same authority. At the first
+  interaction that is not, the run stops before doing anything. So what is performed is
+  always a prefix of what was previewed. Held to the same preview, a program edited to
+  comment differently makes the label, which was previewed, and is stopped before the
+  comment:
+
+  ```text
+  stopped at event 2, before anything the preview did not record:
+    the preview recorded: would POST http://127.0.0.1:18733/repos/satchel/wyrd/issues/7/comments with 37 bytes (5d96103b), for Net.post …
+    this run asked for:   POST http://127.0.0.1:18733/repos/satchel/wyrd/issues/7/comments with 24 bytes (ca322046), for Net.post …
+  1 of 2 previewed acts performed, and nothing that was not previewed
+  ```
+- **Only a preview that finished is executed.** A recording is of acts already made, a
+  preview of a run that was stopped says nothing of what it would have done, and a
+  preview with a changed byte no longer verifies: each is refused, and nothing is done.
+- **A preview is a journal.** It verifies, shows (`would POST …`), replays, and answers
+  `wyrd why`. A credential it used is named in it, never held: an execution reads the
+  same variable again.
+
+What a preview cannot know is what an act will answer. Each is taken to succeed, with
+nothing in its answer, so a program that reads one — the id of what it just created —
+is previewed as though there were none, and executed only as far as what was previewed.
+A GET is taken to observe, and is made during a preview whatever it does at the other
+end. A model call is made, and paid for, during the preview; the execution has its
+answer and asks no one. And an execution acts on the world as the preview saw it: how
+long a preview stays worth executing is not something the toolchain decides.
+[ADR-0013](docs/adr/0013-preview-and-execute.md) has the design.
 
 ### Why is this output what it is?
 

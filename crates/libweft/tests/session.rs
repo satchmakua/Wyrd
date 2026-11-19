@@ -14,7 +14,7 @@ use libweft::{process_note, CallError, Session, SessionConfig, CEILING};
 use serde_json::Value;
 use weft_host::RealHost;
 use weft_journal::{read, Clock, Recorder, Recording, Replay};
-use wyrd_eval::{Grants, Principal, Run, RuntimeError};
+use wyrd_eval::{Grants, NoWorld, Principal, Run, RuntimeError};
 
 fn sandbox(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -145,6 +145,54 @@ fn every_call_is_held_to_the_grants() {
         CallError::Denied { grant, .. } => assert_eq!(grant.as_deref(), Some("--grant net=<host>")),
         other => panic!("{other}"),
     }
+}
+
+#[test]
+fn a_session_refuses_a_grant_it_could_not_hold_anything_to() {
+    // A process calls its model itself. A session that accepted `model=` would be
+    // promising a limit on calls it never sees.
+    for grant in [
+        "model=anthropic/claude-haiku-5-5",
+        "model.price=anthropic/claude-haiku-5-5=1:5",
+        "model.endpoint=anthropic=http://127.0.0.1:9/v1/messages",
+    ] {
+        let refused = Session::new(NoWorld, config(&[grant])).expect_err(grant);
+        assert!(
+            refused.contains("a session does not broker model calls"),
+            "{grant}: {refused}"
+        );
+    }
+}
+
+#[test]
+fn a_session_holds_the_kinds_of_request_the_operator_granted() {
+    // `net.methods` is held for a process as it is for a program; a narrowing of a
+    // capability only a program could declare is refused, since a session has none.
+    let authority = serve(4);
+    let host = format!("net={authority}");
+    let dir = sandbox("session-methods");
+    let mut session = Session::new(
+        RealHost::in_dir(&dir),
+        config(&[host.as_str(), "net.methods=GET", "net.requests=5"]),
+    )
+    .expect("a session");
+    let url = format!("http://{authority}/");
+    assert!(session.get(&url, Vec::new()).is_ok());
+    let refused = session
+        .post(&url, "body", Vec::new())
+        .expect_err("a POST was not granted");
+    let CallError::Denied { message, grant } = refused else {
+        panic!("expected a denial, got {refused:?}");
+    };
+    assert_eq!(
+        message,
+        "this run's grant of `Net` does not authorize `POST` requests (granted: GET)"
+    );
+    assert_eq!(grant.as_deref(), Some("--grant net.methods=GET,POST"));
+
+    let refused = Session::new(NoWorld, config(&["Issues.repo=satchel/wyrd"]))
+        .expect_err("nothing to narrow");
+    assert!(refused.contains("a session has none"), "{refused}");
 }
 
 #[test]

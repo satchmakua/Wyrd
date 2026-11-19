@@ -154,8 +154,25 @@ impl<H: Host> Session<H> {
     ///
     /// # Errors
     ///
-    /// Returns why a granted path cannot be used, or why the host stopped.
+    /// Returns why a granted path cannot be used, why the host stopped, or that a grant
+    /// names something a session does not broker.
     pub fn new(mut host: H, config: SessionConfig) -> Result<Self, String> {
+        // A session brokers files and requests. It has no model call to broker, so a
+        // grant of a model would be a limit nothing holds: refused, not ignored.
+        let models = &config.grants;
+        if !(models.models.is_empty() && models.prices.is_empty() && models.endpoints.is_empty()) {
+            return Err(
+                "a session does not broker model calls: a process calls its model itself, and                  that call is the process's own (leave out `--grant model…`)"
+                    .to_string(),
+            );
+        }
+        // Nor has it a capability a program declares, to narrow by argument.
+        if let Some(capability) = config.grants.narrowed.keys().next() {
+            return Err(format!(
+                "`--grant {capability}.…` narrows a capability a program declares, and a \
+                 session has none"
+            ));
+        }
         let principal = config.principal.to_string();
         let mut broker = Broker::new();
         let fs = if config.grants.fs.is_empty() {
@@ -198,6 +215,20 @@ impl<H: Host> Session<H> {
                 Some(broker.grant("Net", Some(Limit::Hosts(hosts.clone()))))
             }
         };
+        // What the operator narrowed the network to before the process has it: the
+        // kinds of request, and how many.
+        let net = net.map(|mut id| {
+            if let Some(methods) = &config.grants.net_methods {
+                let methods: Vec<String> = methods.iter().cloned().collect();
+                id = broker.narrow_methods(id, &methods);
+                broker.by_operator(id);
+            }
+            if let Some(requests) = config.grants.net_requests {
+                id = broker.meter(id, requests);
+                broker.by_operator(id);
+            }
+            id
+        });
         let net = match (net, config.net_requests) {
             (Some(id), Some(requests)) => Some(broker.meter(id, requests)),
             (net, _) => net,
@@ -390,6 +421,9 @@ impl<H: Host> Session<H> {
                 return Err(CallError::Failed(problem));
             }
         }
+        // What kind of request it is, and then where it goes.
+        let allowed = self.broker.check(id, Access::Method { method });
+        allowed.map_err(|denial| self.deny(&denial))?;
         let access = Access::Host {
             host: &parsed.host,
             port: Some(parsed.port),

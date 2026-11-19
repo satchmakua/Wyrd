@@ -124,6 +124,10 @@ pub mod codes {
     /// `items.keys().sort()`. The repair calls the method that gives back a changed
     /// copy (`sorted`). `W3002` at run time.
     pub const IN_PLACE_ON_A_VALUE_STATIC: &str = "W0219";
+    /// A `narrow` that names something its capability cannot be narrowed by:
+    /// `net.narrow(method: ["GET"])`, or `issues.narrow(rep: "a/b")` where no operation
+    /// of `Issues` takes a `rep`. The repair names the nearest thing it can be.
+    pub const UNKNOWN_NARROWING: &str = "W0220";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is
@@ -148,6 +152,9 @@ pub mod codes {
     /// Something a principal may not do (§9.5): act as one that is neither itself nor
     /// derived from it, revoke one it did not derive, or act once revoked.
     pub const PRINCIPAL_REFUSED: &str = "W2111";
+    /// A grant narrows a capability the entry point does not take, or by a parameter
+    /// none of its operations has, so the run does not start (§9.4). Runtime.
+    pub const GRANT_NARROWS_NOTHING: &str = "W2112";
 
     // --- Run time (W30xx) ---
     // A run that stops is reported as a diagnostic too: a code, the span that raised

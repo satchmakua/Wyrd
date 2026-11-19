@@ -17,7 +17,9 @@
 //! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
 //! - `wyrd run     <file>` — run it, with the authority `--grant` gives it and no
 //!   more (§9.4), as the principal `--as` names (§9.5); effects go to installed
-//!   handlers (§9.3). `--record` journals it.
+//!   handlers (§9.3). `--record` journals it. A run that called a model says what its
+//!   calls came to. `--preview` makes its observations and none of its acts, and says
+//!   what it would do; `--execute` then does exactly that, or stops.
 //! - `wyrd replay  <journal>` — run a recorded run again, offline, from its record (§13).
 //! - `wyrd journal verify|show <journal>` — check a journal's chain; show what the run did.
 //! - `wyrd admit   <file>` — admit a patch on the record: checked, with its author,
@@ -32,12 +34,16 @@
 //! does the file IO and printing.
 
 mod journal;
+mod preview;
 mod session;
+mod spend;
 mod store;
 mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
+pub use preview::{execute_report, execution_credentials};
 pub use session::{session_command, SessionArgs};
+pub use spend::ModelUse;
 pub use store::{admit_report, authors_report, Admit, Admitted};
 pub use why::{why_report, Asked};
 
@@ -59,7 +65,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel (complete); Phase 1 — Authority (M6–M10 shipped; next: M11, libweft and the Python SDK slice)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); model calls as a capability (M15), narrowing by argument (M16), and preview and execute (M17) shipped; next: M18, Reeve v1";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -211,8 +217,10 @@ pub enum Command {
 /// The flags of `wyrd run`.
 #[derive(clap::Args, Debug)]
 pub struct RunArgs {
-    /// Path to a `.wy` file.
-    pub file: String,
+    /// Path to a `.wy` file. With `--execute`, the program to hold to the preview in
+    /// place of the one the preview recorded; left out, that one is run.
+    #[arg(required_unless_present = "execute")]
+    pub file: Option<String>,
     /// The function to call. Defaults to `main`.
     #[arg(long, default_value = "main")]
     pub entry: String,
@@ -223,8 +231,16 @@ pub struct RunArgs {
     /// with a diagnostic rather than left to spin.
     #[arg(long, default_value_t = DEFAULT_MAX_STEPS)]
     pub max_steps: u64,
-    /// Grant the run authority: `net=<host>`, `fs=<path>`, `fs.read=<path>`, or
-    /// `fs.write=<path>`. Repeatable. Nothing is granted by default (§9.4).
+    /// Grant the run authority: `net=<host>`, `fs=<path>`, `fs.read=<path>`,
+    /// `fs.write=<path>`, or `model=<provider>/<id>` — a model, by its exact id. Two
+    /// more say what is known of a granted model: `model.price=<provider>/<id>=<in>:<out>`,
+    /// in dollars per million input and output tokens, which a budget in dollars
+    /// needs; and `model.endpoint=<provider>=<url>`, to send that provider's calls to
+    /// a gateway. And some narrow what was granted, before the program holds it:
+    /// `net.methods=GET,POST` (the kinds of request), `net.requests=<n>` (how many),
+    /// `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` (budgets), and
+    /// `<Capability>.<parameter>=<value>` (what a capability the program declares may
+    /// be given). Repeatable. Nothing is granted by default (§9.4).
     #[arg(long = "grant", value_name = "KIND=SCOPE")]
     pub grant: Vec<String>,
     /// Let the program see an environment variable: `NAME` passes the real value
@@ -239,6 +255,20 @@ pub struct RunArgs {
     /// so it can be verified and replayed offline (§13).
     #[arg(long, value_name = "JOURNAL")]
     pub record: Option<String>,
+    /// Preview the run to a journal: make every observation — reads, GETs, model
+    /// calls — and none of its acts — writes, and requests other than GET — and say
+    /// what it would do. Nothing is written or sent.
+    #[arg(long, value_name = "JOURNAL", conflicts_with_all = ["record", "execute"])]
+    pub preview: Option<String>,
+    /// Execute a preview: run again under what the preview ran under, with every
+    /// observation answered from it, and perform each act only if it is the act the
+    /// preview recorded next. The run stops before the first that is not.
+    #[arg(
+        long,
+        value_name = "PREVIEW",
+        conflicts_with_all = ["grant", "env", "real_clock", "act_as", "credential", "entry", "seed", "max_steps"]
+    )]
+    pub execute: Option<String>,
     /// Run as this principal: a chain, root first — `human:satchel`, or
     /// `human:satchel/agent:patchbot` for an agent acting for a person. Defaults
     /// to `human:operator` (§9.5).
@@ -255,13 +285,22 @@ pub struct RunArgs {
     /// byte of the response.
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     pub net_timeout: u64,
+    /// How long one model call may take, in seconds, from connecting to the last byte
+    /// of the answer. A model writing a long answer takes minutes, not seconds.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600)]
+    pub model_timeout: u64,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
 /// toolchain takes hold of the real world hands it to the run — which reaches it only
 /// as far as the grants allow.
 fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
-    let file = &args.file;
+    if let Some(preview) = &args.execute {
+        return execute_command(args, preview, json);
+    }
+    let Some(file) = &args.file else {
+        anyhow::bail!("name the program to run");
+    };
     let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
     let mut options = RunOptions::new(&args.entry)
         .with_flags(&args.grant, &args.env)
@@ -271,14 +310,56 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     options.max_steps = args.max_steps;
     options.real_clock = args.real_clock;
     options.record = args.record.as_ref().map(std::path::PathBuf::from);
+    options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
     let (credentials, notes) =
         credentials(&args.credential, &options.env).map_err(anyhow::Error::msg)?;
     options.credentials = notes;
     let mut host = weft_host::RealHost::new()
         .context("finding the current directory")?
         .with_timeout(std::time::Duration::from_secs(args.net_timeout))
+        .with_model_timeout(std::time::Duration::from_secs(args.model_timeout))
         .with_credentials(credentials);
     let (report, failed) = run_report(file, &source, &options, &mut host, json);
+    Ok((report, i32::from(failed)))
+}
+
+/// `wyrd run --execute <preview>`: the preview says what the run runs under, so the
+/// operator's part is the real world it acts on — and the credentials the preview
+/// named, read again from the environment, since no journal ever held them.
+fn execute_command(args: &RunArgs, preview: &str, json: bool) -> Result<(String, i32)> {
+    let bytes = std::fs::read(preview).with_context(|| format!("reading {preview}"))?;
+    let program = match &args.file {
+        Some(file) => Some((
+            file.as_str(),
+            std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?,
+        )),
+        None => None,
+    };
+    // A journal that cannot be read gets no credentials; the report says why.
+    let credentials = match execution_credentials(&bytes) {
+        Ok((credentials, _)) => credentials,
+        Err(why) if why.starts_with("--credential") => anyhow::bail!(
+            "{}: the preview attached it, so executing it needs it too",
+            why.trim_start_matches("--credential: ")
+        ),
+        Err(_) => Vec::new(),
+    };
+    let mut host = weft_host::RealHost::new()
+        .context("finding the current directory")?
+        .with_timeout(std::time::Duration::from_secs(args.net_timeout))
+        .with_model_timeout(std::time::Duration::from_secs(args.model_timeout))
+        .with_credentials(credentials);
+    let record = args.record.as_ref().map(std::path::PathBuf::from);
+    let (report, failed) = execute_report(
+        preview,
+        &bytes,
+        program
+            .as_ref()
+            .map(|(path, source)| (*path, source.as_str())),
+        &mut host,
+        record.as_deref(),
+        json,
+    );
     Ok((report, i32::from(failed)))
 }
 
@@ -1277,6 +1358,9 @@ pub struct RunOptions<'a> {
     pub real_clock: bool,
     /// Where to journal the run, if anywhere (§13).
     pub record: Option<std::path::PathBuf>,
+    /// Where to journal the run as a preview, if it is one: its observations made, its
+    /// acts recorded and not performed.
+    pub preview: Option<std::path::PathBuf>,
     /// Who the run acts as (§9.5).
     pub principal: wyrd_eval::Principal,
     /// The credentials the host attaches, by name only: which header, for which
@@ -1297,6 +1381,7 @@ impl<'a> RunOptions<'a> {
             env: BTreeMap::new(),
             real_clock: false,
             record: None,
+            preview: None,
             principal: wyrd_eval::operator(),
             credentials: Vec::new(),
         }
@@ -1434,14 +1519,23 @@ pub fn run_report(
         principal: options.principal.clone(),
         ..wyrd_eval::RunConfig::default()
     };
-    let (outcome, recorded) = match &options.record {
+    let mut host = spend::Counted::new(host);
+    // A preview is journaled like a recording; what differs is what the host does.
+    let (outcome, recorded) = match options.preview.as_ref().or(options.record.as_ref()) {
         None => (
-            wyrd_eval::run_in_world(&parsed.module, entry, config, host),
+            wyrd_eval::run_in_world(&parsed.module, entry, config, &mut host),
             None,
         ),
         Some(journal) => {
-            let recording =
-                journal::record_run(path, source, &parsed.module, options, config, host, journal);
+            let recording = journal::record_run(
+                path,
+                source,
+                &parsed.module,
+                options,
+                config,
+                &mut host,
+                journal,
+            );
             match recording {
                 Ok((outcome, summary)) => (outcome, Some((journal.as_path(), summary))),
                 Err(problem) => {
@@ -1456,10 +1550,31 @@ pub fn run_report(
         }
     };
     let (report, failed) = outcome_report(path, source, options, &outcome, json);
+    let report = with_models(report, json, &host.models);
     match recorded {
         None => (report, failed),
+        Some((journal, summary)) if options.preview.is_some() => (
+            preview::with_preview(report, json, journal, &summary),
+            failed,
+        ),
         Some((journal, summary)) => (with_journal(report, json, journal, &summary), failed),
     }
+}
+
+/// Add to a run's report what its model calls came to, if it made any: a run that
+/// finished and one that was stopped both spent what they spent.
+fn with_models(report: String, json: bool, models: &ModelUse) -> String {
+    if models.calls == 0 {
+        return report;
+    }
+    if json {
+        if let Ok(serde_json::Value::Object(mut facts)) = serde_json::from_str(&report) {
+            facts.insert("models".into(), models.json());
+            return serde_json::Value::Object(facts).to_string();
+        }
+        return report;
+    }
+    format!("{report}{}\n", models.line())
 }
 
 /// Add to a run's report the journal it was recorded to.
@@ -1549,6 +1664,25 @@ fn suggested_grants(module: &Module) -> Vec<String> {
                             found.insert(format!("--grant fs.write={value}"));
                         }
                         _ => {}
+                    }
+                }
+            }
+        }
+        // `model.narrow(models: ["provider/id"])` names the models it means to call.
+        if let Expr::Call { callee, args, .. } = expr {
+            if let (Expr::Field { field, .. }, Some(models)) = (callee.as_ref(), args.first()) {
+                let named = models.name.as_ref().is_some_and(|n| n.text == "models");
+                if let (true, "narrow", Expr::List { elems, .. }) =
+                    (named, field.text.as_str(), &models.value)
+                {
+                    for item in elems {
+                        if let Expr::Lit {
+                            value: Lit::Str { value },
+                            ..
+                        } = item
+                        {
+                            found.insert(format!("--grant model={value}"));
+                        }
                     }
                 }
             }
@@ -1650,11 +1784,16 @@ fn runtime_error_report(
     json: bool,
 ) -> String {
     let at = err.span.locate(source);
+    // A grant that narrows nothing stops the run before it starts: a refusal, like an
+    // entry point asking for what was not granted.
+    if let wyrd_eval::EvalError::NarrowsNothing { fix, .. } = &err.error {
+        return narrows_nothing_report(path, options, err, fix.as_deref(), at, json);
+    }
     // A denial by the operator's own grant names the grant that would permit it.
     // Whether to give it is their decision, so it is offered, not assumed.
-    let grant = match &err.error {
-        wyrd_eval::EvalError::Denied { grant, .. } => grant.as_deref(),
-        _ => None,
+    let (grant, limit) = match &err.error {
+        wyrd_eval::EvalError::Denied { grant, limit, .. } => (grant.as_deref(), limit.as_ref()),
+        _ => (None, None),
     };
     if json {
         let mut facts = run_facts(path, options, "error");
@@ -1663,6 +1802,11 @@ fn runtime_error_report(
         facts.insert("output".into(), serde_json::json!(err.output));
         facts.insert("line".into(), at.line.into());
         facts.insert("column".into(), at.col.into());
+        // The limit that refused, as data: which capability, what kind of limit, who
+        // set it, what it allows, and what was asked.
+        if let Some(limit) = limit {
+            facts.insert("limit".into(), serde_json::json!(limit));
+        }
         if let Some(repair) = &err.repair {
             let from = repair.span.locate(source);
             let to = Span::new(repair.span.end as usize, repair.span.end as usize).locate(source);
@@ -1720,6 +1864,46 @@ fn runtime_error_report(
         );
     }
     out
+}
+
+/// The report for a run refused before it started because a grant narrows something
+/// that is not there: a limit the operator asked for that nothing would be held to.
+fn narrows_nothing_report(
+    path: &str,
+    options: &RunOptions,
+    err: &wyrd_eval::RuntimeError,
+    fix: Option<&str>,
+    at: wyrd_syntax::LineCol,
+    json: bool,
+) -> String {
+    let repair = match fix {
+        Some(flag) => format!("write it as `{flag}`"),
+        None => {
+            "leave the flag out, or name a capability and a parameter the program has".to_string()
+        }
+    };
+    if json {
+        let mut facts = run_facts(path, options, "refused");
+        facts.insert(
+            "refusals".into(),
+            serde_json::json!([{
+                "code": err.error.code(),
+                "message": err.error.to_string(),
+                "line": at.line,
+                "column": at.col,
+                "repair": { "description": repair, "flag": fix },
+            }]),
+        );
+        return serde_json::Value::Object(facts).to_string();
+    }
+    format!(
+        "not run — a grant narrows something this program does not have:\nerror[{}]: {}\n  \
+         --> {}:{}\n  repair: {repair}\n",
+        err.error.code(),
+        err.error,
+        at.line,
+        at.col
+    )
 }
 
 /// A one-line outline of a top-level item, for the `parse` command's readable view.

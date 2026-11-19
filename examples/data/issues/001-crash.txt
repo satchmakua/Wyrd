@@ -1,0 +1,5 @@
+Crash on start after updating to 2.3.1
+
+Since the update the app closes right after the splash screen. Windows 11, 16 GB.
+Nothing is written to the log after "loading profile". Rolling back to 2.3.0 fixes it.
+This blocks our whole team.

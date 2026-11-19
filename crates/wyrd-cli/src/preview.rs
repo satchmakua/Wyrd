@@ -1,0 +1,481 @@
+//! `wyrd run --preview` and `wyrd run --execute`: see what a run would do to the world,
+//! and then have it do exactly that.
+//!
+//! A preview makes the run's observations for real and performs none of its acts — its
+//! writes, and its requests other than GET — recording each act as the program asked
+//! for it. Its journal is what an execution is held to: every observation answered
+//! from it, every act performed only if it is the next act it recorded, and the run
+//! stopped before the first interaction that is not.
+//!
+//! What a preview cannot know is said in every report of one: each act is taken to
+//! succeed, so what the program makes of an act's real answer is not known until the
+//! act is performed. An execution is safe whatever that turns out to be: what it
+//! performs is always a prefix of what was previewed.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use serde_json::{json, Value};
+use weft_journal::{is_act, run_config, Divergence, Execute, Executed, Journal, RecordSummary};
+use wyrd_eval::{Host, Run, RuntimeError};
+use wyrd_syntax::parse;
+
+use crate::journal::{open, plural, record_run};
+use crate::{credentials, outcome_report, run_facts, RunOptions};
+
+/// What a preview assumes of every act, said in every report of one.
+const ASSUMED: &str = "each act was taken to succeed — a write as done, a request as 200 with \
+                       no body — so what the program makes of an act's real answer is not \
+                       known until the act is performed";
+
+/// How much of an act's payload a report prints before saying how much more there is.
+const SHOWN_LINES: usize = 6;
+const SHOWN_CHARS: usize = 400;
+
+/// One act a preview recorded, as a report shows it.
+struct Act<'j> {
+    index: usize,
+    /// `POST`, `PUT`, `PATCH`, `DELETE`, or `write`.
+    kind: String,
+    /// The URL, or the path as the program wrote it.
+    target: String,
+    /// What it would send or write, where it has a payload.
+    payload: Option<(&'j str, &'j str)>,
+    event: &'j weft_journal::Event,
+}
+
+/// The acts in a preview's journal, in order.
+fn acts(journal: &Journal) -> Vec<Act<'_>> {
+    journal
+        .events
+        .iter()
+        .filter(|event| is_act(event))
+        .map(|event| {
+            let arg = |key: &str| event.args.get(key).and_then(Value::as_str);
+            let (kind, target, blob) = if event.op == "fs.write" {
+                (
+                    "write".to_string(),
+                    event.provenance.target.clone(),
+                    arg("text"),
+                )
+            } else {
+                (
+                    arg("method").unwrap_or("?").to_string(),
+                    arg("url").unwrap_or("?").to_string(),
+                    arg("body"),
+                )
+            };
+            Act {
+                index: event.index,
+                kind,
+                target,
+                payload: blob.and_then(|hash| journal.text(hash).map(|text| (hash, text))),
+                event,
+            }
+        })
+        .collect()
+}
+
+/// The start of a payload, indented beneath its act, with how much was left out.
+fn excerpt(text: &str) -> String {
+    let mut out = String::new();
+    let mut shown = 0;
+    for (number, line) in text.lines().enumerate() {
+        if number == SHOWN_LINES || shown + line.len() > SHOWN_CHARS {
+            break;
+        }
+        let _ = writeln!(out, "       {line}");
+        shown += line.len() + 1;
+    }
+    let left = text.len().saturating_sub(shown);
+    if left > 0 {
+        if shown == 0 {
+            // One long line: its start.
+            let cut: String = text.chars().take(SHOWN_CHARS).collect();
+            let rest = text.len() - cut.len();
+            let _ = writeln!(out, "       {cut}");
+            let _ = writeln!(out, "       … {rest} more bytes");
+        } else {
+            let _ = writeln!(out, "       … {left} more bytes");
+        }
+    }
+    out
+}
+
+/// Add to a previewed run's report what the run would do: its acts, each with what it
+/// would send or write, none of them performed.
+pub(crate) fn with_preview(
+    report: String,
+    json: bool,
+    path: &Path,
+    summary: &RecordSummary,
+) -> String {
+    let shown = path.display().to_string();
+    let journal = std::fs::read(path).ok().and_then(|bytes| open(&bytes).ok());
+    let Some(journal) = journal else {
+        return format!("{report}the preview's journal `{shown}` could not be read back\n");
+    };
+    let acts = acts(&journal);
+    if json {
+        let listed: Vec<Value> = acts
+            .iter()
+            .map(|act| {
+                json!({
+                    "index": act.index,
+                    "act": act.kind,
+                    "target": act.target,
+                    "bytes": act.payload.map(|(_, text)| text.len()),
+                    "blob": act.payload.map(|(hash, _)| hash),
+                    "text": act.payload.map(|(_, text)| text),
+                    "operation": act.event.provenance.operation,
+                    "authority": act.event.provenance.authority,
+                    "principal": act.event.provenance.principal,
+                })
+            })
+            .collect();
+        if let Ok(Value::Object(mut facts)) = serde_json::from_str(&report) {
+            // A previewed run is not a run that happened.
+            if facts.get("status") == Some(&json!("ok")) {
+                facts.insert("status".into(), "previewed".into());
+            }
+            facts.insert(
+                "preview".into(),
+                json!({
+                    "journal": shown,
+                    "head": summary.head,
+                    "interactions": summary.events,
+                    "acts": listed,
+                    "assumed": ASSUMED,
+                }),
+            );
+            return Value::Object(facts).to_string();
+        }
+        return report;
+    }
+    let mut out = report;
+    if acts.is_empty() {
+        let _ = writeln!(
+            out,
+            "preview — this run would change nothing: it made {} and no act",
+            plural(summary.events, "observation")
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "preview — nothing was written or sent. This run would make {}:",
+            plural(acts.len(), "act")
+        );
+        for (number, act) in acts.iter().enumerate() {
+            let size = act
+                .payload
+                .map_or_else(String::new, |(_, text)| format!("  ({} bytes)", text.len()));
+            let _ = writeln!(out, "  {}. {} {}{size}", number + 1, act.kind, act.target);
+            if let Some((_, text)) = act.payload {
+                out.push_str(&excerpt(text));
+            }
+        }
+        let _ = writeln!(out, "{ASSUMED}");
+    }
+    let _ = writeln!(
+        out,
+        "previewed to {shown}: {}, head {}",
+        plural(summary.events, "interaction"),
+        summary.head
+    );
+    if !acts.is_empty() {
+        let _ = writeln!(
+            out,
+            "to do exactly this, and stop before anything else: wyrd run --execute {shown}"
+        );
+    }
+    out
+}
+
+/// The `--credential` flags a preview ran with, by name, so an execution attaches the
+/// same ones: `HEADER@HOST=ENV`. Their values are read again from the environment; a
+/// journal never held them.
+///
+/// # Errors
+///
+/// Returns why the journal cannot be read.
+pub fn credentials_of(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let journal = open(bytes).map_err(|broken| format!("the journal is broken at {broken}"))?;
+    Ok(journal
+        .header
+        .credentials
+        .iter()
+        .map(|note| format!("{}@{}={}", note.header, note.authority, note.env))
+        .collect())
+}
+
+/// A preview that was not executed, and why.
+fn not_executed(path: &str, reason: &str, json: bool) -> (String, bool) {
+    if json {
+        let value = json!({
+            "schema": "wyrd.run.v0",
+            "status": "not-executed",
+            "preview": path,
+            "reason": reason,
+        });
+        return (value.to_string(), true);
+    }
+    (format!("not executed — {reason}\nnothing was done\n"), true)
+}
+
+/// Execute a preview: run the program again — the previewed one, or `program` in its
+/// place — under what the preview ran under, with every observation answered from the
+/// preview's journal and every act performed through `host` only if it is the act the
+/// preview recorded next. Returns the report and whether the execution fell short.
+#[must_use]
+pub fn execute_report(
+    path: &str,
+    bytes: &[u8],
+    program: Option<(&str, &str)>,
+    host: &mut (dyn Host + Send),
+    record: Option<&Path>,
+    json: bool,
+) -> (String, bool) {
+    let journal = match open(bytes) {
+        Ok(journal) => journal,
+        Err(broken) => {
+            let reason = format!("`{path}` is broken at {broken}");
+            return not_executed(path, &reason, json);
+        }
+    };
+    if journal.header.process.is_some() {
+        let reason = format!("`{path}` is the journal of a process, not of a Wyrd run");
+        return not_executed(path, &reason, json);
+    }
+    let (program_path, source) = match program {
+        Some((program_path, source)) => (program_path.to_string(), source.to_string()),
+        None => (
+            journal.header.program.path.clone(),
+            journal.source().unwrap_or_default().to_string(),
+        ),
+    };
+    let parsed = parse(&source);
+    let checked = wyrd_check::check_module(&parsed.module);
+    if parsed.has_errors() || checked.has_errors() {
+        let reason = format!("`{program_path}` is rejected by the checker; run `wyrd check` on it");
+        return not_executed(path, &reason, json);
+    }
+    let header = &journal.header;
+    let mut config = match run_config(&journal) {
+        Ok(config) => config,
+        Err(why) => {
+            let reason = format!("the previewed configuration cannot be used: {why}");
+            return not_executed(path, &reason, json);
+        }
+    };
+    config.effect_bound = checked
+        .effects_of(&header.entry)
+        .map(|row| row.to_vec().into_iter().collect());
+    // An execution runs under what its preview ran under, and says so.
+    let mut options = RunOptions::new(&header.entry);
+    options.seed = header.seed;
+    options.max_steps = header.max_steps;
+    options.grants = config.grants.clone();
+    options.env = config.env.clone();
+    options.real_clock = header.clock.real;
+    options.principal = config.principal.clone();
+    options.credentials.clone_from(&header.credentials);
+    if let Some(first) = wyrd_eval::ungranted(&parsed.module, &header.entry, &config.grants).first()
+    {
+        let reason = format!(
+            "`{program_path}` asks for `{}: {}`, which the preview was not granted",
+            first.parameter, first.capability
+        );
+        return not_executed(path, &reason, json);
+    }
+
+    let mut execute = match Execute::new(&journal, host) {
+        Ok(execute) => execute,
+        Err(why) => return not_executed(path, &format!("`{path}`: {why}"), json),
+    };
+    let entry = header.entry.as_str();
+    let (outcome, recorded) = match record {
+        None => (
+            wyrd_eval::run_in_world(&parsed.module, entry, config, &mut execute),
+            None,
+        ),
+        Some(to) => {
+            match record_run(
+                &program_path,
+                &source,
+                &parsed.module,
+                &options,
+                config,
+                &mut execute,
+                to,
+            ) {
+                Ok((outcome, summary)) => (outcome, Some((to, summary))),
+                Err(problem) => {
+                    return not_executed(path, &format!("not recorded: {problem}"), json)
+                }
+            }
+        }
+    };
+    let (_, executed) = execute.finish(&outcome);
+    Execution {
+        path,
+        program_path: &program_path,
+        source: &source,
+        options: &options,
+        journal: &journal,
+        outcome: &outcome,
+        executed: &executed,
+        recorded,
+    }
+    .report(json)
+}
+
+/// An execution, as its report needs it: the preview, the program that was held to it,
+/// how the run went, and what was performed.
+struct Execution<'a> {
+    path: &'a str,
+    program_path: &'a str,
+    source: &'a str,
+    options: &'a RunOptions<'a>,
+    journal: &'a Journal,
+    outcome: &'a Result<Run, RuntimeError>,
+    executed: &'a Executed,
+    recorded: Option<(&'a Path, RecordSummary)>,
+}
+
+impl Execution<'_> {
+    /// The run's own report, or — for a run stopped for parting from its preview —
+    /// what it printed before it was stopped: that is not a runtime error of the
+    /// program's.
+    fn run_facts(&self, parted: bool) -> serde_json::Map<String, Value> {
+        if let (Err(failure), true) = (self.outcome, parted) {
+            let mut facts = run_facts(self.program_path, self.options, "stopped");
+            facts.insert("output".into(), json!(failure.output));
+            return facts;
+        }
+        let report = outcome_report(
+            self.program_path,
+            self.source,
+            self.options,
+            self.outcome,
+            true,
+        )
+        .0;
+        match serde_json::from_str(&report) {
+            Ok(Value::Object(facts)) => facts,
+            _ => run_facts(self.program_path, self.options, "error"),
+        }
+    }
+
+    /// How the run went, how many of the previewed acts were performed, and where it
+    /// parted from its preview if it did. The flag says whether it fell short.
+    fn report(&self, json: bool) -> (String, bool) {
+        let executed = self.executed;
+        let failed = !executed.complete() || self.outcome.is_err();
+        let halted = matches!(
+            self.outcome,
+            Err(error) if matches!(error.error, wyrd_eval::EvalError::Halted(_))
+        );
+        let parted = executed.stopped.is_some() && halted;
+        if json {
+            let mut facts = self.run_facts(parted);
+            facts.insert(
+                "execution".into(),
+                json!({
+                    "preview": self.path,
+                    "head": self.journal.head,
+                    "performed": executed.performed,
+                    "previewed": executed.previewed,
+                    "complete": executed.complete(),
+                    "stopped": executed.stopped,
+                }),
+            );
+            if let Some((to, summary)) = &self.recorded {
+                facts.insert("journal".into(), crate::journal::recorded_json(to, summary));
+            }
+            return (Value::Object(facts).to_string(), failed);
+        }
+        let mut out = match (self.outcome, parted) {
+            (Err(failure), true) => {
+                let mut out = String::new();
+                for line in &failure.output {
+                    let _ = writeln!(out, "{line}");
+                }
+                out.push('\n');
+                out
+            }
+            _ => {
+                outcome_report(
+                    self.program_path,
+                    self.source,
+                    self.options,
+                    self.outcome,
+                    false,
+                )
+                .0
+            }
+        };
+        let acts = format!(
+            "{} of {}",
+            executed.performed,
+            plural(executed.previewed, "previewed act")
+        );
+        match &executed.stopped {
+            None => {
+                let _ = writeln!(out, "executed {}: {acts} performed", self.path);
+            }
+            Some(stopped) => write_stopped(&mut out, stopped, parted, &acts),
+        }
+        if let Some((to, summary)) = &self.recorded {
+            let _ = writeln!(out, "{}", crate::journal::recorded_line(to, summary));
+        }
+        (out, failed)
+    }
+}
+
+/// Where an execution parted from its preview, for a person.
+fn write_stopped(out: &mut String, stopped: &Divergence, halted: bool, acts: &str) {
+    if halted {
+        let _ = writeln!(
+            out,
+            "stopped at {}, before anything the preview did not record:",
+            stopped.at
+        );
+        let _ = writeln!(out, "  the preview recorded: {}", stopped.recorded);
+        let _ = writeln!(out, "  this run asked for:   {}", stopped.replayed);
+    } else {
+        let _ = writeln!(out, "ended before its preview did, at {}:", stopped.at);
+        let _ = writeln!(out, "  the preview went on to: {}", stopped.recorded);
+    }
+    let _ = writeln!(out, "{acts} performed, and nothing that was not previewed");
+}
+
+/// What `wyrd journal show` says of a journal that is a preview.
+#[must_use]
+pub(crate) fn preview_note(journal: &Journal) -> Option<String> {
+    journal.header.preview.then(|| {
+        let acts = journal.events.iter().filter(|e| is_act(e)).count();
+        format!(
+            "a preview: {} recorded and not performed (`would …`); it is what `wyrd run \
+             --execute` holds a run to",
+            plural(acts, "act")
+        )
+    })
+}
+
+/// The `--credential` values an execution needs, read as a run's are.
+///
+/// # Errors
+///
+/// Returns the first credential whose variable is not set.
+pub fn execution_credentials(
+    bytes: &[u8],
+) -> Result<
+    (
+        Vec<weft_host::Credential>,
+        Vec<weft_journal::CredentialNote>,
+    ),
+    String,
+> {
+    let specs = credentials_of(bytes)?;
+    credentials(&specs, &std::collections::BTreeMap::new())
+}

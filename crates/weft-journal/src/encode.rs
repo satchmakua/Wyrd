@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use wyrd_eval::{HttpRequest, HttpResponse, Provenance};
+use wyrd_eval::{dollars, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance};
 
 use crate::chain::{blob_hash, short};
 use crate::{Event, Journal};
@@ -20,6 +20,7 @@ pub(crate) enum Call<'a> {
     List(&'a Path),
     Exists(&'a Path),
     Http(&'a HttpRequest),
+    Model(&'a ModelCall),
     Env(&'a str),
     Clock,
     Sleep(u64),
@@ -57,6 +58,7 @@ impl Call<'_> {
             Call::List(_) => "fs.list",
             Call::Exists(_) => "fs.exists",
             Call::Http(_) => "http",
+            Call::Model(_) => "model",
             Call::Env(_) => "env",
             Call::Clock => "clock",
             Call::Sleep(_) => "sleep",
@@ -84,6 +86,17 @@ impl Call<'_> {
                     "body": request.body.as_deref().map(|body| payloads.put(body, false)),
                 })
             }
+            // The prompt and what frames it are payloads like a request's body: what
+            // the model was asked is part of what the run did.
+            Call::Model(call) => json!({
+                "provider": call.provider,
+                "model": call.model,
+                "endpoint": call.endpoint,
+                "system": call.system.as_deref().map(|system| payloads.put(system, false)),
+                "prompt": payloads.put(&call.prompt, false),
+                "max_tokens": call.max_tokens,
+                "price": call.price.map(|price| json!([price.input, price.output])),
+            }),
             Call::Env(name) => json!({ "name": name }),
             Call::Clock => json!({}),
             Call::Sleep(ms) => json!({ "ms": ms }),
@@ -104,7 +117,25 @@ impl Call<'_> {
             }
             Call::List(real) => format!("list {}", shown(real)),
             Call::Exists(real) => format!("check whether {} exists", shown(real)),
-            Call::Http(request) => format!("{} {}", request.method, request.url),
+            // What a request sends is part of what it is: two posts to one URL are
+            // told apart by their bodies.
+            Call::Http(request) => match &request.body {
+                Some(body) => format!(
+                    "{} {} with {} bytes ({})",
+                    request.method,
+                    request.url,
+                    body.len(),
+                    short(&blob_hash(body))
+                ),
+                None => format!("{} {}", request.method, request.url),
+            },
+            Call::Model(call) => format!(
+                "ask {}/{} with {} bytes, for at most {} tokens",
+                call.provider,
+                call.model,
+                call.prompt.len(),
+                call.max_tokens
+            ),
             Call::Env(name) => format!("read the environment variable `{name}`"),
             Call::Clock => "read the real clock".to_string(),
             Call::Sleep(ms) => format!("wait {ms} ms"),
@@ -123,6 +154,9 @@ pub(crate) enum Answer<'a> {
     Names(&'a Result<Vec<String>, String>),
     Bool(bool),
     Response(&'a Result<HttpResponse, String>),
+    /// A model's answer, and what it cost at the price the call carried, if it carried
+    /// one.
+    Model(&'a Result<ModelAnswer, String>, Option<u64>),
     Env(&'a Option<String>),
     Clock(i64),
     Slept,
@@ -152,6 +186,15 @@ impl Answer<'_> {
                     "status": response.status,
                     "headers": payloads.put(&headers, false),
                     "body": payloads.put(&response.body, false),
+                })
+            }),
+            Answer::Model(result, cost) => either(result, |answer| {
+                json!({
+                    "text": payloads.put(&answer.text, false),
+                    "input_tokens": answer.input_tokens,
+                    "output_tokens": answer.output_tokens,
+                    "stop": answer.stop,
+                    "cost_nanodollars": cost,
                 })
             }),
             Answer::Env(value) => {
@@ -218,6 +261,17 @@ pub(crate) fn response(result: &Value, journal: &Journal) -> Option<Result<HttpR
     })
 }
 
+pub(crate) fn model(result: &Value, journal: &Journal) -> Option<Result<ModelAnswer, String>> {
+    decode(result, |ok| {
+        Some(ModelAnswer {
+            text: blob_text(journal, ok.get("text")?)?,
+            input_tokens: ok.get("input_tokens")?.as_u64()?,
+            output_tokens: ok.get("output_tokens")?.as_u64()?,
+            stop: ok.get("stop")?.as_str()?.to_string(),
+        })
+    })
+}
+
 /// The outer `Option` is whether the record could be read; the inner one is the answer
 /// itself, a variable that is set or not.
 #[allow(clippy::option_option)]
@@ -262,6 +316,11 @@ pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
             take(ok.and_then(|ok| ok.get("headers")));
             take(ok.and_then(|ok| ok.get("body")));
         }
+        "model" => {
+            take(event.args.get("system"));
+            take(event.args.get("prompt"));
+            take(ok.and_then(|ok| ok.get("text")));
+        }
         _ => {}
     }
     found
@@ -285,10 +344,38 @@ fn plain(path: &str) -> &str {
     path.strip_prefix(r"\\?\").unwrap_or(path)
 }
 
+/// Whether an interaction is an act — one that changes the world — rather than an
+/// observation of it: a file written, or a request that is not a GET. A preview records
+/// an act without performing it, and an execution performs only the acts recorded.
+#[must_use]
+pub fn is_act(event: &Event) -> bool {
+    match event.op.as_str() {
+        "fs.write" => true,
+        "http" => event.args.get("method").and_then(Value::as_str) != Some("GET"),
+        _ => false,
+    }
+}
+
 /// An event in words: the interaction, and what the world answered. Secret payloads
-/// are described by size alone.
+/// are described by size alone. In a preview, an act reads as what would be done.
 #[must_use]
 pub fn describe(event: &Event, journal: &Journal) -> String {
+    let made = described(event, journal);
+    if !event.previewed {
+        return made;
+    }
+    let (what, answer) = made.split_once(" → ").unwrap_or((&made, ""));
+    // An act, or a wait: neither was made.
+    if is_act(event) || event.op == "sleep" {
+        format!("would {what}")
+    } else {
+        // An observation of something the preview itself "did".
+        format!("{what} → {answer}, as previewed")
+    }
+}
+
+/// An event in words, as an interaction that was made.
+fn described(event: &Event, journal: &Journal) -> String {
     let arg = |key: &str| plain(event.args.get(key).and_then(Value::as_str).unwrap_or("?"));
     let answer = match split(&event.result) {
         Some(Err(message)) => format!("failed: {message}"),
@@ -310,6 +397,26 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
                     ok.get("body").and_then(Value::as_str).unwrap_or("")
                 )
             ),
+            "model" => {
+                let count = |key: &str| ok.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let cost = ok
+                    .get("cost_nanodollars")
+                    .and_then(Value::as_u64)
+                    .map_or_else(String::new, |cost| format!(", {}", dollars(cost)));
+                let stop = match ok.get("stop").and_then(Value::as_str) {
+                    Some("end") | None => String::new(),
+                    Some(other) => format!(", stopped at `{other}`"),
+                };
+                format!(
+                    "{}, {} input and {} output tokens{cost}{stop}",
+                    blob_size(
+                        journal,
+                        ok.get("text").and_then(Value::as_str).unwrap_or("")
+                    ),
+                    count("input_tokens"),
+                    count("output_tokens"),
+                )
+            }
             "env" => match ok.as_str() {
                 Some(hash) => format!("a value ({})", blob_size(journal, hash)),
                 None => "not set".to_string(),
@@ -330,7 +437,21 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
         ),
         "fs.list" => format!("list {}", arg("real")),
         "fs.exists" => format!("check whether {} exists", arg("real")),
-        "http" => format!("{} {}", arg("method"), arg("url")),
+        "http" => match event.args.get("body").and_then(Value::as_str) {
+            Some(body) => format!(
+                "{} {} with {}",
+                arg("method"),
+                arg("url"),
+                blob_size(journal, body)
+            ),
+            None => format!("{} {}", arg("method"), arg("url")),
+        },
+        "model" => format!(
+            "ask {}/{} with {}",
+            arg("provider"),
+            arg("model"),
+            blob_size(journal, arg("prompt"))
+        ),
         "env" => format!("read the environment variable `{}`", arg("name")),
         "clock" => "read the real clock".to_string(),
         "sleep" => format!(
@@ -404,9 +525,16 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
                 replace(ok, "body");
             }
         }
+        "model" => {
+            replace(&mut args, "system");
+            replace(&mut args, "prompt");
+            if let Some(ok) = result.get_mut("ok") {
+                replace(ok, "text");
+            }
+        }
         _ => {}
     }
-    json!({
+    let mut shown = json!({
         "index": event.index,
         "at_us": event.at_us,
         "op": event.op,
@@ -414,5 +542,11 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
         "args": args,
         "result": result,
         "described": describe(event, journal),
-    })
+    });
+    // In a preview: an interaction that was not made, with the answer it was assumed
+    // to have.
+    if event.previewed {
+        shown["previewed"] = json!(true);
+    }
+    shown
 }

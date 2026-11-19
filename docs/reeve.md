@@ -1,7 +1,12 @@
 # Reeve — an agent that acts under a warrant
 
 _Status: specified, not built. Milestones M15–M18 in [ROADMAP.md](../ROADMAP.md) build
-it, once G1 has been measured (M13). Section references (§N) point into the
+it, now that G1 has been measured (M13). Three have shipped: model calls as a
+capability (M15, [ADR-0011](adr/0011-model-calls-as-a-capability.md)), narrowing by
+argument with grants that arrive narrowed (M16,
+[ADR-0012](adr/0012-narrowing-by-argument.md)), and preview and execute (M17,
+[ADR-0013](adr/0013-preview-and-execute.md)). Reeve itself (M18) is not built. Section
+references (§N) point into the
 [foundational design](Wyrd_Weft_Foundational_Design_v0_2.md)._
 
 A reeve was the official who managed a lord's affairs under delegated authority and

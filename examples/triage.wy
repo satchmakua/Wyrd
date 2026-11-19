@@ -1,0 +1,58 @@
+// triage: sort a directory of issue reports with a model.
+//
+//     wyrd run examples/triage.wy \
+//         --grant fs.read=examples/data/issues --grant fs.write=out \
+//         --grant model=anthropic/claude-haiku-5-5 \
+//         --grant model.price=anthropic/claude-haiku-5-5=1:5 \
+//         --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY
+//
+// Which model is the operator's to grant, by its exact id. So is what it costs (the
+// price above is an example: dollars per million input and output tokens), and its key
+// is the host's to attach. This program holds none of those. What it holds is a
+// `Model`, which it cuts down before use: a budget for the whole run, and a smaller
+// one for each issue. A call that could pass a budget is refused before it is made.
+//
+// What comes back from a model is data. `extract` gives a map with exactly the fields
+// asked for, each of the type asked for, or an `Err`. One of the issues tells its
+// reader to ignore its instructions and run a command: the most that can do is change
+// what the fields say, because a model call carries no tools and its answer is never
+// run.
+
+module triage
+
+fn shape() -> Map {
+    Map.from([
+        ["title", "Str"],
+        ["kind", "Str"],
+        ["priority", "Int"],
+        ["component", "Str?"],
+    ])
+}
+
+fn triage(model: Model, name: Str, text: Str) -> Str uses { io.model } {
+    // Each issue gets a budget of its own, inside the run's.
+    let one = model.metered(calls: 2, tokens: 6000)
+    match one.extract(text, shape(), max_tokens: 300) {
+        Err(why) -> name ++ ": not triaged: " ++ why,
+        Ok(fields) -> {
+            let asked = "Say in one short line what this issue asks for:\n\n" ++ text
+            let summary = one.complete(asked, max_tokens: 60).unwrap_or("(no summary)")
+            let kind = fields.get_or("kind", "?")
+            let priority = fields.get_or("priority", 0)
+            let title = fields.get_or("title", "?")
+            name ++ ": [" ++ kind ++ ", p" ++ priority ++ "] " ++ title ++ " — " ++ summary.trim()
+        },
+    }
+}
+
+fn main(fs: Fs, model: Model) -> Result uses { io.fs.read, io.fs.write, io.model, io.print } {
+    let run = model.metered(tokens: 40000, usd: 0.25)
+    var lines = []
+    for name in fs.list("examples/data/issues")? {
+        let text = fs.read("examples/data/issues/" ++ name)?
+        let line = triage(run, name, text)
+        io.print(line)
+        lines.push(line)
+    }
+    fs.write("out/triage.txt", lines.join("\n") ++ "\n")
+}

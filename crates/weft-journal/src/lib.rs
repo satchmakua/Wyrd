@@ -67,12 +67,16 @@
 
 mod chain;
 mod encode;
+mod execute;
+mod preview;
 mod record;
 mod redact;
 mod replay;
 
 pub use chain::{read, Broken, Journal, Writer, MAGIC};
-pub use encode::{describe, describe_provenance, shown};
+pub use encode::{describe, describe_provenance, is_act, shown};
+pub use execute::{Execute, Executed};
+pub use preview::{Preview, ASSUMED_STATUS};
 pub use record::{RecordSummary, Recorder, Recording};
 pub use redact::{redact, Redacted};
 pub use replay::{run_config, Divergence, Replay};
@@ -136,6 +140,11 @@ pub struct Header {
     /// guarantees, which is coarser than a run's (§5.2, §15.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessNote>,
+    /// Set on the journal of a preview, and absent on a recording: the run's acts —
+    /// its writes, and its requests other than GET — were written down as asked for
+    /// and not performed (see [`Preview`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
 }
 
 /// A process recorded through an SDK, and what its journal can and cannot vouch for.
@@ -237,6 +246,11 @@ pub struct Event {
     pub args: serde_json::Value,
     /// `{"ok": …}` or `{"err": "…"}`.
     pub result: serde_json::Value,
+    /// In a preview: this interaction was not made, and its answer is what the preview
+    /// assumed — an act taken to have succeeded, a wait not waited, or a read of a
+    /// file the preview itself "wrote". Absent everywhere else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub previewed: bool,
 }
 
 /// How a run finished.

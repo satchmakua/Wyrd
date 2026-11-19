@@ -1941,7 +1941,11 @@ impl<'m, 'd> Walker<'m, 'd> {
         let types = self.plain_args(args);
         let name = method.text.as_str();
         match name {
-            "narrow" | "metered" | "read_only" => return receiver.clone(),
+            "narrow" => {
+                self.narrowing(capability, args, &types);
+                return receiver.clone();
+            }
+            "metered" | "read_only" => return receiver.clone(),
             "revoke" => return Ty::Unit,
             _ => {}
         }
@@ -1976,6 +1980,69 @@ impl<'m, 'd> Walker<'m, 'd> {
             );
         }
         Ty::Unknown
+    }
+
+    /// The named arguments of a `narrow` (`W0220`): each has to be something the
+    /// capability can be narrowed by. For one the module declares, that is a parameter
+    /// of one of its operations (or `hosts`), and a value given for it has to be of the
+    /// type the parameter takes, or no argument could ever equal it.
+    fn narrowing(&mut self, capability: &str, args: &[Arg], types: &[Ty]) {
+        let declared = self.decls.capabilities.get(capability).copied();
+        let mut by: Vec<&str> = match declared {
+            Some(operations) => operations
+                .iter()
+                .flat_map(|sig| &sig.params)
+                .map(|param| param.name.text.as_str())
+                .filter(|name| *name != "self")
+                .chain(["hosts"])
+                .collect(),
+            None => match prelude::capability(capability) {
+                Some(known) => known.narrow_by.to_vec(),
+                None => return,
+            },
+        };
+        by.sort_unstable();
+        by.dedup();
+        for (arg, ty) in args.iter().zip(types) {
+            let Some(name) = &arg.name else { continue };
+            if !by.contains(&name.text.as_str()) {
+                // The nearest name, or the only one there is.
+                let near = crate::closest(&name.text, by.iter().copied())
+                    .or_else(|| (by.len() == 1).then(|| by[0]));
+                let fix = near.map(|near| Fix {
+                    description: format!("narrow by `{near}`"),
+                    span: name.span,
+                    replacement: near.to_string(),
+                });
+                let can: Vec<String> = by.iter().map(|known| format!("`{known}`")).collect();
+                self.report(
+                    codes::UNKNOWN_NARROWING,
+                    format!(
+                        "`{capability}` cannot be narrowed by `{}`; it can be narrowed by {}",
+                        name.text,
+                        can.join(", ")
+                    ),
+                    name.span,
+                    fix,
+                );
+                continue;
+            }
+            // A value of another type than the parameter's is one no argument equals.
+            let wanted = declared.and_then(|operations| {
+                operations
+                    .iter()
+                    .flat_map(|sig| &sig.params)
+                    .find(|param| param.name.text == name.text)
+                    .and_then(|param| param.ty.as_ref())
+                    .map(|ty| self.decls.ty(ty))
+            });
+            if let Some(wanted) = wanted {
+                if !matches!(ty, Ty::List(_)) {
+                    let wants = format!("`{capability}.narrow({}: …)` takes", name.text);
+                    self.must_fit(&arg.value, ty, &wanted, &wants);
+                }
+            }
+        }
     }
 
     /// A method that changes its receiver in place, called on a value nothing holds
@@ -2154,6 +2221,12 @@ mod tests {
             ("W0208", "module m\nfn f(fs: Fs, path: Str) -> Result uses { io.fs.read } { fs.read_to_string(path) }", "fs.read(path)"),
             ("W0208", "module m\nfn f(net: Net, url: Str) -> Result uses { io.net } { net.fetch(url) }", "net.get(url)"),
             ("W0208", "module m\nfn f(fs: Fs, path: Str) -> Result uses { io.fs.read } { fs.raed(path) }", "fs.read(path)"),
+            ("W0208", "module m\nfn f(net: Net, url: Str) -> Result uses { io.net } { net.http_delete(url) }", "net.delete(url)"),
+            ("W0208", "module m\nfn f(net: Net, url: Str) -> Result uses { io.net } { net.put_json(url, Map.new()) }", "net.put(url, Map.new())"),
+            ("W0208", "module m\nfn f(model: Model, text: Str) -> Result uses { io.model } { model.ask(text) }", "model.complete(text)"),
+            ("W0208", "module m\nfn f(model: Model, text: Str) -> Result uses { io.model } { model.generate(text, max_tokens: 64) }", "model.complete(text, max_tokens: 64)"),
+            ("W0208", "module m\nfn f(model: Model, text: Str, shape: Map) -> Result uses { io.model } { model.parse(text, shape) }", "model.extract(text, shape)"),
+            ("W0208", "module m\nfn f(model: Model, text: Str) -> Result uses { io.model } { model.compelte(text) }", "model.complete(text)"),
             // --- a fold by another language's name ---
             ("W0208", "module m\nfn f(xs: List) -> Int {\n    xs.fold(0, fn(sum, x) { sum + x })\n}", "        var sum = 0\n        for x in xs {\n            sum = sum + x\n        }\n        sum\n    }"),
             ("W0208", "module m\nfn f(xs: List[Int]) -> Int {\n    xs.reduce(fn(sum, x) { sum + x }, 0)\n}", "var sum = 0"),
@@ -2165,6 +2238,8 @@ mod tests {
             ("W0212", "module m\nfn f(m: Map) -> Int {\n    var n = 0\n    for x in m.get(\"xs\") {\n        n += 1\n    }\n    n\n}", "in m.get(\"xs\").unwrap() {"),
             ("W0212", "module m\nfn f(m: Map[Str, Int]) -> Option {\n    Some(m.get(\"a\") + 1)\n}", "Some(m.get(\"a\")? + 1)"),
             ("W0212", "module m\nfn f(fs: Fs) -> Int uses { io.fs.read } { fs.read(\"a.txt\").len() }", "fs.read(\"a.txt\").unwrap().len()"),
+            ("W0212", "module m\nfn f(model: Model) -> Str uses { io.model } { model.complete(\"hi\").upper() }", "model.complete(\"hi\").unwrap().upper()"),
+            ("W0212", "module m\nfn f(model: Model, shape: Map) -> Option uses { io.model } { model.extract(\"text\", shape).get(\"title\") }", "model.extract(\"text\", shape).unwrap().get(\"title\")"),
             // --- an operator on types it does not take ---
             ("W0213", "module m\nfn f(name: Str) -> Str { \"hello \" + name }", "\"hello \" ++ name"),
             ("W0213", "module m\nfn f(n: Int) -> Float { n * 2.5 }", "n.to_float() * 2.5"),
@@ -2182,6 +2257,7 @@ mod tests {
             ("W0214", "module m\nstruct P { x: Int, label: Str }\nfn f(n: Int) -> P { P { x: n, label: n } }", "label: n.to_str()"),
             ("W0214", "module m\nfn roll() -> Int uses { random } { random.next_int(6) }\nfn f() -> Int uses { random } { handle roll() { random.next_int(n) -> resume(\"4\") } }", "resume(4)"),
             ("W0214", "module m\nfn f(xs: List) -> Str { xs.join(1) }", "xs.join(1.to_str())"),
+            ("W0214", "module m\nfn f(model: Model, n: Int) -> Result uses { io.model } { model.complete(n) }", "model.complete(n.to_str())"),
             ("W0214", "module m\nfn f(n: Int) -> Int {\n    if n > 0 {\n        return Some(n)\n    }\n    0\n}", "return Some(n).unwrap()"),
             // --- a condition that is not a Bool ---
             ("W0215", "module m\nfn f(xs: List) -> Int { if xs { 1 } else { 0 } }", "if !xs.is_empty() {"),
@@ -2200,6 +2276,13 @@ mod tests {
             // --- a field its owner does not have ---
             ("W0218", "module m\nstruct Point { left: Int, top: Int }\nfn f(p: Point) -> Int { p.lft }", "p.left"),
             ("W0218", "module m\nstruct Point { left: Int, top: Int }\nfn f() -> Point { Point { left: 1, tp: 2 } }", "top: 2"),
+            // --- a narrowing by something the capability cannot be narrowed by ---
+            ("W0220", "module m\nfn f(net: Net) -> Net { net.narrow(method: [\"GET\"]) }", "net.narrow(methods: [\"GET\"])"),
+            ("W0220", "module m\nfn f(net: Net) -> Net { net.narrow(host: [\"a.example\"]) }", "net.narrow(hosts: [\"a.example\"])"),
+            ("W0220", "module m\nfn f(fs: Fs) -> Fs { fs.narrow(path: \"out\") }", "fs.narrow(dir: \"out\")"),
+            ("W0220", "module m\nfn f(model: Model) -> Model { model.narrow(model: [\"anthropic/claude-haiku-5-5\"]) }", "model.narrow(models: ["),
+            ("W0220", "module m\ncapability Issues { fn list(self, repo: Str) -> Result uses { io.net } }\nfn f(issues: Issues) -> Issues { issues.narrow(rep: \"a/b\") }", "issues.narrow(repo: \"a/b\")"),
+            ("W0214", "module m\ncapability Issues { fn list(self, repo: Str) -> Result uses { io.net } }\nfn f(issues: Issues, n: Int) -> Issues { issues.narrow(repo: n) }", "issues.narrow(repo: n.to_str())"),
             // --- an in-place method on a value nothing holds ---
             ("W0219", "module m\nfn f(items: Map) -> List { items.keys().sort() }", "items.keys().sorted()"),
             ("W0219", "module m\nfn f(xs) -> List { xs.skip(1).reverse() }", "xs.skip(1).reversed()"),
@@ -2241,6 +2324,12 @@ mod tests {
     #[test]
     fn what_is_not_stated_is_left_to_the_run() {
         let silent = [
+            // A capability narrowed by what it can be narrowed by: hosts and methods, a
+            // parameter of one of its operations, one value or a list of them.
+            "module m\nfn f(net: Net) -> Net { net.narrow(hosts: [\"a.example\"], methods: [\"GET\"]) }",
+            "module m\ncapability Issues { fn list(self, repo: Str) -> Result uses { io.net }\n fn comment(self, repo: Str, number: Int) -> Result uses { io.net } }\nfn f(issues: Issues) -> Issues { issues.narrow(repo: [\"a/b\", \"c/d\"], number: 7).narrow(hosts: [\"a.example\"]) }",
+            // A narrowing given positionally names nothing to check.
+            "module m\nfn f(net: Net, hosts: List) -> Net { net.narrow(hosts) }",
             // Parameters with no declared type.
             "module m\nfn f(x, y) { x + y }",
             "module m\nfn f(x) -> Int { x.len() + 1 }",

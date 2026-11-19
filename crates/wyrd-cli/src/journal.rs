@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use weft_journal::{
     describe, describe_provenance, run_config, shown, Broken, Clock, Definition, Divergence,
-    Journal, RecordSummary, Recorder, Recording, Replay,
+    Journal, Preview, RecordSummary, Recorder, Recording, Replay,
 };
 use wyrd_eval::{Host, Run, RunConfig, RuntimeError};
 use wyrd_syntax::ast::Module;
@@ -75,6 +75,16 @@ pub(crate) fn record_run(
         credentials: options.credentials.clone(),
         process: None,
     };
+    if options.preview.is_some() {
+        // A preview: the same journal, from a host that performs no act.
+        let mut previewer = Preview::start(host, BufWriter::new(file), recording)
+            .map_err(|e| format!("could not write the preview `{shown}`: {e}"))?;
+        let outcome = wyrd_eval::run_in_world(module, options.entry, config, &mut previewer);
+        let (_, summary) = previewer
+            .finish(&outcome)
+            .map_err(|e| format!("the preview `{shown}` could not be completed: {e}"))?;
+        return Ok((outcome, summary));
+    }
     let mut recorder = Recorder::start(host, BufWriter::new(file), recording)
         .map_err(|e| format!("could not write the journal `{shown}`: {e}"))?;
     let outcome = wyrd_eval::run_in_world(module, options.entry, config, &mut recorder);
@@ -375,6 +385,7 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "credentials": header.credentials,
             "redacted": header.redacted,
             "process": header.process,
+            "preview": header.preview,
         },
         "events": journal.events.iter().map(|event| shown(event, journal)).collect::<Vec<_>>(),
         "end": end,
@@ -452,6 +463,9 @@ fn show_text(path: &str, journal: &Journal) -> String {
     let _ = writeln!(out, "granted  {grants}");
     if let Some(principal) = &header.principal {
         let _ = writeln!(out, "as       {}", principal.chain);
+    }
+    if let Some(note) = crate::preview::preview_note(journal) {
+        let _ = writeln!(out, "{note}");
     }
     for note in &header.credentials {
         let _ = writeln!(

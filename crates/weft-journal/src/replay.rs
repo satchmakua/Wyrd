@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 use wyrd_eval::{
-    Grants, Host, HttpRequest, HttpResponse, Provenance, Run, RunConfig, RuntimeError,
+    Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RunConfig,
+    RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -46,7 +47,7 @@ pub struct Replay<'j> {
 }
 
 /// What a diverged replay answers while the interpreter stops.
-const DIVERGED: &str = "the replay has diverged from its record";
+pub(crate) const DIVERGED: &str = "the replay has diverged from its record";
 
 /// The configuration the recorded run ran under: its grants, its environment, its
 /// seed, its step budget, its clock. The entry point's effect bound depends on the
@@ -125,8 +126,26 @@ impl<'j> Replay<'j> {
         });
     }
 
+    /// Where this run has parted from the record: the first interaction that was not
+    /// the one recorded, or — asked once the run is over — the recorded one it never
+    /// made.
+    pub(crate) fn parted(&self) -> Option<Divergence> {
+        if let Some(divergence) = &self.divergence {
+            return Some(divergence.clone());
+        }
+        self.journal.events.get(self.next).map(|event| Divergence {
+            at: format!("event {}", self.next),
+            recorded: format!(
+                "{}, for {}",
+                describe(event, self.journal),
+                describe_provenance(&event.provenance)
+            ),
+            replayed: "nothing: this run made no more interactions".to_string(),
+        })
+    }
+
     /// The recorded event this call should be, if it is.
-    fn expect(&mut self, call: &Call) -> Option<&'j Event> {
+    pub(crate) fn expect(&mut self, call: &Call) -> Option<&'j Event> {
         if self.divergence.is_some() {
             return None;
         }
@@ -287,6 +306,13 @@ impl Host for Replay<'_> {
 
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         self.answer(&Call::Http(request), encode::response)
+            .unwrap_or_else(|| Err(DIVERGED.to_string()))
+    }
+
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        // The model answered when the run was recorded: a replay gives that answer
+        // again and asks no one. It is replay, not the inference done over (§13.7).
+        self.answer(&Call::Model(call), encode::model)
             .unwrap_or_else(|| Err(DIVERGED.to_string()))
     }
 

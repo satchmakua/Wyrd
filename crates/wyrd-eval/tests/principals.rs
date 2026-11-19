@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    run_in_world, EvalError, Grants, Host, HttpRequest, HttpResponse, NoWorld, Provenance, Run,
-    RunConfig, RuntimeError, Value,
+    run_in_world, EvalError, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    NoWorld, Provenance, Run, RunConfig, RuntimeError, Value,
 };
 use wyrd_store::Principal;
 use wyrd_syntax::parse;
@@ -45,6 +45,10 @@ impl Host for Desk {
 
     fn http(&mut self, _request: &HttpRequest) -> Result<HttpResponse, String> {
         Err("no network here".to_string())
+    }
+
+    fn model(&mut self, _call: &ModelCall) -> Result<ModelAnswer, String> {
+        Err("no model here".to_string())
     }
 
     fn env(&mut self, _name: &str) -> Option<String> {

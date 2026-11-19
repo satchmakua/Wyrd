@@ -4,7 +4,8 @@
 //! the calls that led to it and every definition that had run before it, each with its
 //! content hash and, from the store, its author and the instruction it was written
 //! against; the authority, from the operator's grant down, and the principal it acted
-//! as; every observation the run made before it; and what the run was pinned to.
+//! as; every observation the run made before it — what it read, and what each model it
+//! asked answered — and what the run was pinned to.
 //!
 //! An upper bound, and the report says so: everything listed *could* have contributed.
 //! Which of it actually did is a question about values, and needs labels (Phase 4).
@@ -35,6 +36,7 @@ const OBSERVATIONS: &[&str] = &[
     "fs.list",
     "fs.exists",
     "http",
+    "model",
     "env",
     "clock",
     "tool",
@@ -373,6 +375,7 @@ impl<'j> Answer<'j> {
                 "principal": self.principal(),
             },
             "observations": self.observations.iter().map(|each| shown(each, self.journal)).collect::<Vec<_>>(),
+            "models": self.models().iter().map(ModelCalled::json).collect::<Vec<_>>(),
             "pinned": {
                 "program": header.program.path,
                 "source": header.program.source,
@@ -517,12 +520,49 @@ impl<'j> Answer<'j> {
         if self.observations.is_empty() {
             let _ = writeln!(
                 out,
-                "  nothing: it read no file, response, variable, or clock"
+                "  nothing: it read no file, response, variable, or clock, and asked no model"
             );
         }
         for each in &self.observations {
             let _ = writeln!(out, "  {:>3}  {}", each.index, describe(each, self.journal));
         }
+        // The models whose answers it had, named: what a model said is an observation
+        // like any other, and no more checked than a file's contents.
+        let mut asked: Vec<(String, usize)> = Vec::new();
+        for call in self.models() {
+            match asked.iter_mut().find(|(model, _)| *model == call.model) {
+                Some((_, calls)) => *calls += 1,
+                None => asked.push((call.model, 1)),
+            }
+        }
+        if !asked.is_empty() {
+            let named: Vec<String> = asked
+                .iter()
+                .map(|(model, calls)| format!("{model} ({})", plural(*calls, "call")))
+                .collect();
+            let _ = writeln!(out, "  models asked: {}", named.join(", "));
+        }
+    }
+
+    /// The model calls among the observations, each with what it used.
+    fn models(&self) -> Vec<ModelCalled> {
+        self.observations
+            .iter()
+            .filter(|each| each.op == "model")
+            .map(|each| {
+                let arg = |key: &str| each.args.get(key).and_then(Value::as_str).unwrap_or("?");
+                let answer = each.result.get("ok");
+                let count = |key: &str| answer.and_then(|ok| ok.get(key)).and_then(Value::as_u64);
+                ModelCalled {
+                    index: each.index,
+                    model: format!("{}/{}", arg("provider"), arg("model")),
+                    answered: answer.is_some(),
+                    input_tokens: count("input_tokens"),
+                    output_tokens: count("output_tokens"),
+                    cost_nanodollars: count("cost_nanodollars"),
+                }
+            })
+            .collect()
     }
 
     /// What the run was pinned to, and where its authors came from.
@@ -544,6 +584,32 @@ impl<'j> Answer<'j> {
         );
         let _ = writeln!(out, "  granted {}", grants(&header.grants));
         let _ = writeln!(out, "  {}", store_line(store, store_dir));
+    }
+}
+
+/// One model call a run made before the output asked about.
+struct ModelCalled {
+    index: usize,
+    /// `provider/id`.
+    model: String,
+    /// Whether the service answered; a call that failed observed only the failure.
+    answered: bool,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    /// At the operator's price, if they gave one.
+    cost_nanodollars: Option<u64>,
+}
+
+impl ModelCalled {
+    fn json(&self) -> Value {
+        json!({
+            "index": self.index,
+            "model": self.model,
+            "answered": self.answered,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cost_nanodollars": self.cost_nanodollars,
+        })
     }
 }
 

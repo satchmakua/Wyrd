@@ -543,6 +543,7 @@ dependencies = [
 name = "weft-host"
 version = "0.0.0"
 dependencies = [
+ "serde_json",
  "ureq",
  "wyrd-eval",
 ]

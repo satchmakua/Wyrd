@@ -5,15 +5,16 @@
 //! the record and notices exactly where a run parts from it. The real filesystem and
 //! network are recorded and replayed end to end in `wyrd-cli`'s tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use weft_journal::{
-    describe, read, redact, run_config, shown, Clock, Definition, Divergence, Journal, Recorder,
-    Recording, Redaction, Replay,
+    describe, is_act, read, redact, run_config, shown, Clock, Definition, Divergence, Execute,
+    Executed, Journal, Preview, Recorder, Recording, Redaction, Replay,
 };
 use wyrd_eval::{
-    run_in_world, Grants, Host, HttpRequest, HttpResponse, Run, RunConfig, RuntimeError, Value,
+    run_in_world, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Run, RunConfig,
+    RuntimeError, Value,
 };
 use wyrd_syntax::{definition_hash, parse};
 
@@ -26,6 +27,14 @@ struct FakeWorld {
     env: BTreeMap<String, String>,
     now: i64,
     slept: Vec<u64>,
+    /// What the model service answers, in order. With none left, it is down.
+    answers: VecDeque<Result<ModelAnswer, String>>,
+    /// Every model call made, in order.
+    calls: Vec<ModelCall>,
+    /// Every request made, in order: its method, its URL, and what it sent.
+    sent: Vec<(String, String, Option<String>)>,
+    /// Every file written, in order.
+    wrote: Vec<String>,
 }
 
 fn key(path: &Path) -> String {
@@ -70,6 +79,7 @@ impl Host for FakeWorld {
     }
 
     fn fs_write(&mut self, real: &Path, text: &str) -> Result<(), String> {
+        self.wrote.push(key(real));
         self.files.insert(key(real), text.to_string());
         Ok(())
     }
@@ -89,10 +99,22 @@ impl Host for FakeWorld {
 
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         self.requests += 1;
+        self.sent.push((
+            request.method.to_string(),
+            request.url.clone(),
+            request.body.clone(),
+        ));
         self.responses
             .get(&request.url)
             .cloned()
             .ok_or_else(|| format!("no route to {}", request.url))
+    }
+
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        self.calls.push(call.clone());
+        self.answers
+            .pop_front()
+            .unwrap_or_else(|| Err("the model service is down".to_string()))
     }
 
     fn env(&mut self, name: &str) -> Option<String> {
@@ -150,6 +172,10 @@ fn config(src: &str, mut config: RunConfig) -> RunConfig {
 }
 
 fn recording(src: &str) -> Recording {
+    recording_under(src, GRANTS)
+}
+
+fn recording_under(src: &str, grants: &[&str]) -> Recording {
     let parsed = parse(src);
     Recording {
         wyrd: "test".to_string(),
@@ -168,7 +194,7 @@ fn recording(src: &str) -> Recording {
             })
             .collect(),
         entry: "main".to_string(),
-        grants: GRANTS.iter().map(ToString::to_string).collect(),
+        grants: grants.iter().map(ToString::to_string).collect(),
         env: vec![("TOKEN".to_string(), None)],
         seed: 0,
         max_steps: 10_000_000,
@@ -185,17 +211,27 @@ fn recording(src: &str) -> Recording {
 
 /// Record `src` running in `world`, and return the journal's text and the outcome.
 fn record(src: &str, world: &mut FakeWorld) -> (String, Result<Run, RuntimeError>) {
+    record_under(src, world, GRANTS)
+}
+
+/// Record `src` running in `world` under `grants`.
+fn record_under(
+    src: &str,
+    world: &mut FakeWorld,
+    grants: &[&str],
+) -> (String, Result<Run, RuntimeError>) {
     let parsed = parse(src);
     let run_config = config(
         src,
         RunConfig {
-            grants: Grants::parse(GRANTS).unwrap(),
+            grants: Grants::parse(grants).unwrap(),
             env: BTreeMap::from([("TOKEN".to_string(), None)]),
             ..RunConfig::default()
         },
     );
     let mut out = Vec::new();
-    let mut recorder = Recorder::start(&mut *world, &mut out, recording(src)).expect("start");
+    let mut recorder =
+        Recorder::start(&mut *world, &mut out, recording_under(src, grants)).expect("start");
     let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
     let (_, summary) = recorder.finish(&outcome).expect("finish");
     let text = String::from_utf8(out).expect("a journal is text");
@@ -664,4 +700,436 @@ fn a_tool_call_is_recorded_and_answered_on_replay_without_running() {
         replay.halted().is_some(),
         "the replay stops at the call that differs"
     );
+}
+
+/// A program that reads an issue, asks a model to label it within a budget, and writes
+/// the label down.
+const TRIAGE: &str = "module triage
+fn main(model: Model, fs: Fs) -> Result uses { io.model, io.fs.read, io.fs.write } {
+    let issue = fs.read(\"data/in.txt\")?
+    let cheap = model.metered(tokens: 2000, usd: 0.01)
+    let label = cheap.complete(\"Label this issue in one word: \" ++ issue, system: \"You label issues.\", max_tokens: 16)?
+    fs.write(\"out/label.txt\", label)
+}";
+
+const MODEL_GRANTS: &[&str] = &[
+    "fs.read=data",
+    "fs.write=out",
+    "model=anthropic/claude-haiku-5-5",
+    "model.price=anthropic/claude-haiku-5-5=1:5",
+    "model.endpoint=anthropic=http://127.0.0.1:9/v1/messages",
+];
+
+#[test]
+fn a_model_call_is_recorded_with_what_it_used_and_answered_from_the_record() {
+    let mut world = FakeWorld::standard();
+    world.answers.push_back(Ok(ModelAnswer {
+        text: "bug".to_string(),
+        input_tokens: 31,
+        output_tokens: 2,
+        stop: "end".to_string(),
+    }));
+    let (text, recorded) = record_under(TRIAGE, &mut world, MODEL_GRANTS);
+    let recorded = recorded.expect("the run succeeds");
+    assert_eq!(world.calls.len(), 1);
+    assert_eq!(world.files["/work/out/label.txt"], "bug");
+    let journal = read(&text).expect("the journal reads back");
+    let calls: Vec<_> = journal.events.iter().filter(|e| e.op == "model").collect();
+    assert_eq!(calls.len(), 1);
+    let call = calls[0];
+
+    // What was asked: which model, where, and the prompt and what framed it, as
+    // payloads.
+    let blob = |hash: &serde_json::Value| {
+        journal
+            .text(hash.as_str().expect("a hash"))
+            .expect("the payload is in the journal")
+            .to_string()
+    };
+    assert_eq!(call.args["provider"], "anthropic");
+    assert_eq!(call.args["model"], "claude-haiku-5-5");
+    assert_eq!(call.args["endpoint"], "http://127.0.0.1:9/v1/messages");
+    assert_eq!(call.args["max_tokens"], 16);
+    assert_eq!(call.args["price"], serde_json::json!([1_000, 5_000]));
+    assert_eq!(
+        blob(&call.args["prompt"]),
+        "Label this issue in one word: hello"
+    );
+    assert_eq!(blob(&call.args["system"]), "You label issues.");
+    // What came back, what it used, and what that cost at the operator's price.
+    let answer = &call.result["ok"];
+    assert_eq!(blob(&answer["text"]), "bug");
+    assert_eq!(answer["input_tokens"], 31);
+    assert_eq!(answer["output_tokens"], 2);
+    assert_eq!(answer["stop"], "end");
+    assert_eq!(answer["cost_nanodollars"], 31 * 1_000 + 2 * 5_000);
+    // And under what authority: the grant, and the budget the program set on it.
+    assert_eq!(call.provenance.operation, "Model.complete");
+    assert_eq!(call.provenance.target, "anthropic/claude-haiku-5-5");
+    assert_eq!(
+        call.provenance.authority,
+        [
+            "#0 `Model` granted for anthropic/claude-haiku-5-5",
+            "#2 metered to 2000 tokens, $0.010000",
+        ]
+    );
+    let described = describe(call, &journal);
+    assert!(
+        described.starts_with("ask anthropic/claude-haiku-5-5 with 35 bytes ("),
+        "{described}"
+    );
+    assert!(
+        described.ends_with("), 31 input and 2 output tokens, $0.000041"),
+        "{described}"
+    );
+    let as_shown = shown(call, &journal);
+    assert_eq!(as_shown["args"]["prompt"]["bytes"], 35);
+    assert_eq!(as_shown["result"]["ok"]["text"]["bytes"], 3);
+    assert_eq!(as_shown["result"]["ok"]["output_tokens"], 2);
+
+    // Replayed, the answer comes from the record: there is no model to ask.
+    let (divergence, replayed) = replay(&journal, TRIAGE);
+    assert_eq!(divergence, None, "a faithful replay parts from nothing");
+    assert_eq!(replayed.expect("replays").value, recorded.value);
+
+    // Another prompt is another call, and so is the same call under another budget.
+    let edited = TRIAGE.replace("in one word", "in two words");
+    let (divergence, _) = replay(&journal, &edited);
+    let divergence = divergence.expect("the prompt differs");
+    assert_eq!(divergence.at, format!("event {}", call.index));
+    assert!(
+        divergence.recorded.contains("with 35 bytes"),
+        "{divergence:?}"
+    );
+    assert!(
+        divergence.replayed.contains("with 36 bytes"),
+        "{divergence:?}"
+    );
+    let edited = TRIAGE.replace("tokens: 2000", "tokens: 3000");
+    let (divergence, _) = replay(&journal, &edited);
+    assert_eq!(
+        divergence.expect("the authority differs").at,
+        format!("event {}", call.index)
+    );
+}
+
+#[test]
+fn a_model_call_that_failed_or_was_refused_is_on_the_record_too() {
+    // The service is down: the failure is what the model call's record holds, and a
+    // replay fails the same way.
+    let mut down = FakeWorld::standard();
+    let (text, recorded) = record_under(TRIAGE, &mut down, MODEL_GRANTS);
+    let journal = read(&text).unwrap();
+    let failed = journal
+        .events
+        .iter()
+        .find(|e| e.op == "model")
+        .expect("the call was made");
+    assert_eq!(failed.result["err"], "the model service is down");
+    assert!(
+        describe(failed, &journal).ends_with("→ failed: the model service is down"),
+        "{}",
+        describe(failed, &journal)
+    );
+    let (divergence, replayed) = replay(&journal, TRIAGE);
+    assert_eq!(divergence, None);
+    assert_eq!(replayed.unwrap().value, recorded.unwrap().value);
+
+    // A call its budget does not cover is never made, so there is no interaction to
+    // record: the run's end says why it stopped.
+    let tight = TRIAGE.replace("tokens: 2000", "tokens: 20");
+    let mut world = FakeWorld::standard();
+    let (text, stopped) = record_under(&tight, &mut world, MODEL_GRANTS);
+    assert!(stopped.is_err());
+    assert!(world.calls.is_empty());
+    let journal = read(&text).unwrap();
+    assert!(journal.events.iter().all(|e| e.op != "model"));
+    let end = journal.end.as_ref().expect("the run's end is recorded");
+    assert_eq!(end.status, "error");
+    let why = end.error.as_deref().unwrap_or_default();
+    assert!(why.contains("20 tokens left of its budget"), "{why}");
+    let (divergence, _) = replay(&journal, &tight);
+    assert_eq!(divergence, None, "a refusal replays as a refusal");
+}
+
+// --- Preview and execute ---------------------------------------------------------------
+
+/// A program that looks before it acts: it reads a file and a page, posts what it
+/// found, writes a report, and reads its own report back.
+const ACTING: &str = "module acting
+fn main(fs: Fs, net: Net) -> Result uses { io.fs.read, io.fs.write, io.net, io.print } {
+    let text = fs.read(\"data/in.txt\")?
+    let seen = net.get(\"http://api.example/v1\")?
+    let sent = net.post(\"http://api.example/v1\", text ++ \":\" ++ seen.body)?
+    io.print(\"posted: \" ++ sent.status)
+    fs.write(\"out/report.txt\", text.upper())?
+    let back = fs.read(\"out/report.txt\")?
+    io.print(\"wrote: \" ++ back)
+    Ok(sent.status)
+}";
+
+/// What the acting program runs under: it reads its data, reads and writes its output,
+/// and reaches one host.
+const ACTING_GRANTS: &[&str] = &["fs.read=data", "fs=out", "net=api.example"];
+
+/// Preview `src` in `world`, and return the preview's journal and how the run went.
+fn preview(src: &str, world: &mut FakeWorld) -> (String, Result<Run, RuntimeError>) {
+    let parsed = parse(src);
+    let run_config = config(
+        src,
+        RunConfig {
+            grants: Grants::parse(ACTING_GRANTS).unwrap(),
+            env: BTreeMap::from([("TOKEN".to_string(), None)]),
+            ..RunConfig::default()
+        },
+    );
+    let mut out = Vec::new();
+    let mut previewer =
+        Preview::start(&mut *world, &mut out, recording_under(src, ACTING_GRANTS)).expect("start");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut previewer);
+    previewer.finish(&outcome).expect("finish");
+    (String::from_utf8(out).expect("a journal is text"), outcome)
+}
+
+/// Execute `src` against a preview's journal, in `world`.
+fn execute(
+    journal: &Journal,
+    src: &str,
+    world: &mut FakeWorld,
+) -> (Executed, Result<Run, RuntimeError>) {
+    let parsed = parse(src);
+    let run_config = config(
+        src,
+        run_config(journal).expect("the previewed configuration"),
+    );
+    let mut host = Execute::new(journal, &mut *world).expect("a preview");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut host);
+    let (_, executed) = host.finish(&outcome);
+    (executed, outcome)
+}
+
+/// The world a preview was made in, changed since: another file, another page, and a
+/// service that answers a POST with 201.
+fn changed() -> FakeWorld {
+    let mut world = FakeWorld::standard();
+    world
+        .files
+        .insert("/work/data/in.txt".to_string(), "changed".to_string());
+    let page = world.responses.get_mut("http://api.example/v1").unwrap();
+    page.status = 201;
+    page.body = "different".to_string();
+    world
+}
+
+#[test]
+fn a_preview_observes_for_real_and_records_its_acts_without_performing_them() {
+    let mut world = FakeWorld::standard();
+    let (text, outcome) = preview(ACTING, &mut world);
+    let run = outcome.expect("the previewed run finishes");
+    // Each act was taken to have succeeded, and the report the preview "wrote" read
+    // back as what was written.
+    assert_eq!(run.output, ["posted: 200", "wrote: HELLO"]);
+
+    // Nothing was written and nothing but the GET was sent.
+    assert!(world.wrote.is_empty(), "{:?}", world.wrote);
+    assert!(!world.files.contains_key("/work/out/report.txt"));
+    assert_eq!(world.sent.len(), 1);
+    assert_eq!(world.sent[0].0, "GET");
+
+    // The journal says it is a preview, and which interactions were not made.
+    let journal = read(&text).expect("the preview's chain is intact");
+    assert!(journal.header.preview);
+    let acts: Vec<_> = journal.events.iter().filter(|e| is_act(e)).collect();
+    assert_eq!(acts.len(), 2);
+    assert!(acts.iter().all(|act| act.previewed));
+    let would_post = describe(acts[0], &journal);
+    assert!(
+        would_post.starts_with("would POST http://api.example/v1 with 10 bytes ("),
+        "{would_post}"
+    );
+    let would_write = describe(acts[1], &journal);
+    assert!(
+        would_write.starts_with("would write 5 bytes ("),
+        "{would_write}"
+    );
+    assert!(would_write.ends_with("report.txt"), "{would_write}");
+    // What was observed was observed: those events are as a recording's.
+    let observed: Vec<_> = journal
+        .events
+        .iter()
+        .filter(|e| !e.previewed)
+        .map(|e| e.op.as_str())
+        .collect();
+    assert_eq!(
+        observed,
+        [
+            "fs.resolve",
+            "fs.resolve",
+            "fs.resolve",
+            "fs.read",
+            "http",
+            "fs.resolve",
+            "fs.resolve"
+        ]
+    );
+    let read_back = journal.events.last().expect("the read of the report");
+    assert_eq!(read_back.op, "fs.read");
+    assert!(read_back.previewed);
+    assert!(describe(read_back, &journal).ends_with(", as previewed"));
+
+    // A recording of the same run says nothing of previews: its bytes are as before.
+    let (recorded, _) = record_under(ACTING, &mut FakeWorld::standard(), ACTING_GRANTS);
+    assert!(
+        !recorded.contains("preview"),
+        "a recording carries no trace of previews"
+    );
+    assert!(!read(&recorded).unwrap().header.preview);
+
+    // A preview replays offline like any journal, to the same output.
+    let (divergence, replayed) = replay(&journal, ACTING);
+    assert_eq!(divergence, None);
+    assert_eq!(replayed.unwrap().output, run.output);
+}
+
+#[test]
+fn an_execution_does_exactly_the_acts_previewed_from_what_the_preview_saw() {
+    let (text, _) = preview(ACTING, &mut FakeWorld::standard());
+    let journal = read(&text).unwrap();
+
+    // The world has changed since. The run sees what the preview saw, so it does what
+    // the preview said it would: the same post, the same report.
+    let mut world = changed();
+    let (executed, outcome) = execute(&journal, ACTING, &mut world);
+    assert_eq!(
+        executed,
+        Executed {
+            performed: 2,
+            previewed: 2,
+            stopped: None,
+        }
+    );
+    assert!(executed.complete());
+    assert_eq!(
+        world.sent,
+        [(
+            "POST".to_string(),
+            "http://api.example/v1".to_string(),
+            Some("hello:fine".to_string())
+        )],
+        "only the act was sent, with what the preview saw"
+    );
+    assert_eq!(world.wrote, ["/work/out/report.txt"]);
+    assert_eq!(world.files["/work/out/report.txt"], "HELLO");
+    // What an act really answered is what the program is told: the service said 201,
+    // where the preview assumed 200. That is not a parting from the preview.
+    let run = outcome.expect("the run finishes");
+    assert_eq!(run.output, ["posted: 201", "wrote: HELLO"]);
+}
+
+#[test]
+fn an_edited_program_is_stopped_before_its_first_act_that_was_not_previewed() {
+    let (text, _) = preview(ACTING, &mut FakeWorld::standard());
+    let journal = read(&text).unwrap();
+
+    // It would post something else: stopped before the post. Nothing is sent or written.
+    let edited = ACTING.replace("text ++ \":\" ++ seen.body", "text ++ \"!\"");
+    let mut world = changed();
+    let (executed, outcome) = execute(&journal, &edited, &mut world);
+    assert_eq!((executed.performed, executed.previewed), (0, 2));
+    let stopped = executed.stopped.expect("it parted from the preview");
+    assert!(
+        stopped
+            .recorded
+            .starts_with("would POST http://api.example/v1"),
+        "{stopped:?}"
+    );
+    assert!(
+        stopped.replayed.starts_with("POST http://api.example/v1"),
+        "{stopped:?}"
+    );
+    assert!(world.sent.is_empty() && world.wrote.is_empty());
+    assert!(outcome.is_err(), "the run was stopped");
+
+    // It would write something else: the post, which was previewed, is made, and the
+    // run is stopped before the write.
+    let edited = ACTING.replace("text.upper()", "text");
+    let mut world = changed();
+    let (executed, _) = execute(&journal, &edited, &mut world);
+    assert_eq!((executed.performed, executed.previewed), (1, 2));
+    assert!(executed.stopped.is_some() && !executed.complete());
+    assert_eq!(world.sent.len(), 1);
+    assert!(
+        world.wrote.is_empty(),
+        "the write was not previewed, so it was not made"
+    );
+
+    // It would look at something the preview never looked at: stopped at the look.
+    let edited = ACTING.replace("data/in.txt", "data/other.txt");
+    let mut world = changed();
+    let (executed, _) = execute(&journal, &edited, &mut world);
+    assert_eq!(executed.performed, 0);
+    assert!(world.sent.is_empty() && world.wrote.is_empty());
+
+    // And an act more than the preview had is not made.
+    let more = ACTING.replace(
+        "    Ok(sent.status)",
+        "    fs.write(\"out/extra.txt\", \"more\")?\n    Ok(sent.status)",
+    );
+    let mut world = changed();
+    let (executed, _) = execute(&journal, &more, &mut world);
+    assert_eq!((executed.performed, executed.previewed), (2, 2));
+    assert!(executed.stopped.is_some());
+    assert_eq!(
+        world.wrote,
+        ["/work/out/report.txt"],
+        "the extra write was not made"
+    );
+}
+
+#[test]
+fn an_act_that_fails_ends_the_run_short_of_its_preview() {
+    let (text, _) = preview(ACTING, &mut FakeWorld::standard());
+    let journal = read(&text).unwrap();
+    // The service is gone: the post is tried and fails, the program stops at `?`, and
+    // the write that followed in the preview is not made.
+    let mut world = FakeWorld::standard();
+    world.responses.clear();
+    let (executed, outcome) = execute(&journal, ACTING, &mut world);
+    assert_eq!((executed.performed, executed.previewed), (1, 2));
+    let stopped = executed.stopped.expect("the run ended short");
+    // What the preview recorded next was the write's first step: where its path leads.
+    assert!(
+        stopped.recorded.contains("for Fs.write `out/report.txt`"),
+        "{stopped:?}"
+    );
+    assert_eq!(
+        stopped.replayed,
+        "nothing: this run made no more interactions"
+    );
+    assert!(world.wrote.is_empty());
+    assert!(
+        outcome.is_ok(),
+        "the program returned the failure as a value"
+    );
+}
+
+#[test]
+fn only_a_preview_that_finished_can_be_executed() {
+    // A recording is of acts already made.
+    let (recorded, _) = record_under(ACTING, &mut FakeWorld::standard(), ACTING_GRANTS);
+    let journal = read(&recorded).unwrap();
+    let refused = Execute::new(&journal, FakeWorld::default())
+        .err()
+        .expect("not a preview");
+    assert!(refused.contains("not a preview"), "{refused}");
+
+    // A preview of a run that was refused says nothing about what it would have done.
+    let reaching = ACTING.replace("out/report.txt", "elsewhere/report.txt");
+    let (text, outcome) = preview(&reaching, &mut FakeWorld::standard());
+    assert!(outcome.is_err(), "the write is outside the grant");
+    let journal = read(&text).unwrap();
+    let refused = Execute::new(&journal, FakeWorld::default())
+        .err()
+        .expect("it did not finish");
+    assert!(refused.contains("did not finish"), "{refused}");
 }

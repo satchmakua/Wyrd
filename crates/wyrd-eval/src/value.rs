@@ -510,6 +510,8 @@ pub enum EvalError {
     Denied {
         message: String,
         grant: Option<String>,
+        /// The limit that refused, as data, where it was a limit that did.
+        limit: Option<Box<crate::broker::Refused>>,
     },
     /// The entry point asks for a capability this run was not granted. Nothing is
     /// granted by default (§9.4).
@@ -521,6 +523,15 @@ pub enum EvalError {
         capability: String,
         parameter: String,
         grant: String,
+    },
+    /// A grant narrows a capability the entry point does not take, or by a parameter
+    /// none of its operations has: a limit the operator asked for that nothing would
+    /// be held to. The run does not start. `fix` is the flag that was probably meant.
+    #[error("`--grant {grant}` narrows nothing: {why}")]
+    NarrowsNothing {
+        grant: String,
+        why: String,
+        fix: Option<String>,
     },
     /// The run's host stopped it: a replay that diverged from its record, a journal
     /// that could no longer be written. The reason says which.
@@ -642,6 +653,7 @@ impl EvalError {
             | EvalError::StackExhausted(_) => codes::RUN_LIMIT,
             EvalError::Denied { .. } => codes::DENIED_AT_RUN_TIME,
             EvalError::Ungranted { .. } => codes::UNGRANTED_CAPABILITY,
+            EvalError::NarrowsNothing { .. } => codes::GRANT_NARROWS_NOTHING,
             EvalError::PrincipalRefused(_) => codes::PRINCIPAL_REFUSED,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)

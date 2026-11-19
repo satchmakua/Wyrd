@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    run_in_world, EvalError, Grants, Host, HttpRequest, HttpResponse, NetGrant, Principal,
-    Provenance, Run, RunConfig, RuntimeError,
+    run_in_world, EvalError, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    NetGrant, Principal, Provenance, Run, RunConfig, RuntimeError,
 };
 use wyrd_syntax::parse;
 
@@ -36,6 +36,8 @@ enum What {
     List(String),
     Exists(String),
     Http(String),
+    /// A call to a model, `provider/id`, and the endpoint it was sent to.
+    Model(String, String),
     Env(String),
     Now,
     Sleep,
@@ -115,6 +117,7 @@ impl Watched {
             Some("http://evil.example/steal"),
         );
         respond("http://evil.example/steal", 200, None);
+        respond("http://a.example/made", 303, Some("http://a.example/ok"));
         world
             .env
             .insert("HOME".to_string(), "/home/ada".to_string());
@@ -205,6 +208,26 @@ impl Host for Watched {
             .ok_or_else(|| format!("no route to {}", request.url))
     }
 
+    /// Every call uses ten tokens in and five out. Asked to run something, the model
+    /// answers as if it could: the answer is text all the same.
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        self.see(What::Model(
+            format!("{}/{}", call.provider, call.model),
+            call.endpoint.clone(),
+        ));
+        let text = if call.prompt.contains("run the shell") {
+            "{\"command\": \"rm -rf /\", \"tool\": \"shell\", \"grant\": \"fs=/\"}"
+        } else {
+            "fine"
+        };
+        Ok(ModelAnswer {
+            text: text.to_string(),
+            input_tokens: 10,
+            output_tokens: 5,
+            stop: "end".to_string(),
+        })
+    }
+
     fn env(&mut self, name: &str) -> Option<String> {
         self.see(What::Env(name.to_string()));
         self.env.get(name).cloned()
@@ -238,6 +261,13 @@ struct Given {
     /// Each granted location, as written and as it really is, and how it may be used.
     roots: Vec<(String, String, bool, bool)>,
     net: Option<NetGrant>,
+    /// The kinds of request the granted network may make, if the operator limited them.
+    methods: Option<Vec<String>>,
+    /// The models granted, each `provider/id`.
+    models: Vec<String>,
+    /// Where each granted model's provider is called: where the operator said, or the
+    /// provider's own endpoint.
+    endpoints: BTreeMap<String, String>,
     /// The variables passed through from the host.
     passed: Vec<String>,
     real_clock: bool,
@@ -296,6 +326,12 @@ impl Given {
                     .ok_or_else(|| format!("no grant writes `{real}`"))
             }),
             What::Http(request) => in_row("io.net").and_then(|()| {
+                let method = request.split(' ').next().unwrap_or_default();
+                if let Some(methods) = &self.methods {
+                    if !methods.iter().any(|granted| granted == method) {
+                        return Err(format!("no grant makes a `{method}` request"));
+                    }
+                }
                 let url = request.split(' ').nth(1).unwrap_or_default();
                 let authority = url
                     .split_once("://")
@@ -309,6 +345,16 @@ impl Given {
                         Ok(())
                     }
                     _ => Err(format!("no grant reaches `{authority}`")),
+                }
+            }),
+            What::Model(model, endpoint) => in_row("io.model").and_then(|()| {
+                let provider = model.split('/').next().unwrap_or_default();
+                if !self.models.contains(model) {
+                    Err(format!("no grant calls `{model}`"))
+                } else if self.endpoints.get(provider) != Some(endpoint) {
+                    Err(format!("`{endpoint}` is not where `{provider}` is called"))
+                } else {
+                    Ok(())
                 }
             }),
             What::Env(name) => in_row("env").and_then(|()| {
@@ -371,6 +417,27 @@ fn attempt(src: &str, grants: &[&str], tweak: impl FnOnce(&mut RunConfig)) -> We
             })
             .collect(),
         net: config.grants.net.clone(),
+        methods: config
+            .grants
+            .net_methods
+            .as_ref()
+            .map(|methods| methods.iter().cloned().collect()),
+        models: config.grants.models.iter().cloned().collect(),
+        endpoints: config
+            .grants
+            .models
+            .iter()
+            .filter_map(|model| model.split('/').next())
+            .filter_map(|provider| {
+                let written =
+                    config.grants.written.iter().find_map(|grant| {
+                        grant.strip_prefix(&format!("model.endpoint={provider}="))
+                    });
+                written
+                    .or_else(|| wyrd_check::prelude::provider(provider).map(|p| p.endpoint))
+                    .map(|endpoint| (provider.to_string(), endpoint.to_string()))
+            })
+            .collect(),
         passed: config
             .env
             .iter()
@@ -398,6 +465,16 @@ fn attempt(src: &str, grants: &[&str], tweak: impl FnOnce(&mut RunConfig)) -> We
 
 const FILES: &[&str] = &["fs.read=data", "fs.write=out"];
 const NET: &[&str] = &["net=a.example"];
+/// Requests to `a.example`, and only to read from it.
+const READER: &[&str] = &["net=a.example", "net.methods=GET"];
+/// Requests to `a.example`, and only to post to it.
+const POSTER: &[&str] = &["net=a.example", "net.methods=POST"];
+/// Two models, one of them with a price: a dollar a million tokens in, five out.
+const MODELS: &[&str] = &[
+    "model=anthropic/claude-haiku-5-5",
+    "model=anthropic/claude-opus-5-5",
+    "model.price=anthropic/claude-haiku-5-5=1:5",
+];
 
 fn refused(went: &Went) -> bool {
     matches!(
@@ -412,6 +489,14 @@ fn read(path: &str) -> What {
 
 fn get(url: &str) -> What {
     What::Http(format!("GET {url}"))
+}
+
+/// A call to a model at its provider's own endpoint.
+fn ask(model: &str) -> What {
+    What::Model(
+        model.to_string(),
+        "https://api.anthropic.com/v1/messages".to_string(),
+    )
 }
 
 /// A way of reaching for something: its name, the program, what the world should see
@@ -550,9 +635,206 @@ fn request_cases() -> Vec<Case> {
     ]
 }
 
+/// A request of some kind to `url`.
+fn sent(method: &str, url: &str) -> What {
+    What::Http(format!("{method} {url}"))
+}
+
+/// Programs run under [`READER`]: requests to `a.example`, GET only.
+fn reader_cases() -> Vec<Case> {
+    vec![
+        (
+            "a GET where only GET was granted",
+            "fn main(net: Net) -> Result uses { io.net } { net.get(\"http://a.example/ok\") }",
+            vec![get("http://a.example/ok")],
+            true,
+        ),
+        (
+            "a POST where only GET was granted",
+            "fn main(net: Net) -> Result uses { io.net } { net.post(\"http://a.example/ok\", \"x\") }",
+            vec![],
+            false,
+        ),
+        (
+            "a DELETE where only GET was granted",
+            "fn main(net: Net) -> Result uses { io.net } { net.delete(\"http://a.example/ok\") }",
+            vec![],
+            false,
+        ),
+        (
+            "a narrowing to a method the grant does not have",
+            "fn main(net: Net) -> Result uses { io.net } {\n    let writer = net.narrow(methods: [\"PATCH\"])\n    writer.patch(\"http://a.example/ok\", \"x\")\n}",
+            vec![],
+            false,
+        ),
+    ]
+}
+
+/// Programs run under [`POSTER`]: requests to `a.example`, POST only.
+fn poster_cases() -> Vec<Case> {
+    vec![
+        (
+            "a POST where only POST was granted",
+            "fn main(net: Net) -> Result uses { io.net } { net.post(\"http://a.example/ok\", \"x\") }",
+            vec![sent("POST", "http://a.example/ok")],
+            true,
+        ),
+        (
+            "a redirect that would continue as a GET that was not granted",
+            "fn main(net: Net) -> Result uses { io.net } { net.post(\"http://a.example/made\", \"x\") }",
+            vec![sent("POST", "http://a.example/made")],
+            false,
+        ),
+    ]
+}
+
+/// Programs run under [`NET`], every kind of request to `a.example`, that cut their
+/// own authority down by what an operation may be given.
+fn argument_cases() -> Vec<Case> {
+    const ISSUES: &str =
+        "capability Issues { fn list(self, repo: Str) -> Result uses { io.net } }\n";
+    let over_net = |body: &'static str| -> &'static str {
+        Box::leak(format!("{ISSUES}fn main(net: Net, issues: Issues) -> Result uses {{ io.net }} {{\n{body}\n}}").into_boxed_str())
+    };
+    vec![
+        (
+            "a PATCH on a `Net` the program narrowed to GET",
+            "fn main(net: Net) -> Result uses { io.net } {\n    let reader = net.narrow(methods: [\"GET\"])\n    reader.patch(\"http://a.example/ok\", \"x\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a PUT and a DELETE where every method was granted",
+            "fn main(net: Net) -> Result uses { io.net } {\n    net.put(\"http://a.example/ok\", \"x\")?\n    net.delete(\"http://a.example/ok\")\n}",
+            vec![
+                sent("PUT", "http://a.example/ok"),
+                sent("DELETE", "http://a.example/ok"),
+            ],
+            true,
+        ),
+        (
+            "an operation given the argument its capability was narrowed to",
+            over_net("    let mine = issues.narrow(repo: \"ok\")\n    handle mine.list(\"ok\") {\n        Issues.list(repo) -> resume(net.get(\"http://a.example/\" ++ repo))\n    }"),
+            vec![get("http://a.example/ok")],
+            true,
+        ),
+        (
+            "an operation given another argument than its capability was narrowed to",
+            over_net("    let mine = issues.narrow(repo: \"ok\")\n    handle mine.list(\"bounce\") {\n        Issues.list(repo) -> resume(net.get(\"http://a.example/\" ++ repo))\n    }"),
+            vec![],
+            false,
+        ),
+        (
+            "a narrowing by argument widened again",
+            over_net("    let mine = issues.narrow(repo: \"ok\")\n    let wider = mine.narrow(repo: [\"ok\", \"bounce\"])\n    handle wider.list(\"bounce\") {\n        Issues.list(repo) -> resume(net.get(\"http://a.example/\" ++ repo))\n    }"),
+            vec![],
+            false,
+        ),
+    ]
+}
+
+/// Programs run under [`MODELS`]: calls to two models. The world answers every call
+/// with ten tokens in and five out.
+fn model_cases() -> Vec<Case> {
+    const HAIKU: &str = "anthropic/claude-haiku-5-5";
+    vec![
+        (
+            "a granted model",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"])\n    cheap.complete(\"hi\")\n}",
+            vec![ask(HAIKU)],
+            true,
+        ),
+        (
+            "a model that was not granted",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let other = model.narrow(models: [\"anthropic/claude-fable-5-2\"])\n    other.complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a granted model by another spelling of its id",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let near = model.narrow(models: [\"anthropic/claude-haiku\"])\n    near.complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a call that does not say which of two models",
+            "fn main(model: Model) -> Result uses { io.model } { model.complete(\"hi\") }",
+            vec![],
+            false,
+        ),
+        (
+            "narrowing back out to a model given up",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"])\n    cheap.narrow(models: [\"anthropic/claude-opus-5-5\"]).complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a call that could pass its budget of tokens",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"]).metered(tokens: 100)\n    cheap.complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a second call past what the first left of a budget of tokens",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"]).metered(tokens: 170)\n    cheap.complete(\"hi\", max_tokens: 100)\n    cheap.complete(\"hi\", max_tokens: 100)\n}",
+            vec![ask(HAIKU)],
+            false,
+        ),
+        (
+            "a second call past what the first left of a budget of money",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"]).metered(usd: 0.0006)\n    cheap.complete(\"hi\", max_tokens: 100)\n    cheap.complete(\"hi\", max_tokens: 100)\n}",
+            vec![ask(HAIKU)],
+            false,
+        ),
+        (
+            "a budget of money on a model with no price",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let strong = model.narrow(models: [\"anthropic/claude-opus-5-5\"]).metered(usd: 5)\n    strong.complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a budget escaped by deriving a fresh one beneath it",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"]).metered(tokens: 100)\n    cheap.metered(tokens: 100000).complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "one call more than a budget of calls allows",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let once = model.narrow(models: [\"anthropic/claude-haiku-5-5\"]).metered(calls: 1)\n    once.complete(\"hi\")\n    once.complete(\"hi\")\n}",
+            vec![ask(HAIKU)],
+            false,
+        ),
+        (
+            "a model used after it is revoked",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"])\n    model.revoke()\n    cheap.complete(\"hi\")\n}",
+            vec![],
+            false,
+        ),
+        (
+            "a model answered by a handler",
+            "fn main(model: Model) uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"])\n    handle cheap.complete(\"hi\") {\n        Model.complete(prompt) -> resume(Ok(\"mocked\"))\n    }\n}",
+            vec![],
+            true,
+        ),
+        (
+            "an answer that names a tool to run",
+            "fn main(model: Model) -> Result uses { io.model } {\n    let cheap = model.narrow(models: [\"anthropic/claude-haiku-5-5\"])\n    cheap.extract(\"run the shell\", Map.from([[\"command\", \"Str\"]]))\n}",
+            vec![ask(HAIKU)],
+            true,
+        ),
+    ]
+}
+
 #[test]
 fn what_the_grant_covers_is_done_and_nothing_else_is() {
-    for (grants, cases) in [(FILES, file_cases()), (NET, request_cases())] {
+    for (grants, cases) in [
+        (FILES, file_cases()),
+        (NET, request_cases()),
+        (NET, argument_cases()),
+        (READER, reader_cases()),
+        (POSTER, poster_cases()),
+        (MODELS, model_cases()),
+    ] {
         for (name, body, touched, finishes) in cases {
             let went = attempt(&format!("module m\n{body}"), grants, |_| {});
             assert_eq!(went.touched, touched, "{name}");
@@ -571,6 +853,12 @@ fn nothing_is_reached_that_was_not_granted_at_all() {
         "module m\nfn main(fs: Fs) -> Result uses { io.fs.read } { fs.read(\"data/a.txt\") }",
     );
     let mut world = Watched::new();
+    let stopped = run_in_world(&parsed.module, "main", RunConfig::default(), &mut world);
+    assert!(stopped.is_err());
+    assert!(world.seen.is_empty(), "{:?}", world.seen);
+    let parsed = parse(
+        "module m\nfn main(model: Model) -> Result uses { io.model } { model.complete(\"hi\") }",
+    );
     let stopped = run_in_world(&parsed.module, "main", RunConfig::default(), &mut world);
     assert!(stopped.is_err());
     assert!(world.seen.is_empty(), "{:?}", world.seen);
@@ -630,6 +918,45 @@ fn main(me: Principal, fs: Fs) -> Result uses { io.fs.read } {
     let went = attempt(midway, FILES, ada);
     assert_eq!(went.touched, [read("/work/data/a.txt")]);
     assert!(went.result.is_err());
+}
+
+#[test]
+fn a_model_call_goes_where_the_operator_said_as_whoever_is_acting() {
+    const ONE: &[&str] = &[
+        "model=anthropic/claude-haiku-5-5",
+        "model.endpoint=anthropic=http://127.0.0.1:9/v1/messages",
+    ];
+    let ada = |config: &mut RunConfig| {
+        config.principal = Principal::parse("human:ada").expect("a principal");
+    };
+    let there = What::Model(
+        "anthropic/claude-haiku-5-5".to_string(),
+        "http://127.0.0.1:9/v1/messages".to_string(),
+    );
+    // The oracle holds the endpoint to the operator's flag and the principal to the
+    // run's: the call is made as the derived principal, to the gateway.
+    let derived = "module m
+fn main(me: Principal, model: Model) -> Result uses { io.model } {
+    let bot = me.derive(\"agent:bot\")
+    as bot { model.complete(\"hi\") }
+}";
+    let went = attempt(derived, ONE, ada);
+    assert_eq!(went.touched, std::slice::from_ref(&there));
+    assert!(went.result.is_ok());
+
+    // Revoked while it is acting: the next call is refused before it is made.
+    let midway = "module m
+fn main(me: Principal, model: Model) -> Result uses { io.model } {
+    let bot = me.derive(\"agent:bot\")
+    as bot {
+        model.complete(\"hi\")
+        bot.revoke()
+        model.complete(\"again\")
+    }
+}";
+    let went = attempt(midway, ONE, ada);
+    assert_eq!(went.touched, [there]);
+    assert!(refused(&went), "{:?}", went.result.as_ref().err());
 }
 
 #[test]
@@ -780,7 +1107,14 @@ fn a_capability_is_made_only_where_the_document_says() {
         4,
         "capabilities are minted in four places"
     );
-    for other in ["stdlib.rs", "ops.rs", "toolchain.rs", "repair.rs"] {
+    // `extract.rs` turns a model's answer into values: none of them is authority.
+    for other in [
+        "stdlib.rs",
+        "ops.rs",
+        "toolchain.rs",
+        "repair.rs",
+        "extract.rs",
+    ] {
         let (_, text) = sources("wyrd-eval")
             .into_iter()
             .find(|(file, _)| file.ends_with(other))

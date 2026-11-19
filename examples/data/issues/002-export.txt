@@ -1,0 +1,4 @@
+Export the monthly report as CSV
+
+We copy the monthly numbers into a spreadsheet by hand. An export button on the
+report page that gives a CSV file would save us an hour a month. Not urgent.

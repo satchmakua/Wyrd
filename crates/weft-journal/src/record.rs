@@ -5,7 +5,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use wyrd_eval::{Host, HttpRequest, HttpResponse, Provenance, Run, RuntimeError};
+use wyrd_eval::{
+    Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
+};
 
 use crate::chain::{blob_hash, Writer};
 use crate::encode::{Answer, Call, Payloads};
@@ -92,6 +94,11 @@ impl<H: Host, W: Write> Recorder<H, W> {
     ///
     /// Returns the error from writing them.
     pub fn start(inner: H, out: W, recording: Recording) -> io::Result<Self> {
+        Self::begin(inner, out, recording, false)
+    }
+
+    /// Begin a journal that says whether it is a preview's.
+    pub(crate) fn begin(inner: H, out: W, recording: Recording, preview: bool) -> io::Result<Self> {
         let mut writer = Writer::new(out)?;
         let source = writer.blob(&recording.source, false)?;
         let mut env = Vec::with_capacity(recording.env.len());
@@ -121,6 +128,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             credentials: recording.credentials,
             redacted: None,
             process: recording.process,
+            preview,
         })))?;
         writer.flush()?;
         Ok(Recorder {
@@ -135,6 +143,11 @@ impl<H: Host, W: Write> Recorder<H, W> {
 
     /// Write one interaction down.
     fn note(&mut self, call: &Call, answer: &Answer) {
+        self.note_as(call, answer, false);
+    }
+
+    /// Write one interaction down, saying whether it was made or only previewed.
+    pub(crate) fn note_as(&mut self, call: &Call, answer: &Answer, previewed: bool) {
         if self.failure.is_some() {
             return;
         }
@@ -158,6 +171,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
                     provenance: self.provenance.clone(),
                     args,
                     result,
+                    previewed,
                 }))
                 .and_then(|()| self.writer.flush()),
         };
@@ -263,6 +277,17 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         let answer = self.inner.http(request);
         self.note(&Call::Http(request), &Answer::Response(&answer));
+        answer
+    }
+
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        let answer = self.inner.model(call);
+        // What it cost, at the price the operator gave for the model, if they gave one.
+        let cost = match (&answer, call.price) {
+            (Ok(answer), Some(price)) => Some(price.of(answer.input_tokens, answer.output_tokens)),
+            _ => None,
+        };
+        self.note(&Call::Model(call), &Answer::Model(&answer, cost));
         answer
     }
 

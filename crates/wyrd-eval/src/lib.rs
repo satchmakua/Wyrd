@@ -23,6 +23,7 @@
 
 pub mod broker;
 pub mod effects;
+mod extract;
 pub mod grants;
 pub mod host;
 mod ops;
@@ -38,7 +39,7 @@ use std::sync::Arc;
 use wyrd_store::ContentHash;
 pub use wyrd_store::{Principal, PrincipalError, PrincipalRecord};
 
-use crate::broker::{Access, Limit, Root};
+use crate::broker::{Access, Exact, Given, Limit, Root};
 use crate::url::Url;
 use wyrd_check::prelude;
 use wyrd_syntax::ast::{
@@ -50,7 +51,9 @@ use wyrd_syntax::Span;
 pub use broker::{Broker, CapId, Denial};
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
-pub use host::{Host, HttpRequest, HttpResponse, NoWorld, Provenance};
+pub use host::{
+    dollars, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, NoWorld, Price, Provenance,
+};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
@@ -302,8 +305,9 @@ struct Interpreter<'a> {
     enums: HashMap<&'a str, Vec<(&'a str, usize)>>,
     /// Declared structs: name → field names, in declaration order.
     structs: HashMap<&'a str, Vec<&'a str>>,
-    /// Declared capabilities: name → the operations it authorizes.
-    capabilities: BTreeMap<String, BTreeSet<String>>,
+    /// Declared capabilities: name → the operations it authorizes, each with its
+    /// parameters after `self`, in order: a name, and the type it declares.
+    capabilities: BTreeMap<String, Declared>,
     /// Every name the module defines. One that is also a prelude name means the
     /// module's definition there, not the prelude's.
     defined: BTreeSet<&'a str>,
@@ -380,7 +384,20 @@ impl<'a> Interpreter<'a> {
                 } => {
                     capabilities.insert(
                         name.text.clone(),
-                        operations.iter().map(|op| op.name.text.clone()).collect(),
+                        operations
+                            .iter()
+                            .map(|op| {
+                                let params = op
+                                    .params
+                                    .iter()
+                                    .filter(|param| param.name.text != "self")
+                                    .map(|param| {
+                                        (param.name.text.clone(), param.ty.as_ref().map(type_name))
+                                    })
+                                    .collect();
+                                (op.name.text.clone(), params)
+                            })
+                            .collect(),
                     );
                 }
                 Item::Use { .. } | Item::Trait { .. } => {}
@@ -665,6 +682,11 @@ impl<'a> Interpreter<'a> {
                 Some(NetGrant::Any) => None,
                 Some(NetGrant::Hosts(hosts)) => Some(Limit::Hosts(hosts)),
             }
+        } else if capability.name == "Model" {
+            if self.config.grants.models.is_empty() {
+                return Ok(None);
+            }
+            Some(Limit::Models(self.config.grants.models.clone()))
         } else {
             if self.config.grants.fs.is_empty() {
                 return Ok(None);
@@ -695,19 +717,112 @@ impl<'a> Interpreter<'a> {
             }
             Some(Limit::Roots(roots))
         };
+        let granted = self.broker.grant(capability.name, limit);
         Ok(Some(Value::Capability {
             name: capability.name.to_string(),
-            id: self.broker.grant(capability.name, limit),
+            id: self.narrowed_by_operator(capability.name, granted),
         }))
+    }
+
+    /// The capability the operator's narrowing flags leave of a granted one: the same
+    /// derivations a program could make, made before the program holds anything, and
+    /// marked as the operator's so that a refusal names the flag.
+    fn narrowed_by_operator(&mut self, capability: &str, granted: usize) -> usize {
+        let grants = &self.config.grants;
+        let mut id = granted;
+        match capability {
+            "Net" => {
+                if let Some(methods) = &grants.net_methods {
+                    let methods: Vec<String> = methods.iter().cloned().collect();
+                    id = self.broker.narrow_methods(id, &methods);
+                    self.broker.by_operator(id);
+                }
+                if let Some(requests) = grants.net_requests {
+                    id = self.broker.meter(id, requests);
+                    self.broker.by_operator(id);
+                }
+            }
+            "Model" if grants.model_budget.is_set() => {
+                let budget = grants.model_budget;
+                id = self
+                    .broker
+                    .meter_spend(id, budget.calls, budget.tokens, budget.nanodollars);
+                self.broker.by_operator(id);
+            }
+            _ => {}
+        }
+        id
+    }
+
+    /// The capability a module declares, as the entry point receives it: minted whole,
+    /// then narrowed to what the operator's `<Capability>.<parameter>=<value>` flags
+    /// say. A flag naming a parameter no operation has stops the run before it starts.
+    fn declared_root(&mut self, name: &str, span: Span) -> Result<usize, Flow> {
+        let root = self.broker.root(name);
+        let Some(narrowed) = self.config.grants.narrowed.get(name).cloned() else {
+            return Ok(root);
+        };
+        let operations = self.capabilities.get(name).cloned().unwrap_or_default();
+        let parameters: BTreeSet<&str> = operations
+            .values()
+            .flatten()
+            .map(|(parameter, _)| parameter.as_str())
+            .collect();
+        let mut limits: BTreeMap<String, BTreeSet<Exact>> = BTreeMap::new();
+        for (parameter, values) in narrowed {
+            let first = values.iter().next().cloned().unwrap_or_default();
+            let grant = format!("{name}.{parameter}={first}");
+            let Some(declared) = operations
+                .values()
+                .flatten()
+                .find(|(named, _)| *named == parameter)
+            else {
+                let near = wyrd_check::closest(&parameter, parameters.iter().copied());
+                return Err(fail(
+                    EvalError::NarrowsNothing {
+                        why: format!("no operation of `{name}` takes a `{parameter}`"),
+                        fix: near.map(|near| format!("--grant {name}.{near}={first}")),
+                        grant,
+                    },
+                    span,
+                ));
+            };
+            // What kind of value a flag's text is depends on what the parameter takes.
+            let allowed = limits.entry(parameter.clone()).or_default();
+            for written in values {
+                let exact = match declared.1.as_deref() {
+                    Some("Int") => written.parse().ok().map(Exact::Int),
+                    Some("Bool") => written.parse().ok().map(Exact::Bool),
+                    _ => Some(Exact::Str(written.clone())),
+                };
+                let Some(exact) = exact else {
+                    let kind = declared.1.clone().unwrap_or_default();
+                    return Err(fail(
+                        EvalError::NarrowsNothing {
+                            grant: format!("{name}.{parameter}={written}"),
+                            why: format!(
+                                "`{parameter}` is declared `{kind}`, and `{written}` is not one"
+                            ),
+                            fix: None,
+                        },
+                        span,
+                    ));
+                };
+                allowed.insert(exact);
+            }
+        }
+        let id = self.broker.narrow_args(root, limits);
+        self.broker.by_operator(id);
+        Ok(id)
     }
 
     /// A capability of this kind that reaches nothing: what an ungranted field of
     /// `RootCaps` holds. Using it is denied, with the grant that was not given.
     fn withheld(&mut self, capability: &'static prelude::Capability) -> Value {
-        let nothing = if capability.name == "Net" {
-            Limit::Hosts(BTreeSet::new())
-        } else {
-            Limit::Roots(Vec::new())
+        let nothing = match capability.name {
+            "Net" => Limit::Hosts(BTreeSet::new()),
+            "Model" => Limit::Models(BTreeSet::new()),
+            _ => Limit::Roots(Vec::new()),
         };
         Value::Capability {
             name: capability.name.to_string(),
@@ -728,13 +843,19 @@ impl<'a> Interpreter<'a> {
             return Ok(Vec::new());
         };
         let mut values = Vec::with_capacity(sig.params.len());
+        // The capabilities the operator narrowed by argument; each has to be one the
+        // entry point takes, or the narrowing would be held to nothing.
+        let mut narrowed: BTreeSet<String> = self.config.grants.narrowed.keys().cloned().collect();
         for param in &sig.params {
             let type_name = param.ty.as_ref().map(type_name);
             let value = match type_name.as_deref() {
-                Some(name) if self.capabilities.contains_key(name) => Value::Capability {
-                    name: name.to_string(),
-                    id: self.broker.root(name),
-                },
+                Some(name) if self.capabilities.contains_key(name) => {
+                    narrowed.remove(name);
+                    Value::Capability {
+                        name: name.to_string(),
+                        id: self.declared_root(name, param.span)?,
+                    }
+                }
                 Some("RootCaps") if !self.defined.contains("RootCaps") => {
                     let mut fields = Vec::new();
                     for capability in prelude::CAPABILITIES {
@@ -775,6 +896,31 @@ impl<'a> Interpreter<'a> {
                 None => Value::Unit,
             };
             values.push(value);
+        }
+        if let Some(name) = narrowed.into_iter().next() {
+            let (parameter, value) = self.config.grants.narrowed[&name]
+                .iter()
+                .next()
+                .map(|(parameter, values)| {
+                    (
+                        parameter.clone(),
+                        values.iter().next().cloned().unwrap_or_default(),
+                    )
+                })
+                .unwrap_or_default();
+            let why = if self.capabilities.contains_key(&name) {
+                format!("`{entry}` takes no `{name}`")
+            } else {
+                format!("this module declares no capability `{name}`")
+            };
+            return Err(fail(
+                EvalError::NarrowsNothing {
+                    grant: format!("{name}.{parameter}={value}"),
+                    why,
+                    fix: None,
+                },
+                sig.name.span,
+            ));
         }
         Ok(values)
     }
@@ -1231,7 +1377,12 @@ impl<'a> Interpreter<'a> {
         let is_fs = self
             .prelude_capability(cap_name)
             .is_some_and(|c| c.name == "Fs");
+        let is_model = self
+            .prelude_capability(cap_name)
+            .is_some_and(|c| c.name == "Model");
         match op {
+            "narrow" if is_model => Ok(derived(self.model_narrowed(id, args, span)?)),
+            "metered" if is_model => Ok(derived(self.model_metered(id, args, span)?)),
             "narrow" if is_fs => {
                 let values = self.eval_args(args)?;
                 let Some(dir) = values.first().and_then(Value::as_str) else {
@@ -1260,15 +1411,7 @@ impl<'a> Interpreter<'a> {
                 };
                 Ok(derived(self.broker.confine(id, root)))
             }
-            "narrow" => {
-                let mut hosts = Vec::new();
-                for value in self.eval_args(args)? {
-                    if let Value::List { items } = value {
-                        hosts.extend(items.iter().map(ToString::to_string));
-                    }
-                }
-                Ok(derived(self.broker.narrow(id, &hosts)))
-            }
+            "narrow" => Ok(derived(self.narrowed(cap_name, id, args, span)?)),
             "metered" => {
                 let mut budget = 0u64;
                 for value in self.eval_args(args)? {
@@ -1288,6 +1431,170 @@ impl<'a> Interpreter<'a> {
                 None => self.declared_op(cap_name, id, op, args, span),
             },
         }
+    }
+
+    /// `narrow` on a `Net` or on a capability the module declares. To hosts, as a list:
+    /// `net.narrow(hosts: [...])`. For a `Net`, to methods: `net.narrow(methods:
+    /// ["GET"])`. For a declared capability, by argument: `issues.narrow(repo:
+    /// "satchel/wyrd")` admits only operations given that `repo` — and none that take
+    /// no `repo`, since those could not be held to it.
+    fn narrowed(
+        &mut self,
+        cap_name: &str,
+        id: usize,
+        args: &'a [Arg],
+        span: Span,
+    ) -> Result<usize, Flow> {
+        let values = self.eval_args(args)?;
+        let declared = self.capabilities.get(cap_name);
+        let is_net = declared.is_none() && cap_name == "Net";
+        // `hosts` keeps its meaning on a declared capability unless one of its
+        // operations has a parameter by that name.
+        let takes_hosts = declared.is_some_and(|operations| {
+            operations
+                .values()
+                .flatten()
+                .any(|(parameter, _)| parameter == "hosts")
+        });
+        let mut hosts: Option<Vec<String>> = None;
+        let mut methods: Option<Vec<String>> = None;
+        let mut by_argument: BTreeMap<String, BTreeSet<Exact>> = BTreeMap::new();
+        for (arg, value) in args.iter().zip(&values) {
+            match arg.name.as_ref().map(|name| name.text.as_str()) {
+                Some("methods") if is_net => {
+                    let listed: Vec<String> = match value {
+                        Value::List { items } => items.iter().map(ToString::to_string).collect(),
+                        Value::Str { value } => vec![value.to_string()],
+                        _ => {
+                            return Err(other(
+                                "`narrow(methods: …)` takes the methods to keep: \
+                                 `net.narrow(methods: [\"GET\"])`",
+                                span,
+                            ))
+                        }
+                    };
+                    let kept = methods.get_or_insert_with(Vec::new);
+                    for written in listed {
+                        let Some(method) = prelude::http_method(&written) else {
+                            let known: Vec<&str> =
+                                prelude::HTTP_METHODS.iter().map(|(m, _)| *m).collect();
+                            return Err(other(
+                                format!(
+                                    "`{written}` is not a method a `Net` can use (it can use: \
+                                     {})",
+                                    known.join(", ")
+                                ),
+                                span,
+                            ));
+                        };
+                        kept.push(method.to_string());
+                    }
+                }
+                // On a declared capability every name but `hosts` is a parameter's. One
+                // that no operation has still narrows: to nothing, since no operation
+                // could be held to it.
+                Some(parameter) if declared.is_some() && (parameter != "hosts" || takes_hosts) => {
+                    let allowed = by_argument.entry(parameter.to_string()).or_default();
+                    let items: Vec<&Value> = match value {
+                        Value::List { items } => items.iter().collect(),
+                        one => vec![one],
+                    };
+                    for item in items {
+                        let Given::Value(exact) = given(item) else {
+                            return Err(other(
+                                format!(
+                                    "`narrow({parameter}: …)` takes the value `{parameter}` must \
+                                     be given — text, a whole number, or a Bool — or a list of \
+                                     them, and {} is none of those",
+                                    item.type_name()
+                                ),
+                                span,
+                            ));
+                        };
+                        allowed.insert(exact);
+                    }
+                }
+                // Anything else is a list of hosts, as it has always been.
+                _ => {
+                    let kept = hosts.get_or_insert_with(Vec::new);
+                    if let Value::List { items } = value {
+                        kept.extend(items.iter().map(ToString::to_string));
+                    }
+                }
+            }
+        }
+        // Narrowing to nothing in particular is narrowing to nothing.
+        if hosts.is_none() && methods.is_none() && by_argument.is_empty() {
+            hosts = Some(Vec::new());
+        }
+        let mut id = id;
+        if let Some(hosts) = hosts {
+            id = self.broker.narrow(id, &hosts);
+        }
+        if let Some(methods) = methods {
+            id = self.broker.narrow_methods(id, &methods);
+        }
+        if !by_argument.is_empty() {
+            id = self.broker.narrow_args(id, by_argument);
+        }
+        Ok(id)
+    }
+
+    /// `model.narrow(models: [...])`: a `Model` that may call only those of its models.
+    fn model_narrowed(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
+        let mut models = Vec::new();
+        for value in self.eval_args(args)? {
+            match value {
+                Value::List { items } => {
+                    models.extend(items.iter().map(ToString::to_string));
+                }
+                Value::Str { value } => models.push(value.to_string()),
+                _ => {
+                    return Err(other(
+                        "`narrow` on a `Model` takes the models to keep: \
+                         `model.narrow(models: [\"anthropic/claude-haiku-5-5\"])`",
+                        span,
+                    ))
+                }
+            }
+        }
+        Ok(self.broker.narrow_models(id, &models))
+    }
+
+    /// `model.metered(calls: n, tokens: n, usd: d)`: a `Model` with budgets, whichever
+    /// are named. A budget that is not a positive amount is a budget of nothing.
+    fn model_metered(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
+        let values = self.eval_args(args)?;
+        let (mut calls, mut tokens, mut money) = (None, None, None);
+        for (arg, value) in args.iter().zip(&values) {
+            let name = arg.name.as_ref().map(|name| name.text.as_str());
+            match (name, value) {
+                (Some("calls"), Value::Int { value }) => {
+                    calls = Some(u64::try_from(*value).unwrap_or(0));
+                }
+                (Some("tokens"), Value::Int { value }) => {
+                    tokens = Some(u64::try_from(*value).unwrap_or(0));
+                }
+                (Some("usd"), Value::Int { value }) => {
+                    money = Some(
+                        u64::try_from(*value)
+                            .unwrap_or(0)
+                            .saturating_mul(1_000_000_000),
+                    );
+                }
+                (Some("usd"), Value::Float { value }) => {
+                    money = Some(nanodollars(*value));
+                }
+                _ => {
+                    return Err(other(
+                        "`metered` on a `Model` takes budgets by name, any of them: \
+                         `model.metered(calls: 20, tokens: 40000, usd: 0.40)`",
+                        span,
+                    ))
+                }
+            }
+        }
+        Ok(self.broker.meter_spend(id, calls, tokens, money))
     }
 
     /// The principal acting now.
@@ -1414,29 +1721,17 @@ impl<'a> Interpreter<'a> {
     /// denial is not an error value a program can catch and work around: a program
     /// reaching past its grant is outside what it was written to assume (§9.7).
     fn authorize(&mut self, id: usize, access: Access, span: Span) -> Result<(), Flow> {
-        self.broker.authorize(id, access).map_err(|denial| {
-            fail(
-                EvalError::Denied {
-                    message: denial.to_string(),
-                    grant: denial.grant_flag(),
-                },
-                span,
-            )
-        })
+        self.broker
+            .authorize(id, access)
+            .map_err(|denial| denied(&denial, span))
     }
 
     /// Ask the broker without spending budget: the check made before anything
     /// preliminary is done on an operation's behalf.
     fn check(&self, id: usize, access: Access, span: Span) -> Result<(), Flow> {
-        self.broker.check(id, access).map_err(|denial| {
-            fail(
-                EvalError::Denied {
-                    message: denial.to_string(),
-                    grant: denial.grant_flag(),
-                },
-                span,
-            )
-        })
+        self.broker
+            .check(id, access)
+            .map_err(|denial| denied(&denial, span))
     }
 
     fn unknown_operation(cap_name: &str, op: &str, span: Span) -> Flow {
@@ -1444,13 +1739,7 @@ impl<'a> Interpreter<'a> {
             name: cap_name.to_string(),
             operation: op.to_string(),
         };
-        fail(
-            EvalError::Denied {
-                message: denial.to_string(),
-                grant: None,
-            },
-            span,
-        )
+        denied(&denial, span)
     }
 
     /// The real location of a path, or the failure that stops the run: a path with no
@@ -1463,6 +1752,7 @@ impl<'a> Interpreter<'a> {
                 EvalError::Denied {
                     message: format!("`{path}` cannot be resolved: {why}"),
                     grant: None,
+                    limit: None,
                 },
                 span,
             )
@@ -1559,14 +1849,54 @@ impl<'a> Interpreter<'a> {
         args: &'a [Arg],
         span: Span,
     ) -> Flowing {
-        let declared = self
+        let Some(parameters) = self
             .capabilities
             .get(cap_name)
-            .is_some_and(|ops| ops.contains(op));
-        if !declared {
+            .and_then(|operations| operations.get(op))
+            .cloned()
+        else {
             return Err(Self::unknown_operation(cap_name, op, span));
-        }
+        };
         let values = self.eval_args(args)?;
+        if self.broker.narrowed_by_argument(id) {
+            // The broker judges an argument by its parameter's name, and a handler's
+            // arm receives arguments by position. Each has to be in its parameter's
+            // place for the two to be judging the same value.
+            for (index, arg) in args.iter().enumerate() {
+                let Some(name) = &arg.name else { continue };
+                if parameters.get(index).map(|(parameter, _)| parameter) != Some(&name.text) {
+                    let place = match parameters.get(index) {
+                        Some((parameter, _)) => format!("in the place of `{parameter}`"),
+                        None => "after its last parameter".to_string(),
+                    };
+                    let denial = broker::Denial::ArgOutOfPlace {
+                        name: cap_name.to_string(),
+                        operation: op.to_string(),
+                        argument: name.text.clone(),
+                        place,
+                    };
+                    return Err(denied(&denial, span));
+                }
+            }
+            let passed: Vec<(&str, Given)> = parameters
+                .iter()
+                .enumerate()
+                .map(|(index, (parameter, _))| {
+                    (
+                        parameter.as_str(),
+                        values.get(index).map_or(Given::Nothing, given),
+                    )
+                })
+                .collect();
+            self.check(
+                id,
+                Access::Args {
+                    operation: op,
+                    given: &passed,
+                },
+                span,
+            )?;
+        }
         // The target host, where the operation names one — the point at which a
         // narrowed capability actually bites.
         let host = values
@@ -1614,11 +1944,106 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
-        if capability.name == "Fs" {
-            self.fs_op(id, operation, &path, values, span)
-        } else {
-            self.net_op(id, operation, &path, values, span)
+        match capability.name {
+            "Fs" => self.fs_op(id, operation, &path, values, span),
+            "Model" => self.model_op(id, operation, &path, args, values, span),
+            _ => self.net_op(id, operation, &path, values, span),
         }
+    }
+
+    /// A call to a model. The broker has to admit the model, and every budget of
+    /// tokens and of money on the capability's chain has to cover the most the call
+    /// could take, before anything is asked; afterwards each is charged what the
+    /// service says the call used. A handler may answer in the model's place.
+    ///
+    /// The most a call could take is reckoned as its prompt at a token a byte, a few
+    /// more for what frames it, and all of the output it allows; a call that might pass
+    /// a budget by that reckoning is refused instead. It is an upper bound for a
+    /// service whose tokens are each at least a byte and which holds an answer to its
+    /// limit. What is charged afterwards is the service's own count.
+    fn model_op(
+        &mut self,
+        id: usize,
+        operation: &'static prelude::CapabilityOperation,
+        path: &str,
+        args: &'a [Arg],
+        values: Vec<Value>,
+        span: Span,
+    ) -> Flowing {
+        let Asked {
+            text,
+            shape,
+            system,
+            max_tokens,
+        } = asked(operation.name == "extract", path, args, &values, span)?;
+
+        // Which model: the one every limit on the chain names. The program chooses by
+        // narrowing and the operator by granting, never an argument of the call.
+        let refused = |denial: broker::Denial| denied(&denial, span);
+        let model = self.broker.model_for(id).map_err(refused)?;
+        let Some((provider, name)) = model.split_once('/') else {
+            return Err(other(
+                format!("`{model}` is not a model: one is written provider/id"),
+                span,
+            ));
+        };
+        let Some(endpoint) = self.config.grants.model_endpoint(provider) else {
+            return Err(other(
+                format!("no endpoint is known for the provider `{provider}`"),
+                span,
+            ));
+        };
+        let price = self.config.grants.prices.get(&model).copied();
+        let sent = system.as_ref().map_or(0, String::len) + text.len();
+        let most_in = u64::try_from(sent)
+            .unwrap_or(u64::MAX)
+            .saturating_add(MODEL_FRAMING_TOKENS);
+        let most = most_in.saturating_add(max_tokens);
+        let most_cost = price.map(|price| price.of(most_in, max_tokens));
+        self.broker
+            .admit(id, &model, most, most_cost)
+            .map_err(refused)?;
+        self.authorize(id, Access::Model { id: &model }, span)?;
+        if self.has_handler(path) {
+            return self.perform(path, values, span);
+        }
+        self.reach(operation.effect, span)?;
+        self.tell(path, &model, Some(id), span)?;
+        let call = ModelCall {
+            provider: provider.to_string(),
+            model: name.to_string(),
+            endpoint,
+            system,
+            prompt: text,
+            max_tokens,
+            price,
+        };
+        let answered = self.host.model(&call);
+        self.halt_check(span)?;
+        let answer = match answered {
+            Ok(answer) => answer,
+            Err(why) => return Ok(as_result(Err(why))),
+        };
+        // What the service says the call used, whatever became of the answer.
+        self.broker.charge(
+            id,
+            answer.input_tokens.saturating_add(answer.output_tokens),
+            price.map(|price| price.of(answer.input_tokens, answer.output_tokens)),
+        );
+        let outcome = match answer.stop.as_str() {
+            "end" => match &shape {
+                Some(shape) => extract::read(&answer.text, shape),
+                None => Ok(Value::str(answer.text)),
+            },
+            "max_tokens" => Err(format!(
+                "the answer was cut off at its limit of {max_tokens} output tokens"
+            )),
+            "refusal" => Err("the model declined to answer".to_string()),
+            other => Err(format!(
+                "the model stopped at `{other}` before finishing its answer"
+            )),
+        };
+        Ok(as_result(outcome))
     }
 
     fn fs_op(
@@ -1694,7 +2119,14 @@ impl<'a> Interpreter<'a> {
         values: Vec<Value>,
         span: Span,
     ) -> Flowing {
-        let post = operation.name == "post";
+        // The method is the operation's: `get` makes a GET, and so on.
+        let Some(&(mut method, _)) = prelude::HTTP_METHODS
+            .iter()
+            .find(|(_, name)| *name == operation.name)
+        else {
+            return Err(Self::unknown_operation("Net", operation.name, span));
+        };
+        let sends = matches!(method, "POST" | "PUT" | "PATCH");
         let Some(text) = values.first().and_then(Value::as_str) else {
             return Err(other(format!("`{path}` takes a URL as text"), span));
         };
@@ -1706,30 +2138,26 @@ impl<'a> Interpreter<'a> {
                 ))))
             }
         };
-        let mut body = None;
-        if post {
-            let Some(text) = values.get(1).and_then(Value::as_str) else {
-                return Err(other(format!("`{path}` sends a text body"), span));
-            };
-            body = Some(text.to_string());
+        let (mut body, as_json) = if sends {
+            let (body, as_json) = body_of(path, values.get(1), span)?;
+            (Some(body), as_json)
+        } else {
+            (None, false)
+        };
+        let mut headers = match headers_of(path, values.get(if sends { 2 } else { 1 }), span)? {
+            Ok(headers) => headers,
+            Err(problem) => return Ok(as_result(Err(problem))),
+        };
+        let named_type = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+        if as_json && !named_type {
+            headers.push(("content-type".to_string(), "application/json".to_string()));
         }
-        let mut headers = Vec::new();
-        match values.get(if post { 2 } else { 1 }) {
-            None => {}
-            Some(Value::Map { entries }) => {
-                for (name, value) in entries.iter() {
-                    let (name, value) = (name.to_value().to_string(), value.to_string());
-                    if let Some(problem) = header_problem(&name, &value) {
-                        return Ok(as_result(Err(problem)));
-                    }
-                    headers.push((name, value));
-                }
-            }
-            Some(_) => return Err(other(format!("`{path}` takes its headers as a map"), span)),
-        }
-        let mut method = if post { "POST" } else { "GET" };
 
-        // The first hop is authorized before a handler may answer in the host's place.
+        // The first hop is authorized before a handler may answer in the host's place:
+        // what kind of request it is, and then where it goes.
+        self.check(id, Access::Method { method }, span)?;
         let first = Access::Host {
             host: &url.host,
             port: Some(url.port),
@@ -1743,7 +2171,9 @@ impl<'a> Interpreter<'a> {
             if hop > 0 {
                 // A redirect is a new request to wherever it points, so it is
                 // authorized like one: a granted host cannot bounce a request to a
-                // host that was not granted.
+                // host that was not granted, nor turn it into a kind of request the
+                // capability may not make.
+                self.check(id, Access::Method { method }, span)?;
                 let next = Access::Host {
                     host: &url.host,
                     port: Some(url.port),
@@ -1778,10 +2208,14 @@ impl<'a> Interpreter<'a> {
                 }
             };
             // 303 always, and 301 / 302 after a POST, continue as a GET without the
-            // body, as every client does; 307 and 308 repeat the request as it was.
+            // body, as every client does; 307 and 308, and 301 / 302 after any other
+            // method, repeat the request as it was.
             if response.status == 303 || (method == "POST" && response.status < 303) {
                 method = "GET";
                 body = None;
+                if as_json && !named_type {
+                    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type"));
+                }
             }
             // Credentials the program addressed to one origin do not follow a
             // redirect to another.
@@ -2394,6 +2828,169 @@ fn type_name(ty: &Type) -> String {
 
 /// How many redirects a request follows before giving up.
 const MAX_REDIRECTS: usize = 5;
+
+/// What a program asked a model: the text, the shape to read the answer as (for
+/// `extract`), what the model is told first, and the most its answer may be.
+struct Asked {
+    text: String,
+    shape: Option<extract::Shape>,
+    system: Option<String>,
+    max_tokens: u64,
+}
+
+/// A model call's arguments, read: the text, then for `extract` the shape, then
+/// `system: text` (for `complete`) and `max_tokens: n`, by name.
+fn asked(
+    extracting: bool,
+    path: &str,
+    args: &[Arg],
+    values: &[Value],
+    span: Span,
+) -> Result<Asked, Flow> {
+    let Some(text) = values.first().and_then(Value::as_str).map(str::to_string) else {
+        return Err(other(format!("`{path}` takes its text first"), span));
+    };
+    let shape = if extracting {
+        match values.get(1).map(extract::shape_of) {
+            Some(Ok(shape)) => Some(shape),
+            Some(Err(why)) => return Err(other(format!("`{path}`: {why}"), span)),
+            None => {
+                return Err(other(
+                    format!("`{path}` takes a shape after its text"),
+                    span,
+                ))
+            }
+        }
+    } else {
+        None
+    };
+    // `extract` writes what the model is told; a program adds nothing to it.
+    let mut system = shape.as_ref().map(extract::system);
+    let mut max_tokens = DEFAULT_MAX_TOKENS;
+    let positional = if extracting { 2 } else { 1 };
+    for (arg, value) in args.iter().zip(values).skip(positional) {
+        let name = arg.name.as_ref().map(|name| name.text.as_str());
+        match (name, value) {
+            (Some("system"), Value::Str { value }) if !extracting => {
+                system = Some(value.to_string());
+            }
+            (Some("max_tokens"), Value::Int { value }) if *value > 0 => {
+                max_tokens = value.unsigned_abs();
+            }
+            _ => {
+                let takes = if extracting {
+                    format!("after its text and its shape, `{path}` takes `max_tokens: n`, by name")
+                } else {
+                    format!(
+                        "after its text, `{path}` takes `system: text` and `max_tokens: n`, by \
+                         name"
+                    )
+                };
+                return Err(other(takes, span));
+            }
+        }
+    }
+    Ok(Asked {
+        text,
+        shape,
+        system,
+        max_tokens,
+    })
+}
+
+/// The headers a program gave a request, or — as an error the program sees — why one
+/// of them cannot be sent.
+fn headers_of(
+    path: &str,
+    value: Option<&Value>,
+    span: Span,
+) -> Result<Result<Vec<(String, String)>, String>, Flow> {
+    let mut headers = Vec::new();
+    match value {
+        None => {}
+        Some(Value::Map { entries }) => {
+            for (name, value) in entries.iter() {
+                let (name, value) = (name.to_value().to_string(), value.to_string());
+                if let Some(problem) = header_problem(&name, &value) {
+                    return Ok(Err(problem));
+                }
+                headers.push((name, value));
+            }
+        }
+        Some(_) => return Err(other(format!("`{path}` takes its headers as a map"), span)),
+    }
+    Ok(Ok(headers))
+}
+
+/// What a request sends, and whether it is JSON. Text is sent as it is. A map, a list,
+/// or a record is sent as JSON, and the request says so unless the program names a
+/// content type itself.
+fn body_of(path: &str, value: Option<&Value>, span: Span) -> Result<(String, bool), Flow> {
+    match value {
+        Some(Value::Str { value }) => Ok((value.to_string(), false)),
+        Some(value @ (Value::Map { .. } | Value::List { .. } | Value::Record { .. })) => {
+            let json = stdlib::json_of(value).map_err(|error| fail(error, span))?;
+            Ok((json, true))
+        }
+        _ => Err(other(
+            format!("`{path}` sends a body: text, or a map, a list, or a record to send as JSON"),
+            span,
+        )),
+    }
+}
+
+/// A refusal by the broker, as the failure that stops the run: the sentence, the flag
+/// that would permit it where the operator's grant is what refused, and the limit as
+/// data.
+fn denied(denial: &broker::Denial, span: Span) -> Flow {
+    fail(
+        EvalError::Denied {
+            message: denial.to_string(),
+            grant: denial.grant_flag(),
+            limit: Some(Box::new(denial.refused())),
+        },
+        span,
+    )
+}
+
+/// A declared capability's operations: each one's parameters after `self`, in order,
+/// with the type each declares.
+type Declared = BTreeMap<String, Vec<(String, Option<String>)>>;
+
+/// A value as one an argument can be narrowed to, or what kind of value it is instead.
+fn given(value: &Value) -> Given {
+    match value {
+        Value::Str { value } => Given::Value(Exact::Str(value.to_string())),
+        Value::Int { value } => Given::Value(Exact::Int(*value)),
+        Value::Bool { value } => Given::Value(Exact::Bool(*value)),
+        other => Given::Other(format!("a {}", other.type_name())),
+    }
+}
+
+/// The most output tokens a model call's answer may take, unless the call says.
+const DEFAULT_MAX_TOKENS: u64 = 4096;
+
+/// Tokens allowed for what frames a prompt on the wire — roles, separators — on top of
+/// a token for each byte of the prompt itself, when reckoning the most a call could
+/// take in.
+const MODEL_FRAMING_TOKENS: u64 = 64;
+
+/// Dollars as nanodollars: a budget written `usd: 0.40`. Nothing, for a number that is
+/// not a positive amount.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn nanodollars(usd: f64) -> u64 {
+    let nano = (usd * 1e9).round();
+    if nano.is_finite() && nano > 0.0 {
+        // Past what a `u64` holds, the cast saturates: more money than there is.
+        nano as u64
+    } else {
+        0
+    }
+}
 
 /// Headers that say where a request goes or how it is framed. The URL decides those,
 /// and the URL is what was authorized: a `Host` header naming another site would

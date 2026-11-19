@@ -1180,6 +1180,9 @@ mod tests {
              fn look(fs: Fs) { [fs.exists(\"a\"), fs.list(\".\")] }\n\
              fn fetch(net: Net) { net.get(\"https://a.example\") }\n\
              fn send(net: &Net) { net.post(\"https://a.example\", \"body\") }\n\
+             fn replace(net: Net) { net.put(\"https://a.example\", Map.new()) }\n\
+             fn amend(net: Net) { net.patch(\"https://a.example\", [1]) }\n\
+             fn remove(net: Net) { net.delete(\"https://a.example\") }\n\
              fn home() { env.get(\"HOME\") }",
         );
         assert_eq!(row(&checked, "load"), ["io.fs.read"]);
@@ -1187,8 +1190,54 @@ mod tests {
         assert_eq!(row(&checked, "look"), ["io.fs.read"]);
         assert_eq!(row(&checked, "fetch"), ["io.net"]);
         assert_eq!(row(&checked, "send"), ["io.net"]);
+        for name in ["replace", "amend", "remove"] {
+            assert_eq!(row(&checked, name), ["io.net"], "`{name}`");
+        }
         assert_eq!(row(&checked, "home"), ["env"]);
         assert!(!checked.has_errors(), "{:#?}", checked.diagnostics);
+    }
+
+    #[test]
+    fn a_row_shows_which_functions_call_a_model() {
+        // `io.model` is charged where the call is made and carried to every caller, so
+        // an auditor reading rows sees which code can ask a model anything.
+        let checked = check(
+            "module m\n\
+             fn triage(model: Model, text: Str) { model.complete(text) }\n\
+             fn fields(model: &Model, text: Str) { model.extract(text, Map.from([[\"title\", \"Str\"]])) }\n\
+             fn budgeted(model: Model) { model.metered(tokens: 500).narrow(models: [\"anthropic/claude-haiku-5-5\"]) }\n\
+             fn pipeline(root: RootCaps, text: Str) { triage(root.model, text) }\n\
+             fn tidy(text: Str) { text.trim() }",
+        );
+        assert_eq!(row(&checked, "triage"), ["io.model"]);
+        assert_eq!(row(&checked, "fields"), ["io.model"]);
+        // Deriving a weaker capability asks no model anything.
+        assert!(row(&checked, "budgeted").is_empty());
+        assert_eq!(row(&checked, "pipeline"), ["io.model"]);
+        assert!(row(&checked, "tidy").is_empty());
+        assert!(!checked.has_errors(), "{:#?}", checked.diagnostics);
+
+        // A row that leaves the effect out is wrong, and the repair widens it.
+        let src = "module m\nfn triage(model: Model, text: Str) uses { io.print } { model.complete(text) }";
+        let checked = check(src);
+        let diag = checked
+            .diagnostics
+            .iter()
+            .find(|d| d.code == codes::EFFECT_NOT_IN_ROW)
+            .expect("W0201");
+        assert!(diag.message.contains("io.model"), "{}", diag.message);
+        let repair = diag.repair.as_ref().expect("repair law");
+        assert_eq!(repair.replacement, "uses { io.model, io.print }");
+
+        // And there is no ambient model: the effect needs the capability.
+        let checked = check("module m\nfn triage(text: Str) uses { io.model } = ???");
+        let found = exceeds_grant(&checked);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(
+            found[0].0.contains("`triage` performs io.model"),
+            "{found:#?}"
+        );
+        assert_eq!(found[0].1, ", model: Model");
     }
 
     #[test]

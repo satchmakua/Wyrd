@@ -786,7 +786,7 @@ exactly what it will do, it does exactly that, and its account is the journal. I
 specified in [`docs/reeve.md`](docs/reeve.md). These milestones build what it needs and
 then Reeve itself; they add surface, so they start only after M13's number is in.
 
-- [ ] **M15 — Model calls as a capability.** A prelude `Model` capability:
+- [x] **M15 — Model calls as a capability.** A prelude `Model` capability:
   `model.complete(prompt)` and `model.extract(text, shape)`, performing a new effect,
   `io.model`, so a row shows which functions call a model; granted per model by exact id
   (`--grant model=<provider>/<id>`), metered in tokens and money
@@ -798,8 +798,55 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   refused past their token and money budgets, refused for a model it was not granted,
   recorded with their usage, and answered from the record on replay; `why` on an output
   names the model calls before it.
+  **How it is built** ([ADR-0011](docs/adr/0011-model-calls-as-a-capability.md)): `Model`
+  is a row of the prelude like `Fs` and `Net`, with no kernel primitive behind it. The
+  operator grants a model by its exact id (`--grant model=anthropic/claude-haiku-5-5`),
+  and says what is known of it with two more grants that grant nothing: its price
+  (`model.price=<provider>/<id>=<in>:<out>`, dollars per million tokens) and where its
+  provider's calls go (`model.endpoint=<provider>=<url>`). A call names no model: it
+  goes to the one every limit on its capability's chain names, so a program handed
+  several chooses by narrowing (`model.narrow(models: […])`) and a call that could go
+  to several is refused. Budgets — `model.metered(calls: …, tokens: …, usd: …)` — are
+  held before a call, against the most it could take (a token a byte for what it
+  sends, and all the output it allows), and charged after it with what the service
+  says it used; a budget in dollars on a model with no price refuses. The request
+  carries no tools. `extract` takes a shape written as data, tells the model the text
+  is something to read and not to obey, and then checks the answer against the shape
+  and keeps exactly the fields asked for. The key is a credential the host attaches
+  (M13), and a model call has its own time limit (`--model-timeout`, ten minutes). The
+  host interface gains one method, `model`; a recording host writes the call down with
+  its prompt, answer, tokens, and cost, and a replaying host answers from that. A run
+  that called a model says what its calls came to, and `wyrd why` names the models an
+  output came after.
+  **Shown:** `crates/wyrd-cli/tests/model.rs`, with the built binary against a stand-in
+  service on a loopback port. `examples/triage.wy` sorts three issue reports in six
+  calls, within a budget for the run and one for each issue; the third report tells
+  its reader to run a command and take a grant, the stand-in does as it is told, and
+  what reaches the program is a changed priority and nothing else. Every request
+  carried the key and no tools, and the journal holds no byte of the key. A program
+  that names a model it was not granted is refused before anything is sent (`W2110`,
+  naming `--grant model=…`), and with nothing granted does not start (`W2108`). Three
+  questions under `tokens: 190` get two answers and a refusal that says what was left
+  and what the third could take; under `usd: 0.0006` at $1 and $5 a million tokens,
+  one answer and a refusal; with no price, none. The recorded run verifies, replays to
+  the same output with the service asked nothing, and `wyrd why` on its report lists
+  the six calls and `models asked: anthropic/claude-haiku-5-5 (6 calls)`. Beneath that:
+  the broker's limits and budgets over 2,000 seeded trees of narrowings and budgets,
+  with the test keeping its own account; the real host's request, checked field by
+  field on a real socket, a redirect not followed; and the authority-safety document's
+  new clause and lemma, with 14 more programs judged by its oracle (34 in all).
+  512 tests pass; the third G1 journal still replays to the same 514 interactions.
+  **What it is not:** one provider and one request shape — text in, text out, no
+  streaming, images, or conversations. The bound a budget holds a call to assumes a
+  token is never less than a byte and that the service stops an answer at its limit; it
+  has been run against a stand-in, never a real service. Money is the service's count
+  at the operator's price, not a bill. A budget is set by the program holding the
+  capability; an operator cannot yet set one from the command line (M16). An answer is
+  checked for its form, never for whether it is true. A program granted a provider's
+  host as a `Net` can still write the request itself. And a session, or the Python
+  SDK, brokers no model calls: it refuses the grant.
 
-- [ ] **M16 — Narrowing by argument, and HTTP beyond GET and POST.** Capabilities
+- [x] **M16 — Narrowing by argument, and HTTP beyond GET and POST.** Capabilities
   narrowed by what their operations may be given, not only where they reach:
   `net.narrow(methods: ["GET"])`, and for capabilities a module declares, narrowing
   over named arguments (`issues.narrow(repo: "satchel/wyrd")`), checked by the broker on
@@ -810,8 +857,55 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   **Test:** a capability narrowed to one repository is refused on any other, however
   the argument is spelled; a narrowing can only shrink; a GET-only `Net` refuses a POST;
   PATCH and DELETE reach a loopback server only when granted.
+  **How it is built** ([ADR-0012](docs/adr/0012-narrowing-by-argument.md)): two more
+  kinds of limit in the broker, and no kernel primitive. A `Net` narrowed by method
+  (`net.narrow(methods: ["GET"])`) has each request's kind checked before its host, on
+  every hop of a redirect. A capability a module declares, narrowed by argument
+  (`issues.narrow(repo: "satchel/wyrd")`), has each operation's arguments checked
+  before any handler is asked: compared exactly, as the text, whole number, or `Bool`
+  each is; refused if the operation does not take the parameter, since it could not be
+  held to it; and refused if an argument is named for one parameter and put in
+  another's place, so that what is judged by name is what the handler's arm receives
+  by position. The grant flags that narrow — `net.methods=…`, `net.requests=<n>`,
+  `model.calls|tokens|usd=…` (the operator's budget that M15 left out), and
+  `<Capability>.<parameter>=<value>` — are the same derivations, made by the runtime
+  before the program holds anything and marked as the operator's: a refusal by one
+  says so and names the flag, and one that narrows something the program does not
+  have stops the run before it starts (`W2112`). A `narrow` that names something its
+  capability cannot be narrowed by is rejected before the program runs, with the
+  nearest name as the repair (`W0220`). A refusal carries the limit that refused as
+  data under `--json`. `Net` gains `put`, `patch`, and `delete`; a map or a list as a
+  body is sent as JSON; the real host makes the kind of request it is asked for or
+  none. Response headers were already in `Response` (M8).
+  **Shown:** `crates/wyrd-cli/tests/narrowing.rs`, with the built binary against a
+  stand-in for an issue tracker on a loopback port. `examples/issues.wy` declares
+  `Issues`, implements it over a `Net` in one handler, and is handed both narrowed:
+  one read and two writes reach the server, the writes as JSON. Run for
+  `satchel/other`, `Satchel/Wyrd`, `satchel/wyrd/`, `satchel/wyrd/../other`, or
+  `satchel%2Fwyrd` against a grant of `satchel/wyrd`, it is refused each time before
+  anything is sent, with both values quoted and the flag that would allow it. Granted
+  only GET, its read is made and its first write refused; granted two requests, the
+  third is refused. A program that amends and then removes a thing makes neither
+  request under `net.methods=GET`, the PATCH and not the DELETE under `GET,PATCH`, and
+  both with no limit on methods, recorded and replayed as what they were. A flag
+  naming a parameter `Issues` does not have stops the run with the one that was meant.
+  Beneath that: the broker over 2,000 seeded trees of narrowings by method and by
+  argument (whatever a capability admits, every ancestor admits); every way of
+  spelling, placing, and typing an argument through the interpreter; a redirect that
+  would continue as a kind of request not allowed; the session holding the operator's
+  methods; and the authority-safety document's clause for requests extended to their
+  kind, a lemma for arguments, and 11 more programs judged by its oracle (45 in all).
+  542 tests pass; the third G1 journal still replays to the same 514 interactions.
+  **What it is not:** the narrowing bounds what a handler is asked, not what it does —
+  an arm that ignored its `repo` would be held only by the capabilities it holds
+  itself. Values are compared exactly, so two spellings a service treats as one are
+  two here; there are no patterns. The operator's methods are one set for the whole
+  `Net`, not one per host. Only text, whole numbers, and `Bool`s can be narrowed to.
+  `Issues.label(…)` written on the capability's type rather than a value of it still
+  checks cleanly and stops at run time, an older gap this did not close. No HEAD or
+  OPTIONS, and the Python SDK's `Net` still makes only GET and POST.
 
-- [ ] **M17 — Preview and execute.** `wyrd run --preview` runs a program with its
+- [x] **M17 — Preview and execute.** `wyrd run --preview` runs a program with its
   observations answered by the world and its acts — file writes, and HTTP requests other
   than GET; a model call is an observation — intercepted and recorded, then shows
   exactly what it would do.
@@ -827,6 +921,47 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   then executes exactly those after the world has changed; an edited program, or a
   journal that no longer matches, stops before its first act; nothing is written during
   a preview.
+  **How it is built** ([ADR-0013](docs/adr/0013-preview-and-execute.md)): two hosts in
+  `weft-journal`, and nothing in the interpreter. `Preview` passes observations to the
+  world and records each act as asked for without performing it, answering as though it
+  had succeeded (a write as done, a request as 200 with no body); a file it "wrote"
+  reads back and exists for the rest of the preview. Its journal says it is a preview
+  and marks every interaction that was not made, and is otherwise a journal like any
+  other: it verifies, shows, replays, and answers `why`. `Execute` runs the program
+  under what the preview's header says it ran under, answers every observation from
+  the journal, and passes an act to the world only when it is the next interaction
+  recorded — the same operation, arguments by hash, authority, and principal. The
+  first that is not stops the run before it is made, so what is performed is a prefix
+  of what was previewed. `wyrd run … --preview <journal>` reports the acts, each with
+  what it would send or write; `wyrd run --execute <preview>` reports how many were
+  performed and, if the run parted from the preview, where, with both sides. The
+  credentials a preview used are named in it and read again from the environment. A
+  request's description now carries the size and hash of what it sends.
+  **Shown:** `crates/wyrd-cli/tests/preview.rs`, with the built binary against a
+  stand-in tracker on a loopback port. `examples/issues.wy` previewed: one GET reaches
+  the tracker, and the report lists the label and the comment it would post, with
+  their bodies. The tracker's issues are then changed; executed, the run posts exactly
+  the two previewed requests and asks nothing again. A program edited to label
+  differently is stopped before any act; edited to comment differently, it makes the
+  label and is stopped before the comment; edited to ask for an `Fs`, it is not
+  started. A preview with one byte changed, a recording, and a preview of a run that
+  was refused are each not executed. A program that writes a note and reads it back
+  sees its note in the preview, with nothing written; executed, the file is there and
+  the request carries the key the preview named, and without the key in the
+  environment the execution does not start. `examples/triage.wy` previewed asks its
+  model six times and writes nothing; executed, it asks no model and writes the report
+  previewed. Beneath that, the two hosts against a world of maps: a changed world, an
+  edit at the first act, the second, an extra one, and a look the preview never took;
+  an act that fails, which ends the run short; and what may be executed at all. 553
+  tests pass; the third G1 journal still replays to the same 514 interactions.
+  **What it is not:** exact past the first act whose answer the program uses. Each act
+  is taken to succeed with nothing in its answer, every report of a preview says so,
+  and none can say which step it applies to: that needs values to carry where they
+  came from (Phase 4). What is enforced is the other direction — nothing is done that
+  was not previewed. A GET is taken to observe and is made during a preview. A model
+  call is made and paid for during the preview. A previewed file is not in a listing
+  of its directory. A preview can be executed more than once, and its journal is
+  tamper-evident, not signed. A process using a session has no preview.
 
 - [ ] **M18 — Reeve v1: repository operations.** The application of `docs/reeve.md`,
   first for issue triage, release notes, and stale-issue sweeps on repositories the

@@ -7,16 +7,37 @@
 //!   `net=*` grants every host, and has to be written out to mean it.
 //! - `fs=<path>` — reading and writing beneath that directory (or that one file).
 //! - `fs.read=<path>`, `fs.write=<path>` — one or the other.
+//! - `model=<provider>/<id>` — calls to that model, by its exact id.
+//!
+//! Two more say what the operator knows about a model they granted, and grant nothing
+//! by themselves:
+//!
+//! - `model.price=<provider>/<id>=<in>:<out>` — what it costs, in dollars per million
+//!   input and output tokens. A budget in dollars can only be held to a model that has
+//!   a price.
+//! - `model.endpoint=<provider>=<url>` — where that provider's calls go, in place of
+//!   the provider's own endpoint: a gateway, or a server on this machine.
+//!
+//! And some narrow what was granted before the program holds it, the way the program
+//! itself could, so that an operator can hand over a capability already cut down:
+//!
+//! - `net.methods=<M>,<M>` — the granted `Net` may make only these kinds of request.
+//! - `net.requests=<n>` — and at most this many.
+//! - `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` — budgets on the
+//!   granted `Model`.
+//! - `<Capability>.<parameter>=<value>` — a capability the module declares may be given
+//!   only that value for that parameter (several, if the flag is repeated).
 //!
 //! Grants of a kind accumulate. An entry point that asks for a capability no grant
 //! supplies is refused before it runs ([`ungranted`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wyrd_check::prelude;
 use wyrd_syntax::ast::{Item, Module, Type};
 use wyrd_syntax::Span;
 
+use crate::host::Price;
 use crate::url;
 
 /// The network a run was granted.
@@ -37,6 +58,22 @@ pub struct FsGrant {
     pub write: bool,
 }
 
+/// Budgets the operator set on a granted `Model`: whichever were given.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelBudget {
+    pub calls: Option<u64>,
+    pub tokens: Option<u64>,
+    pub nanodollars: Option<u64>,
+}
+
+impl ModelBudget {
+    /// Whether the operator set any budget at all.
+    #[must_use]
+    pub fn is_set(&self) -> bool {
+        self.calls.is_some() || self.tokens.is_some() || self.nanodollars.is_some()
+    }
+}
+
 /// Everything the operator granted a run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Grants {
@@ -44,13 +81,88 @@ pub struct Grants {
     pub net: Option<NetGrant>,
     /// The filesystem locations granted.
     pub fs: Vec<FsGrant>,
+    /// The models granted, each `provider/id`.
+    pub models: BTreeSet<String>,
+    /// What the operator says a model costs, by `provider/id`.
+    pub prices: BTreeMap<String, Price>,
+    /// Where a provider's calls go, where that is not the provider's own endpoint.
+    pub endpoints: BTreeMap<String, String>,
+    /// The HTTP methods the granted `Net` may use, if the operator limited them.
+    pub net_methods: Option<BTreeSet<String>>,
+    /// The most requests the granted `Net` may make, if the operator set a budget.
+    pub net_requests: Option<u64>,
+    /// The budgets the operator set on the granted `Model`.
+    pub model_budget: ModelBudget,
+    /// What the operator narrows a capability the module declares to: for each
+    /// capability and parameter, the values it may be given, as written. What kind of
+    /// value each is depends on the parameter's declared type, which the run knows.
+    pub narrowed: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     /// The grants as written, in order, for reporting what a run ran under.
     pub written: Vec<String>,
 }
 
 /// The forms a grant can take, for error messages.
 const FORMS: &str = "`net=<host>`, `net=<host>:<port>`, `net=*`, `fs=<path>`, \
-                     `fs.read=<path>`, or `fs.write=<path>`";
+                     `fs.read=<path>`, `fs.write=<path>`, or `model=<provider>/<id>`; or, to \
+                     narrow what is granted, `net.methods=<M>,<M>`, `net.requests=<n>`, \
+                     `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>`, or \
+                     `<Capability>.<parameter>=<value>`";
+
+/// An amount of dollars as written, to the billionth, in nanodollars.
+fn nanodollars(written: &str) -> Option<u64> {
+    let (whole, fraction) = written.split_once('.').unwrap_or((written, ""));
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || fraction.len() > 9 || !(fraction.is_empty() || digits(fraction)) {
+        return None;
+    }
+    let billionths = format!("{fraction:0<9}").parse::<u64>().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1_000_000_000)?
+        .checked_add(billionths)
+}
+
+/// A name as a program writes one: a letter or `_`, then letters, digits, and `_`.
+fn is_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A price as written — dollars per million tokens, to the thousandth — in nanodollars
+/// a token.
+fn nanodollars_a_token(written: &str) -> Option<u64> {
+    let (whole, fraction) = written.split_once('.').unwrap_or((written, ""));
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !digits(whole) || fraction.len() > 3 || !(fraction.is_empty() || digits(fraction)) {
+        return None;
+    }
+    let thousandths = format!("{fraction:0<3}").parse::<u64>().ok()?;
+    whole
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1_000)?
+        .checked_add(thousandths)
+}
+
+/// The provider and the id of a model written `provider/id`.
+fn model_parts(written: &str) -> Option<(&str, &str)> {
+    let (provider, id) = written.split_once('/')?;
+    let plain = |text: &str| !text.is_empty() && !text.chars().any(char::is_whitespace);
+    (plain(provider) && plain(id) && !provider.contains('=')).then_some((provider, id))
+}
+
+/// Why `name` is not a provider a grant can name.
+fn unknown_provider(name: &str) -> String {
+    let known: Vec<&str> = prelude::PROVIDERS.iter().map(|p| p.name).collect();
+    format!(
+        "`{name}` is not a provider this toolchain speaks to (it speaks to: {})",
+        known.join(", ")
+    )
+}
 
 impl Grants {
     /// Parse a list of `kind=scope` grants.
@@ -62,6 +174,22 @@ impl Grants {
         let mut grants = Grants::default();
         for spec in specs {
             grants.add(spec.as_ref())?;
+        }
+        // A flag that narrows a capability the run was not granted narrows nothing,
+        // and is more likely a mistake than a wish.
+        if grants.net.is_none() && (grants.net_methods.is_some() || grants.net_requests.is_some()) {
+            return Err(
+                "`net.methods` and `net.requests` narrow a `Net`, and this run grants none: \
+                 add `net=<host>`"
+                    .to_string(),
+            );
+        }
+        if grants.models.is_empty() && grants.model_budget.is_set() {
+            return Err(
+                "`model.calls`, `model.tokens`, and `model.usd` are budgets on a `Model`, and \
+                 this run grants none: add `model=<provider>/<id>`"
+                    .to_string(),
+            );
         }
         Ok(grants)
     }
@@ -83,10 +211,116 @@ impl Grants {
             "fs" => self.add_fs(scope, true, true),
             "fs.read" => self.add_fs(scope, true, false),
             "fs.write" => self.add_fs(scope, false, true),
-            _ => return Err(format!("`{kind}` is not a kind of grant: write {FORMS}")),
+            "model" => self.add_model(scope)?,
+            "model.price" => self.add_price(scope)?,
+            "model.endpoint" => self.add_endpoint(scope)?,
+            "net.methods" => self.add_methods(scope)?,
+            "net.requests" => self.net_requests = Some(count(kind, scope)?),
+            "model.calls" => self.model_budget.calls = Some(count(kind, scope)?),
+            "model.tokens" => self.model_budget.tokens = Some(count(kind, scope)?),
+            "model.usd" => {
+                self.model_budget.nanodollars = Some(nanodollars(scope).ok_or_else(|| {
+                    format!("`model.usd={scope}` is not an amount: write dollars, as `0.40`")
+                })?);
+            }
+            _ => match kind.split_once('.') {
+                // A capability the module declares, narrowed by one of its parameters.
+                // Whether the module has one is known when the run starts.
+                Some((capability, parameter))
+                    if capability.starts_with(|c: char| c.is_ascii_uppercase())
+                        && is_name(capability)
+                        && is_name(parameter) =>
+                {
+                    self.narrowed
+                        .entry(capability.to_string())
+                        .or_default()
+                        .entry(parameter.to_string())
+                        .or_default()
+                        .insert(scope.to_string());
+                }
+                _ => return Err(format!("`{kind}` is not a kind of grant: write {FORMS}")),
+            },
         }
         self.written.push(spec.to_string());
         Ok(())
+    }
+
+    fn add_methods(&mut self, scope: &str) -> Result<(), String> {
+        let known: Vec<&str> = prelude::HTTP_METHODS.iter().map(|(m, _)| *m).collect();
+        for written in scope.split(',') {
+            let method = prelude::http_method(written.trim()).ok_or_else(|| {
+                format!(
+                    "`net.methods={scope}`: `{}` is not a method a `Net` can use (it can use: \
+                     {})",
+                    written.trim(),
+                    known.join(", ")
+                )
+            })?;
+            self.net_methods
+                .get_or_insert_with(BTreeSet::new)
+                .insert(method.to_string());
+        }
+        Ok(())
+    }
+
+    fn add_model(&mut self, scope: &str) -> Result<(), String> {
+        let (provider, _) = model_parts(scope).ok_or_else(|| {
+            format!("`model={scope}` does not name a model: write `model=<provider>/<id>`")
+        })?;
+        if prelude::provider(provider).is_none() {
+            return Err(format!("`model={scope}`: {}", unknown_provider(provider)));
+        }
+        self.models.insert(scope.to_string());
+        Ok(())
+    }
+
+    fn add_price(&mut self, scope: &str) -> Result<(), String> {
+        let shape = || {
+            format!(
+                "`model.price={scope}` is not a price: write \
+                 `model.price=<provider>/<id>=<in>:<out>`, in dollars per million input and \
+                 output tokens, to the thousandth"
+            )
+        };
+        let (model, price) = scope.rsplit_once('=').ok_or_else(shape)?;
+        let (input, output) = price.split_once(':').ok_or_else(shape)?;
+        model_parts(model).ok_or_else(shape)?;
+        let price = Price {
+            input: nanodollars_a_token(input).ok_or_else(shape)?,
+            output: nanodollars_a_token(output).ok_or_else(shape)?,
+        };
+        self.prices.insert(model.to_string(), price);
+        Ok(())
+    }
+
+    fn add_endpoint(&mut self, scope: &str) -> Result<(), String> {
+        let (provider, endpoint) = scope.split_once('=').ok_or_else(|| {
+            format!(
+                "`model.endpoint={scope}` is not an endpoint: write \
+                 `model.endpoint=<provider>=<url>`"
+            )
+        })?;
+        if prelude::provider(provider).is_none() {
+            return Err(format!(
+                "`model.endpoint={scope}`: {}",
+                unknown_provider(provider)
+            ));
+        }
+        let parsed = url::Url::parse(endpoint)
+            .map_err(|why| format!("`model.endpoint={scope}` does not name a URL: {why}"))?;
+        self.endpoints
+            .insert(provider.to_string(), parsed.to_string());
+        Ok(())
+    }
+
+    /// Where calls to `provider` go: where the operator said, or else the provider's
+    /// own endpoint.
+    #[must_use]
+    pub fn model_endpoint(&self, provider: &str) -> Option<String> {
+        self.endpoints
+            .get(provider)
+            .cloned()
+            .or_else(|| prelude::provider(provider).map(|p| p.endpoint.to_string()))
     }
 
     fn add_net(&mut self, scope: &str) -> Result<(), String> {
@@ -130,9 +364,17 @@ impl Grants {
         match capability {
             "Net" => self.net.is_some(),
             "Fs" => !self.fs.is_empty(),
+            "Model" => !self.models.is_empty(),
             _ => false,
         }
     }
+}
+
+/// A whole number a grant gives: a budget.
+fn count(kind: &str, written: &str) -> Result<u64, String> {
+    written
+        .parse::<u64>()
+        .map_err(|_| format!("`{kind}={written}` is not a whole number"))
 }
 
 /// A capability the entry point asks for that no grant supplies.
@@ -140,9 +382,9 @@ impl Grants {
 pub struct Ungranted {
     /// The entry-point parameter that asks for it.
     pub parameter: String,
-    /// The capability's name, `Fs` or `Net`.
+    /// The capability's name: `Fs`, `Net`, or `Model`.
     pub capability: &'static str,
-    /// The kind of grant that supplies it, `fs` or `net`.
+    /// The kind of grant that supplies it: `fs`, `net`, or `model`.
     pub grant: &'static str,
     pub span: Span,
 }
@@ -155,6 +397,7 @@ impl Ungranted {
     pub fn flag(&self) -> String {
         match self.grant {
             "net" => "--grant net=<host>".to_string(),
+            "model" => "--grant model=<provider>/<id>".to_string(),
             _ => format!("--grant {}=<path>", self.grant),
         }
     }
@@ -224,6 +467,157 @@ mod tests {
         assert!(grants.fs[0].read && grants.fs[0].write);
         assert_eq!(grants.written.len(), 5);
         assert!(grants.supplies("Net") && grants.supplies("Fs"));
+    }
+
+    #[test]
+    fn a_model_is_granted_by_its_exact_id_with_what_the_operator_knows_of_it() {
+        let grants = Grants::parse(&[
+            "model=anthropic/claude-opus-5-5",
+            "model=anthropic/claude-haiku-5-5",
+            "model.price=anthropic/claude-opus-5-5=4:20",
+            "model.price=anthropic/claude-haiku-5-5=0.25:1.125",
+            "model.endpoint=anthropic=http://127.0.0.1:8080/v1/messages",
+        ])
+        .unwrap();
+        assert!(grants.supplies("Model"));
+        assert_eq!(grants.models.len(), 2);
+        // Dollars per million tokens are thousands of nanodollars a token.
+        assert_eq!(
+            grants.prices["anthropic/claude-opus-5-5"],
+            Price {
+                input: 4_000,
+                output: 20_000
+            }
+        );
+        assert_eq!(
+            grants.prices["anthropic/claude-haiku-5-5"],
+            Price {
+                input: 250,
+                output: 1_125
+            }
+        );
+        assert_eq!(
+            grants.model_endpoint("anthropic").as_deref(),
+            Some("http://127.0.0.1:8080/v1/messages")
+        );
+        // Without the operator's word, a provider's calls go to the provider.
+        assert_eq!(
+            Grants::default().model_endpoint("anthropic").as_deref(),
+            Some("https://api.anthropic.com/v1/messages")
+        );
+        assert_eq!(Grants::default().model_endpoint("elsewhere"), None);
+        // A price and an endpoint grant nothing by themselves.
+        let only = Grants::parse(&["model.price=anthropic/claude-opus-5-5=4:20"]).unwrap();
+        assert!(!only.supplies("Model"));
+        assert_eq!(grants.written.len(), 5);
+    }
+
+    #[test]
+    fn a_grant_can_be_narrowed_before_the_program_holds_it() {
+        let grants = Grants::parse(&[
+            "net=api.example",
+            "net.methods=get,PATCH",
+            "net.methods=Delete",
+            "net.requests=20",
+            "model=anthropic/claude-haiku-5-5",
+            "model.calls=10",
+            "model.tokens=40000",
+            "model.usd=0.40",
+            "Issues.repo=satchel/wyrd",
+            "Issues.repo=satchel/weft",
+            "Issues.number=7",
+        ])
+        .unwrap();
+        let methods: Vec<&str> = grants
+            .net_methods
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(methods, ["DELETE", "GET", "PATCH"]);
+        assert_eq!(grants.net_requests, Some(20));
+        assert_eq!(
+            grants.model_budget,
+            ModelBudget {
+                calls: Some(10),
+                tokens: Some(40_000),
+                nanodollars: Some(400_000_000),
+            }
+        );
+        let issues = &grants.narrowed["Issues"];
+        assert_eq!(issues["repo"].len(), 2);
+        assert!(issues["number"].contains("7"));
+        // Narrowing grants nothing by itself.
+        assert!(!Grants::parse(&["Issues.repo=satchel/wyrd"])
+            .unwrap()
+            .supplies("Net"));
+        assert_eq!(grants.written.len(), 11);
+    }
+
+    #[test]
+    fn a_narrowing_that_is_malformed_or_narrows_nothing_is_refused() {
+        for (specs, says) in [
+            (
+                vec!["net=a.example", "net.methods=GET,FETCH"],
+                "`FETCH` is not a method",
+            ),
+            (
+                vec!["net=a.example", "net.requests=many"],
+                "is not a whole number",
+            ),
+            (
+                vec!["net.methods=GET"],
+                "this run grants none: add `net=<host>`",
+            ),
+            (vec!["net.requests=5"], "this run grants none"),
+            (vec!["model.tokens=100"], "add `model=<provider>/<id>`"),
+            (
+                vec!["model=anthropic/claude-haiku-5-5", "model.usd=cheap"],
+                "is not an amount",
+            ),
+            (
+                vec!["model=anthropic/claude-haiku-5-5", "model.usd=0.0000000001"],
+                "is not an amount",
+            ),
+            (vec!["issues.repo=a/b"], "is not a kind of grant"),
+            (vec!["Issues.=a/b"], "is not a kind of grant"),
+            (vec!["Issues.repo.name=a/b"], "is not a kind of grant"),
+        ] {
+            let err = Grants::parse(&specs).expect_err(specs[specs.len() - 1]);
+            assert!(err.contains(says), "{specs:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_model_grant_says_what_one_looks_like() {
+        for (spec, says) in [
+            ("model=claude-opus-5-5", "<provider>/<id>"),
+            ("model=/claude", "<provider>/<id>"),
+            (
+                "model=elsewhere/some-model",
+                "not a provider this toolchain speaks to",
+            ),
+            ("model.price=anthropic/claude-opus-5-5", "is not a price"),
+            ("model.price=anthropic/claude-opus-5-5=4", "is not a price"),
+            (
+                "model.price=anthropic/claude-opus-5-5=4:x",
+                "is not a price",
+            ),
+            (
+                "model.price=anthropic/claude-opus-5-5=0.0001:1",
+                "to the thousandth",
+            ),
+            ("model.endpoint=anthropic", "<provider>=<url>"),
+            (
+                "model.endpoint=elsewhere=http://127.0.0.1/",
+                "not a provider",
+            ),
+            ("model.endpoint=anthropic=not a url", "does not name a URL"),
+        ] {
+            let err = Grants::parse(&[spec]).expect_err(spec);
+            assert!(err.contains(says), "{spec}: {err}");
+        }
     }
 
     #[test]
