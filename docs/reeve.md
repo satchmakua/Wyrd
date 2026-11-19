@@ -1,13 +1,12 @@
 # Reeve — an agent that acts under a warrant
 
-_Status: specified, not built. Milestones M15–M18 in [ROADMAP.md](../ROADMAP.md) build
-it, now that G1 has been measured (M13). Three have shipped: model calls as a
-capability (M15, [ADR-0011](adr/0011-model-calls-as-a-capability.md)), narrowing by
-argument with grants that arrive narrowed (M16,
-[ADR-0012](adr/0012-narrowing-by-argument.md)), and preview and execute (M17,
-[ADR-0013](adr/0013-preview-and-execute.md)). Reeve itself (M18) is not built. Section
-references (§N) point into the
-[foundational design](Wyrd_Weft_Foundational_Design_v0_2.md)._
+_Status: built (M18, [ADR-0015](adr/0015-reeve.md)), in `crates/reeve`, on model calls as
+a capability (M15, [ADR-0011](adr/0011-model-calls-as-a-capability.md)), narrowing by
+argument (M16, [ADR-0012](adr/0012-narrowing-by-argument.md)), and preview and execute
+(M17, [ADR-0013](adr/0013-preview-and-execute.md)). What was measured, and its first work
+on its own repository, are in [`crates/reeve/results`](../crates/reeve/results/README.md);
+§9 says where the built Reeve differs from what follows. Section references (§N) point
+into the [foundational design](Wyrd_Weft_Foundational_Design_v0_2.md)._
 
 A reeve was the official who managed a lord's affairs under delegated authority and
 rendered the accounts. Reeve is an agent that does work in a person's accounts —
@@ -147,3 +146,30 @@ These are M18's Test.
   brokered authority.
 - **Not a hosted service.** It runs where its operator runs it, with credentials its
   operator holds.
+
+## 9. As built
+
+The design above stands; these are the choices M18 made in building it
+([ADR-0015](adr/0015-reeve.md)).
+
+- **The tool library has one capability per authority**: `Issues` (read), `Filing`,
+  `Labels`, `Comments`, `States`, `Pulls` (read), and `Releases`, over one `Net` that
+  only the library's handler uses. So a plan that only reads holds nothing that writes,
+  and `Labels` narrowed to the labels a plan may use refuses nothing else.
+- **A plan is one function, `plan`.** Reeve writes the entry point, which holds the `Net`
+  and hands `plan` only what it takes.
+- **The planner's inputs are the run's environment**, which Reeve states: the request,
+  the repository, the library's source, and the one-page card. It holds no `Fs` that
+  reads.
+- **The warrant's flags** are private data (the repository's visibility, as the operator
+  states it), untrusted input (a capability that reads the repository's text), an
+  outbound channel (comments, new issues, release notes, or a model), and a proposed
+  label the request does not name. The first three together, or the last, take
+  `reeve approve --accept-flows`.
+- **Budgets are grants.** Each capability that acts is metered by the operator's
+  `<Capability>.uses=<n>`, the most the planner proposed and no more than the operator's
+  ceiling.
+- **Every run's journal is kept**, numbered, and the recorder measures what the journal
+  costs each run.
+- **Commands**: `reeve init`, `plan`, `warrant`, `preview`, `approve`, `execute`, and
+  `run` (preview, then execute if approved), each with a `--json` face.

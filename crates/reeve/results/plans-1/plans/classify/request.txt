@@ -1,0 +1,1 @@
+For each open issue with no labels, ask the model which one of `bug`, `enhancement`, `documentation`, or `question` fits it best, and add that label. Add none if the answer is not one of those four.

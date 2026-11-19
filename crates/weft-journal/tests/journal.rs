@@ -240,6 +240,9 @@ fn record_under(
         text.lines().count(),
         "every record counted"
     );
+    // What the journal cost is counted, and is part of what the run took.
+    assert!(summary.journal_us > 0, "{summary:?}");
+    assert!(summary.journal_us <= summary.run_us + 1_000, "{summary:?}");
     (text, outcome)
 }
 

@@ -1,0 +1,1 @@
+Draft a release named `v0.2.0`, tagged `v0.2.0`, whose notes list every pull request merged into `main`, one line each: its number and title.

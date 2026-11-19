@@ -1855,7 +1855,8 @@ impl<'m, 'd> Walker<'m, 'd> {
         let named = |named: &str| decls.named(named);
         let types = self.args(args, &|index| sig.calls_with(index, &receiver, &named));
         if !row.arity.contains(&args.len()) {
-            return Ty::Unknown; // the wrong count is the run's to report
+            self.by_arity(&receiver, method, row.arity, args.len());
+            return Ty::Unknown; // any other wrong count is the run's to report
         }
         self.scalars(&sig, name, args, &types);
         if row.mutating && !is_place(base) {
@@ -1876,6 +1877,12 @@ impl<'m, 'd> Walker<'m, 'd> {
         let name = method.text.as_str();
         if self.decls.imports {
             return Ty::Unknown; // what the module imports may have a method by this name
+        }
+        // `m.get(k, 0)` on a value whose type is not seen: `Net`'s `get` takes two, and
+        // so does Python's on a dict. Which was meant is the run's to see, and the run's
+        // repair names `get_or` where the value is a map.
+        if habits::by_arity(name, types.len()).is_some() {
+            return Ty::Unknown;
         }
         let decls = self.decls;
         let named = |named: &str| decls.named(named);
@@ -2045,6 +2052,36 @@ impl<'m, 'd> Walker<'m, 'd> {
         }
     }
 
+    /// A method of the receiver's type given what another language's method of that name
+    /// takes (`W0208`): Python's `d.get(key, default)` is `get_or`.
+    fn by_arity(&mut self, receiver: &Ty, method: &Ident, takes: &[usize], given: usize) {
+        let name = method.text.as_str();
+        let Some(meant) =
+            habits::by_arity(name, given).filter(|meant| method_of(receiver, meant).is_some())
+        else {
+            return;
+        };
+        let counts: Vec<String> = takes.iter().map(ToString::to_string).collect();
+        let noun = if takes == [1] {
+            "argument"
+        } else {
+            "arguments"
+        };
+        self.report(
+            codes::UNKNOWN_METHOD,
+            format!(
+                "`.{name}` of {receiver} takes {} {noun}; given {given}, the method is `{meant}`",
+                counts.join(" or ")
+            ),
+            method.span,
+            Some(Fix {
+                description: format!("call `{meant}`"),
+                span: method.span,
+                replacement: meant.to_string(),
+            }),
+        );
+    }
+
     /// A method that changes its receiver in place, called on a value nothing holds
     /// (`W0219`): repaired to the method that gives back a changed copy, where there is
     /// one.
@@ -2208,6 +2245,25 @@ mod tests {
             "the repair must converge:\n{fixed}\n{after:#?}"
         );
         fixed
+    }
+
+    #[test]
+    fn a_method_given_another_languages_arguments_is_renamed_to_the_one_that_takes_them() {
+        // Python's `d.get(key, default)`: the third G1 measurement met it at run time,
+        // where it stopped with no repair.
+        let src = "module m\nfn count(m: Map, k: Str) -> Int { m.get(k, 0) + 1 }";
+        let fixed = repaired(src, "W0208");
+        assert!(fixed.contains("m.get_or(k, 0)"), "{fixed}");
+        assert!(diagnostics(src)[0].message.contains("takes 1 argument"));
+        // A map the checker sees made, as the measurement's was.
+        let src = "module m\nfn f(k: Str) -> Int {\n    var m = Map.new()\n    m.get(k, 0)\n}";
+        assert!(repaired(src, "W0208").contains("m.get_or(k, 0)"));
+        // At the count it takes, `get` is itself; a capability's own `get` is its own;
+        // and on a value whose type is not seen, the count is the run's to judge.
+        assert!(diagnostics("module m\nfn f(m: Map) -> Option { m.get(\"a\") }").is_empty());
+        let own = "module m\ncapability Store { fn get(self, key: Str, fallback: Int) -> Int uses { io.net } }\nfn f(s: Store) -> Int uses { io.net } { s.get(\"a\", 0) }";
+        assert!(diagnostics(own).is_empty(), "{:#?}", diagnostics(own));
+        assert!(diagnostics("module m\nfn f(m) { m.get(\"a\", 0) }").is_empty());
     }
 
     /// Seeded type errors: each is caught, once, with a repair that, applied, checks.

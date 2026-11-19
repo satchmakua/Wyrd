@@ -1,0 +1,27 @@
+fn plan(issues: Issues, comments: Comments) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let cutoff = "2026-08-01"
+    let notice = "This issue has not been updated since before " ++ cutoff ++ ". It will be closed in two weeks unless there is news."
+    let open = issues.list(repo, "open")?
+    var commented = []
+    for issue in open {
+        let updated = issue.get_or("updated_at", "")
+        if updated == "" {
+            continue
+        }
+        // ISO 8601 dates order the same way as text.
+        let day = updated.slice(0, 10)
+        if day < cutoff {
+            let number = issue.get_or("number", 0)
+            if number > 0 {
+                comments.post(repo, number, notice)?
+                commented.push("#" ++ number)
+            }
+        }
+    }
+    if commented.len() == 0 {
+        Ok("No open issues were last updated before " ++ cutoff ++ "; no comments posted.")
+    } else {
+        Ok("Posted a closing notice on " ++ commented.len() ++ " stale open issue(s): " ++ commented.join(", "))
+    }
+}

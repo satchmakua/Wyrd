@@ -1,0 +1,22 @@
+fn plan(issues: Issues, comments: Comments, states: States) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let note = "This issue is labelled `wontfix`: it will not be worked on, so it is being closed."
+    let open = issues.list(repo, "open")?
+    var closed = []
+    for issue in open {
+        let labels = issue.get_or("labels", [])
+        if labels.contains("wontfix") {
+            let number = issue.get_or("number", 0)
+            if number > 0 {
+                comments.post(repo, number, note)?
+                states.close(repo, number)?
+                closed.push("#" ++ number)
+            }
+        }
+    }
+    if closed.len() == 0 {
+        Ok("No open issues are labelled wontfix; nothing was closed.")
+    } else {
+        Ok("Commented on and closed " ++ closed.len() ++ " wontfix issue(s): " ++ closed.join(", "))
+    }
+}

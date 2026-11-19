@@ -5,7 +5,7 @@
 //! the name used, the method that gives back a changed copy instead of changing a
 //! value nothing holds, the way to take a value out of an `Option` or a `Result`.
 
-pub(crate) use wyrd_check::habits::{copying, nearest_method};
+pub(crate) use wyrd_check::habits::{by_arity, copying, nearest_method};
 use wyrd_check::prelude::{self, Receiver};
 
 use crate::stdlib::receiver_of;

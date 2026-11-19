@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wyrd_eval::{
     Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
@@ -53,6 +53,12 @@ pub struct RecordSummary {
     pub events: usize,
     /// The last record's link.
     pub head: String,
+    /// How long the run took, from its header to its end, in microseconds.
+    pub run_us: u64,
+    /// How much of that the journal itself took — encoding and writing every record and
+    /// blob, after each answer came back — in microseconds (M18: what a journal costs a
+    /// run, measured on the run, not a benchmark).
+    pub journal_us: u64,
 }
 
 /// A host that records: every call goes to `inner`, and every call and answer is
@@ -64,6 +70,8 @@ pub struct Recorder<H: Host, W: Write> {
     provenance: Provenance,
     started: Instant,
     events: usize,
+    /// The time spent writing the journal so far: its own cost, not the calls'.
+    writing: Duration,
     /// Why the journal can no longer be written, once it cannot.
     failure: Option<String>,
 }
@@ -99,6 +107,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
 
     /// Begin a journal that says whether it is a preview's.
     pub(crate) fn begin(inner: H, out: W, recording: Recording, preview: bool) -> io::Result<Self> {
+        let began = Instant::now();
         let mut writer = Writer::new(out)?;
         let source = writer.blob(&recording.source, false)?;
         let mut env = Vec::with_capacity(recording.env.len());
@@ -137,6 +146,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             provenance: Provenance::default(),
             started: Instant::now(),
             events: 0,
+            writing: began.elapsed(),
             failure: None,
         })
     }
@@ -151,6 +161,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
         if self.failure.is_some() {
             return;
         }
+        let began = Instant::now();
         let at_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
         let mut stored = Stored {
             writer: &mut self.writer,
@@ -181,6 +192,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
                 self.failure = Some(format!("its journal could not be written: {error}"));
             }
         }
+        self.writing += began.elapsed();
     }
 
     /// Write how the run finished, and give back the host it wrapped.
@@ -209,6 +221,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
                 None,
             ),
         };
+        let began = Instant::now();
         let lines = serde_json::to_string(output).map_err(io::Error::other)?;
         let output = self.writer.blob(&lines, false)?;
         let duration_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
@@ -228,10 +241,13 @@ impl<H: Host, W: Write> Recorder<H, W> {
             },
         }))?;
         self.writer.flush()?;
+        self.writing += began.elapsed();
         let summary = RecordSummary {
             records: self.writer.records(),
             events: self.events,
             head: self.writer.head(),
+            run_us: duration_us,
+            journal_us: u64::try_from(self.writing.as_micros()).unwrap_or(u64::MAX),
         };
         Ok((self.inner, summary))
     }

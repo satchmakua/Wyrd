@@ -1,0 +1,165 @@
+module reeve
+
+// Reeve's tool library: a repository's issues, pull requests, and releases, as
+// capabilities a plan holds. Each authority is its own capability, so a plan holds
+// only what it uses, and each is narrowed by what its operations are given: a
+// repository, a label. Everything an operation answers with is the repository's
+// text, and untrusted.
+
+// Reading issues (pull requests are left out).
+capability Issues {
+    fn list(self, repo: Str, state: Str) -> Result uses { io.net }
+    fn get(self, repo: Str, number: Int) -> Result uses { io.net }
+}
+
+// Opening an issue.
+capability Filing {
+    fn open(self, repo: Str, title: Str, body: Str) -> Result uses { io.net }
+}
+
+// Adding and removing labels.
+capability Labels {
+    fn add(self, repo: Str, number: Int, label: Str) -> Result uses { io.net }
+    fn remove(self, repo: Str, number: Int, label: Str) -> Result uses { io.net }
+}
+
+// Commenting on an issue or a pull request.
+capability Comments {
+    fn post(self, repo: Str, number: Int, body: Str) -> Result uses { io.net }
+}
+
+// Closing an issue.
+capability States {
+    fn close(self, repo: Str, number: Int) -> Result uses { io.net }
+}
+
+// Reading pull requests merged into a branch.
+capability Pulls {
+    fn merged(self, repo: Str, base: Str) -> Result uses { io.net }
+}
+
+// Reading the latest release, and drafting one (a draft is not published).
+capability Releases {
+    fn latest(self, repo: Str) -> Result uses { io.net }
+    fn draft(self, repo: Str, tag: Str, name: Str, body: Str) -> Result uses { io.net }
+}
+
+// --- What a plan is given back ------------------------------------------------
+
+// An issue as a plan sees it: its number, title, body, state, labels, and the times it
+// was opened and last changed. Every field a plan reads as text is text.
+fn issue_of(raw: Map) -> Map {
+    var names = []
+    for label in raw.get_or("labels", []) {
+        names.push(text_of(label, "name"))
+    }
+    Map.from([
+        ["number", raw.get_or("number", 0)],
+        ["title", text_of(raw, "title")],
+        ["body", text_of(raw, "body")],
+        ["state", text_of(raw, "state")],
+        ["labels", names],
+        ["created_at", text_of(raw, "created_at")],
+        ["updated_at", text_of(raw, "updated_at")],
+    ])
+}
+
+// A field of GitHub's answer as text. GitHub writes `null` where there is nothing — the
+// body of an issue with no description, the merge time of a pull request never merged —
+// and that, like a field that is not there, is "".
+fn text_of(raw: Map, key: Str) -> Str {
+    match raw.get_or(key, None) {
+        None -> "",
+        value -> "" ++ value,
+    }
+}
+
+// A request's answer, checked: its body parsed, or why it failed.
+fn answer_of(response: Result) -> Result {
+    let got = response?
+    if got.status >= 300 {
+        return Err("GitHub answered " ++ got.status ++ ": " ++ got.body)
+    }
+    if got.body == "" {
+        return Ok(Map.new())
+    }
+    json.parse(got.body)
+}
+
+fn issues_of(response: Result) -> Result {
+    var issues = []
+    for raw in answer_of(response)? {
+        if !raw.contains("pull_request") {
+            issues.push(issue_of(raw))
+        }
+    }
+    Ok(issues)
+}
+
+fn merged_of(response: Result) -> Result {
+    var pulls = []
+    for raw in answer_of(response)? {
+        let merged = text_of(raw, "merged_at")
+        if merged != "" {
+            pulls.push(Map.from([
+                ["number", raw.get_or("number", 0)],
+                ["title", text_of(raw, "title")],
+                ["merged_at", merged],
+            ]))
+        }
+    }
+    Ok(pulls)
+}
+
+fn issue_answer(response: Result) -> Result {
+    Ok(issue_of(answer_of(response)?))
+}
+
+fn headers() -> Map {
+    Map.from([
+        ["accept", "application/vnd.github+json"],
+        ["x-github-api-version", "2022-11-28"],
+        ["user-agent", "reeve"],
+    ])
+}
+
+// --- What each operation is ---------------------------------------------------
+
+// Run `plan`, a function of no arguments that calls the plan with the capabilities it
+// holds, with every operation answered by one request to the GitHub API at `api`. This
+// is the only place a URL is built, and `net` is never handed to the plan. The broker
+// has admitted each operation, against the capability's narrowing, before its arm
+// runs.
+fn github(net: Net, api: Str, plan) -> Result uses { io.net } {
+    let at = fn(repo) { api ++ "/repos/" ++ repo }
+    handle plan() {
+        Issues.list(repo, state) -> resume(issues_of(net.get(at(repo) ++ "/issues?per_page=100&state=" ++ state, headers()))),
+        Issues.get(repo, number) -> resume(issue_answer(net.get(at(repo) ++ "/issues/" ++ number, headers()))),
+        Filing.open(repo, title, body) -> resume(answer_of(net.post(at(repo) ++ "/issues", Map.from([["title", title], ["body", body]]), headers()))),
+        Labels.add(repo, number, label) -> resume(answer_of(net.post(at(repo) ++ "/issues/" ++ number ++ "/labels", Map.from([["labels", [label]]]), headers()))),
+        Labels.remove(repo, number, label) -> resume(answer_of(net.delete(at(repo) ++ "/issues/" ++ number ++ "/labels/" ++ label.replace(" ", "%20"), headers()))),
+        Comments.post(repo, number, body) -> resume(answer_of(net.post(at(repo) ++ "/issues/" ++ number ++ "/comments", Map.from([["body", body]]), headers()))),
+        States.close(repo, number) -> resume(answer_of(net.patch(at(repo) ++ "/issues/" ++ number, Map.from([["state", "closed"]]), headers()))),
+        Pulls.merged(repo, base) -> resume(merged_of(net.get(at(repo) ++ "/pulls?per_page=100&state=closed&base=" ++ base, headers()))),
+        Releases.latest(repo) -> resume(answer_of(net.get(at(repo) ++ "/releases/latest", headers()))),
+        Releases.draft(repo, tag, name, body) -> resume(answer_of(net.post(at(repo) ++ "/releases", Map.from([["tag_name", tag], ["name", name], ["body", body], ["draft", true]]), headers()))),
+    }
+}
+
+fn plan(filing: Filing) -> Result uses { io.net } {
+    let title = "Release checklist for v0.2.0"
+    let body = [
+        "- [ ] Run the tests",
+        "- [ ] Update the changelog",
+        "- [ ] Tag the release",
+    ].join("\n")
+    let opened = filing.open("satchmakua/Wyrd", title, body)?
+    Ok("Opened issue #" ++ opened.get_or("number", 0) ++ ": " ++ title)
+}
+
+// --- The entry point Reeve writes ---------------------------------------------
+
+fn main(net: Net, filing: Filing) -> Result {
+    let api = env.get("REEVE_API").unwrap_or("https://api.github.com")
+    github(net, api, fn() { plan(filing) })
+}

@@ -445,6 +445,41 @@ fn the_operator_can_hand_over_a_capability_already_narrowed() {
 }
 
 #[test]
+fn the_operator_can_hand_over_a_capability_with_a_budget_of_operations() {
+    // Two operations, whichever they are, and the third is refused as the operator's
+    // limit, with the flag that would allow more.
+    let body = "issues.list(\"satchel/wyrd\")\nissues.comment(\"satchel/wyrd\", 1, \"x\")\nissues.list(\"satchel/wyrd\")";
+    let budget = &["Issues.uses=2", "Issues.repo=satchel/wyrd"];
+    let err = run_under(&issues(body), budget).expect_err("the third is past the budget");
+    let EvalError::Denied { grant, limit, .. } = err.error else {
+        panic!("expected a denial, got {:?}", err.error);
+    };
+    assert_eq!(
+        grant.as_deref(),
+        Some("--grant Issues.uses=<a larger budget>")
+    );
+    let limit = limit.expect("the limit, as data");
+    assert_eq!((limit.limit, limit.set_by), ("budget", "operator"));
+    // Under it, the program runs; and the budget holds beside the narrowing.
+    assert!(run_under(&issues(body), &["Issues.uses=3"]).is_ok());
+    assert!(run_under(&issues("issues.list(\"satchel/other\")"), budget).is_err());
+    // A budget alone mints the capability as a narrowing does.
+    assert!(run_under(&issues("issues.list(\"a/b\")"), &["Issues.uses=1"]).is_ok());
+    // A budget for a capability the entry point does not take stops the run before it
+    // starts; one that is not a count is refused when the flag is read.
+    let src = format!("module m\n{ISSUES}\nfn main() -> Int {{ 1 }}");
+    let err = run_under(&src, &["Issues.uses=2"]).expect_err("nothing to meter");
+    let EvalError::NarrowsNothing { grant, why, .. } = err.error else {
+        panic!("expected a narrowing of nothing, got {:?}", err.error);
+    };
+    assert_eq!(
+        (grant.as_str(), why.as_str()),
+        ("Issues.uses=2", "`main` takes no `Issues`")
+    );
+    assert!(Grants::parse(&["Issues.uses=many"]).is_err());
+}
+
+#[test]
 fn a_grant_that_narrows_nothing_stops_the_run_before_it_starts() {
     let unstarted = |grant: &str| {
         let src = issues("io.print(\"started\")\nissues.list(\"satchel/wyrd\")");

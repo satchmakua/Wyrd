@@ -24,7 +24,8 @@ static types, checked gradually and measured a third time (M13.6), the
 authority-safety theorem, on paper with its evidence (M14), and the flagship
 demonstration end to end (M14.5) have shipped. So have the three pieces the first
 application needs: **model calls as a capability** (M15), **narrowing by what an
-operation is given** (M16), and **preview and execute** (M17). A Wyrd
+operation is given** (M16), and **preview and execute** (M17); and a body may now be
+written `= expr` (M17.5, measured a fourth time). A Wyrd
 program reads files, makes HTTP requests, and asks a model anything
 only through capabilities, and a run gets only the capabilities
 its operator grants on the command line: nothing by default. A model is granted by its
@@ -46,21 +47,21 @@ including through function values, and the runtime holds a run to its entry poin
 row; integer arithmetic is checked; types are checked wherever a program states them,
 and what it leaves unstated is checked as it runs; and every rejection, at compile time
 or at run time, carries a code and, wherever one can be named, a machine-applicable
-repair — WyrdBench publishes **100% diagnostics-with-repair coverage** over 69 tasks,
-gated in CI, and 52 of those tasks converge only when the repaired program also returns
-what it should.
+repair — WyrdBench publishes **100% diagnostics-with-repair coverage** over 78 tasks,
+gated in CI, and most of those tasks converge only when the repaired program also
+returns what it should.
 What that number does not show is whether a *model* can write Wyrd from diagnostics
 alone, so M13 measured it, with a Wyrd program that puts a model in the repair loop and
-records the run so the number can be replayed. **G1 is met**, measured three times with
-`claude-opus-5-5`. The first two runs each found where the model got stuck, and the
-milestone after repaired it. In the third, cold, all 69 WyrdBench tasks are repaired in
-the first round
-from the compiler's diagnostics, and all 12 authoring tasks reach the right answer
-within three rounds, where the second run needed five and the first left two that never
-did. With a one-page card, everything is right the first time. One model, one run each,
-and a suite near its ceiling — [the results](bench/results/README.md) say what that does
-and does not show, and each journal replays offline, with the toolchain that recorded
-it, to the same report.
+records the run so the number can be replayed. **G1 is met**, measured four times with
+`claude-opus-5-5`. Each run found where the model got stuck, and the milestone after
+repaired it. In the fourth, cold, all 78 WyrdBench tasks are repaired in the first round
+from the compiler's diagnostics; 3 of the 12 authoring tasks are right as first written,
+where the two runs before had none — each wrote a body as `= expr`, which is now a
+body — and all 12 reach the right answer within five rounds, 11 within three. With a
+one-page card, everything is right the first time. One model, one run each, and a suite
+near its ceiling — [the results](bench/results/README.md) say what that does and does
+not show, and each journal replays offline, with the toolchain that recorded it, to the
+same report.
 What all of that is for is stated as one theorem, [authority
 safety](docs/authority-safety.md): everything a run asks of the world is contained in
 what its operator granted, done as the principal it was started as or one derived from
@@ -73,12 +74,14 @@ filesystem, revised from the diagnostic, admitted on the record with its author'
 run recorded, replayed offline, and explained by `wyrd why` — with a transcript CI holds
 it to, and tests for each way of skipping a beat. It is the interpreter's version, with
 the model's turns scripted, and says so.
-Next comes the first
-application built on Wyrd: [Reeve](docs/reeve.md), an agent that acts in a person's
-accounts under a warrant they approve. Its planner holds a narrowed, metered `Model`
-and nothing else, which is what M15 built; its tools are capabilities narrowed by
-argument, which is what M16 built; and it previews a plan and then executes exactly
-that, which is what M17 built. Reeve itself is M18.
+And the first application built on Wyrd has shipped (M18): [Reeve](docs/reeve.md), an
+agent that does work in a repository under a warrant a person approves. A planner — a
+Wyrd program holding a narrowed, metered `Model` and nothing that can act — writes the
+plan from the request alone; the warrant is derived from the plan's own signature and
+turned into its grants; a preview shows each act before any is made; and an approval,
+bound to the routine's content hashes, lets it run again until its code or its warrant
+changes. Its first real work was on this repository: it opened six of the project's
+open items as issues, and labelled them, each exactly as previewed.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -155,7 +158,14 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
-| `cargo test --all` | Run the tests (553 passing) |
+| `cargo run --bin reeve -- init --repo <owner/name>` | Say which repository Reeve works in, its visibility, and the models it may use (`--dir`, default `.reeve`) |
+| `cargo run --bin reeve -- plan <name> --request <text>` | Have the planner write a plan for a request (`--from <file>` for one written by hand) |
+| `cargo run --bin reeve -- warrant <name>` | What a plan may do: capabilities and scopes, budgets, effects, and flags |
+| `cargo run --bin reeve -- preview <name>` | Make the plan's observations and list its acts, none performed |
+| `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
+| `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
+| `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
+| `cargo test --all` | Run the tests (578 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -470,6 +480,49 @@ answer and asks no one. And an execution acts on the world as the preview saw it
 long a preview stays worth executing is not something the toolchain decides.
 [ADR-0013](docs/adr/0013-preview-and-execute.md) has the design.
 
+### Reeve: work in a repository, under a warrant
+
+[Reeve](docs/reeve.md) ([ADR-0015](docs/adr/0015-reeve.md), `crates/reeve`) puts the
+pieces above to work. A request goes to a planner, itself a Wyrd program that holds a
+`Model` narrowed and metered by the operator, a `Fs` that may only write the plan's
+directory, and the toolchain, and that reads nothing from the repository. It writes a
+plan against Reeve's tool library and revises it from the compiler's diagnostics. Reeve
+then shows what the plan may do:
+
+```bash
+reeve init --repo satchmakua/Wyrd --principal human:satchel --model anthropic/claude-opus-5-5
+reeve plan classify --request "For each open issue with no labels, ask the model which one of \`bug\`, \`enhancement\`, \`documentation\`, or \`question\` fits it best, and add that label."
+reeve warrant classify
+```
+
+```
+warrant for "For each open issue with no labels, ask the model which one of …"
+  Issues    satchmakua/Wyrd · read
+  Labels    satchmakua/Wyrd · act · labels bug, enhancement, documentation, question · at most 25
+  Model     anthropic/claude-opus-5-5 · at most 20 calls, 40000 tokens, $0.40
+  effects   io.model, io.net
+  flags     private data: satchmakua/Wyrd is private
+            + untrusted input: issue titles and bodies, from `Issues`
+            + outbound channel: what it asks a model (anthropic/claude-opus-5-5)
+  approving it takes `reeve approve classify --accept-flows`
+```
+
+The warrant is read off the code — the capabilities `plan` takes, its effect row — and
+the operator's settings, and it becomes the run's grants exactly, so it cannot say less
+than the plan may do. `reeve preview` makes the plan's observations and lists every act;
+`reeve approve` binds the routine's content hashes and the warrant's; `reeve execute`
+does exactly what was previewed; and `reeve run` does both, without asking again, until
+the code or the warrant changes. Every run is journaled, and the plan is on the record as
+its model's, against the request. The tool library has a capability for each authority —
+`Issues`, `Filing`, `Labels`, `Comments`, `States`, `Pulls`, `Releases` — each narrowed
+to the repository and, for what acts, metered by the operator (`--grant Labels.uses=3`).
+
+[What was measured](crates/reeve/results/README.md): on a ten-request suite, the planner
+converged on all ten, nine in the first round, each plan holding exactly what its request
+needs; a red team of injected issues — with a model that obeys whatever it reads, and a
+plan that obeys the model — produced no act outside the warrant; and the journal cost
+under 0.03% of runs that ask a real model.
+
 ### Why is this output what it is?
 
 `wyrd why` answers it from a run's journal, for a file the run wrote, any interaction, or
@@ -621,11 +674,11 @@ checks within five rounds of the compiler's diagnostics, cold. If not, the surfa
 the defect, and it is simplified before anything is added to it.
 [`bench/learnability.wy`](bench/learnability.wy) measures it, and is itself a Wyrd
 program. For each task in [`bench/learnability-tasks.json`](bench/learnability-tasks.json)
-— WyrdBench's 69 programs (68 broken, one already right), and 12 holes to fill from a
+— WyrdBench's 78 programs (76 broken, two already right), and 12 holes to fill from a
 specification — it asks
 the model for a whole program, checks it with `wyrd.check`, runs it with `wyrd.run` in a
 world that grants nothing, and sends back what is still wrong, repairs included, for up
-to five rounds. A repair has to do more than check: 52 of the 69 tasks state what `main`
+to five rounds. A repair has to do more than check: 60 of the 78 tasks state what `main`
 returns once the program is right, and converge only when it does. Each task runs
 twice: cold, and with a one-page [language card](bench/learnability-card.md).
 
@@ -635,7 +688,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-3.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-4.wyj
 ```
 
 - **The key never enters the run.** The host attaches it; the program never has it,
@@ -655,16 +708,18 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
 
 The whole loop runs in CI against a scripted model on a loopback port
 ([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)).
-**Three real runs** (2026-11-17 and -18, `claude-opus-5-5`, $1.61, $1.63, and $1.80):
-**G1 met** each time. The first: 38 of 38 WyrdBench tasks within five rounds, cold;
-authoring 10 of 12 cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49 within
-three; authoring 12 of 12 within five, cold. After M13.6's types and repairs: 69 of 69
-in the first round, 52 of them held to what the program returns; authoring 12 of 12
-within three, cold; everything first time with the card. On the 12 authoring tasks,
-which never changed, cold took 38 requests, then 30, then 26.
+**Four real runs** (2026-11-17 to -19, `claude-opus-5-5`, $1.61, $1.63, $1.80, and
+$1.98): **G1 met** each time. The first: 38 of 38 WyrdBench tasks within five rounds,
+cold; authoring 10 of 12 cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49
+within three; authoring 12 of 12 within five, cold. After M13.6's types and repairs: 69
+of 69 in the first round, 52 of them held to what the program returns; authoring 12 of
+12 within three, cold; everything first time with the card. After M17.5 made a body
+written `= expr` a body: 78 of 78 in the first round; authoring 3 of 12 right as first
+written, cold, 11 within three and 12 within five. On the 12 authoring tasks, which
+never changed, cold took 38 requests, then 30, then 26, then 25.
 [`bench/results/README.md`](bench/results/README.md) has the numbers, what they do and do
 not show, an audit of every converged repair, what is still found, and the journals:
-`wyrd replay bench/results/learnability-3.public.wyj` replays the third with this
+`wyrd replay bench/results/learnability-4.public.wyj` replays the fourth with this
 toolchain, which recorded it.
 
 ### A taste of the language

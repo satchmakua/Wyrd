@@ -1,0 +1,1 @@
+Comment on every open issue that has not been updated since 2026-08-01, saying it will be closed in two weeks unless there is news.

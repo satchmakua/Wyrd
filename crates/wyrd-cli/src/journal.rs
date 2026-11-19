@@ -101,6 +101,8 @@ pub(crate) fn recorded_json(journal: &Path, summary: &RecordSummary) -> Value {
         "records": summary.records,
         "events": summary.events,
         "head": summary.head,
+        "run_us": summary.run_us,
+        "journal_us": summary.journal_us,
     })
 }
 

@@ -1,0 +1,19 @@
+fn plan(issues: Issues, labels: Labels) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let label = "help wanted"
+    let closed = issues.list(repo, "closed")?
+    var removed = []
+    for issue in closed {
+        // Act only on issues that are closed and carry the label.
+        if issue.get_or("state", "") == "closed" && issue.get_or("labels", []).contains(label) {
+            let number = issue.get_or("number", 0)
+            labels.remove(repo, number, label)?
+            removed.push("#" ++ number)
+        }
+    }
+    if removed.len() == 0 {
+        Ok("No closed issues had the `help wanted` label; nothing removed.")
+    } else {
+        Ok("Removed `help wanted` from " ++ removed.len() ++ " closed issue(s): " ++ removed.join(", "))
+    }
+}

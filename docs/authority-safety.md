@@ -410,10 +410,11 @@ admitted.
 
 The operator's `<Capability>.<parameter>=<value>` is the same limit, derived when the
 capability is minted for the entry point, with the value read as the parameter's
-declared type (`crates/wyrd-eval/src/lib.rs::declared_root`). A flag naming a
-capability the entry point does not take, or a parameter none of its operations has,
-stops the run before it starts, so a limit the operator asked for is never one that
-nothing is held to.
+declared type (`crates/wyrd-eval/src/lib.rs::declared_root`). So is
+`<Capability>.uses=<n>`, a meter derived on top of it (M18): every operation charges it
+through the chain, as every budget is charged (L3). A flag naming a capability the entry
+point does not take, or a parameter none of its operations has, stops the run before it
+starts, so a limit the operator asked for is never one that nothing is held to.
 
 What this adds to the theorem is about what a handler is asked, not about what it may
 do. An arm makes its interactions with capabilities it holds itself (L2), and every

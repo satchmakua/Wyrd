@@ -1,0 +1,78 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "classify",
+  "request": "For each open issue with no labels, ask the model which one of `bug`, `enhancement`, `documentation`, or `question` fits it best, and add that label. Add none if the answer is not one of those four.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "labels",
+      "capability": "Labels",
+      "repo": "satchmakua/Wyrd",
+      "labels": [
+        "bug",
+        "enhancement",
+        "documentation",
+        "question"
+      ],
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "model": {
+    "parameter": "model",
+    "id": "anthropic/claude-opus-5-5",
+    "calls": 20,
+    "tokens": 40000,
+    "usd": "0.40"
+  },
+  "effects": [
+    "io.model",
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    },
+    {
+      "kind": "outbound-channel",
+      "detail": "what it asks a model (anthropic/claude-opus-5-5)"
+    }
+  ],
+  "needs_acceptance": true,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=DELETE,GET,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Labels.repo=satchmakua/Wyrd",
+    "Labels.label=bug",
+    "Labels.label=enhancement",
+    "Labels.label=documentation",
+    "Labels.label=question",
+    "Labels.uses=25",
+    "model=anthropic/claude-opus-5-5",
+    "model.price=anthropic/claude-opus-5-5=4:20",
+    "model.calls=20",
+    "model.tokens=40000",
+    "model.usd=0.40"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH",
+    "x-api-key@api.anthropic.com=ANTHROPIC_API_KEY"
+  ],
+  "routine": "f75351dbb202e89aba9774867b18ed0da2f7ba0ec1b3e2c4769edaee993a4493",
+  "hash": "ecc168bd5b828842fa474449ad2571bf1284641bdc2d2fe3d6449575a5d5b72e"
+}

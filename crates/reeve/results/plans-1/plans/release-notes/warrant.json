@@ -1,0 +1,58 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "release-notes",
+  "request": "Draft a release named `v0.2.0`, tagged `v0.2.0`, whose notes list every pull request merged into `main`, one line each: its number and title.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "pulls",
+      "capability": "Pulls",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "releases",
+      "capability": "Releases",
+      "repo": "satchmakua/Wyrd",
+      "uses": 1,
+      "reads": true,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "pull request titles, from `Pulls`"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "release notes, from `Releases`"
+    },
+    {
+      "kind": "outbound-channel",
+      "detail": "release notes, by `Releases`"
+    }
+  ],
+  "needs_acceptance": true,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=GET,POST",
+    "Pulls.repo=satchmakua/Wyrd",
+    "Releases.repo=satchmakua/Wyrd",
+    "Releases.uses=1"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "f5ede8fe2125f72364d3fad674ee4706a4cd9de380d4e34f19e3381a4d756914",
+  "hash": "876224df7b1623031547379f6d35df4ff83a8e10dfef54f2f1cff8aa960c5b0d"
+}

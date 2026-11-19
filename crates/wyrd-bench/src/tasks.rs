@@ -104,6 +104,17 @@ pub const TASKS: &[Task] = &[
         expected: Some("1"),
     },
     Task {
+        name: "dangling-operator",
+        category: Category::Syntax,
+        description: "an operator with nothing after it, before the block closes",
+        source: concat!(
+            "module m\n",
+            "fn total(a: Int, b: Int) -> Int { a + b + }\n",
+            "fn main() -> Int { total(2, 3) }",
+        ),
+        expected: Some("5"),
+    },
+    Task {
         name: "unterminated-string",
         category: Category::Syntax,
         description: "a string literal is not closed",
@@ -187,6 +198,19 @@ pub const TASKS: &[Task] = &[
         source: concat!(
             "module m\n",
             "fn fetch(url: Str) -> Result uses { io.net } { Net.get(url) }",
+        ),
+        expected: None,
+    },
+    Task {
+        name: "declared-capability-as-namespace",
+        category: Category::Capabilities,
+        description: "an operation of a capability the module declares, called on its type",
+        source: concat!(
+            "module m\n",
+            "capability Tracker {\n",
+            "    fn label(self, number: Int, label: Str) -> Bool uses { io.net }\n",
+            "}\n",
+            "fn triage(tracker: Tracker) -> Bool uses { io.net } { Tracker.label(1, \"bug\") }",
         ),
         expected: None,
     },
@@ -509,8 +533,9 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         name: "expression-body",
-        category: Category::Habits,
-        description: "a body written `= expr`, as Kotlin and Scala write one",
+        category: Category::Control,
+        description: "a body written `= expr`, as Kotlin and Scala write one: a body \
+                      (ADR-0014), which the harness must leave alone",
         source: concat!(
             "module m\n",
             "fn double(x: Int) -> Int = x * 2\n",
@@ -586,6 +611,22 @@ pub const TASKS: &[Task] = &[
         expected: Some("6"),
     },
     Task {
+        name: "cons-patterns",
+        category: Category::Habits,
+        description: "a list taken apart with `Nil` and `Cons`, as ML and Lisp do",
+        source: concat!(
+            "module m\n",
+            "fn total(xs: List) -> Int {\n",
+            "    match xs {\n",
+            "        Nil -> 0,\n",
+            "        Cons(x, rest) -> x + total(rest),\n",
+            "    }\n",
+            "}\n",
+            "fn main() -> Int { total([1, 2, 3]) }",
+        ),
+        expected: Some("6"),
+    },
+    Task {
         name: "arrow-literal",
         category: Category::Habits,
         description: "a `fn` literal whose body is `=>` and an expression",
@@ -595,6 +636,56 @@ pub const TASKS: &[Task] = &[
             "fn main() -> List { doubled([1, 2, 3]) }",
         ),
         expected: Some("[2, 4, 6]"),
+    },
+    Task {
+        name: "typed-arrow-literal",
+        category: Category::Habits,
+        description: "a `fn` literal that declares its types, with `=>` and an expression \
+                      for a body",
+        source: concat!(
+            "module m\n",
+            "fn shout(names: List) -> List { names.map(fn(name: Str) -> Str => name ++ \"!\") }\n",
+            "fn main() -> List { shout([\"a\", \"b\"]) }",
+        ),
+        expected: Some("[\"a!\", \"b!\"]"),
+    },
+    Task {
+        name: "handle-with",
+        category: Category::Habits,
+        description: "a handler written `handle e with { … }`, as OCaml and Koka write one",
+        source: concat!(
+            "module m\n",
+            "fn roll() -> Int uses { random } { random.next_int(6) + 1 }\n",
+            "fn fixed() -> Int uses { random } {\n",
+            "    handle roll() with {\n",
+            "        random.next_int(_) -> resume(2)\n",
+            "    }\n",
+            "}\n",
+            "fn main() -> Int uses { random } { fixed() }",
+        ),
+        expected: Some("3"),
+    },
+    Task {
+        name: "int-to-str",
+        category: Category::Habits,
+        description: "a number made text with a free function, as OCaml names one",
+        source: concat!(
+            "module m\n",
+            "fn label(n: Int) -> Str { \"#\" ++ int_to_str(n) }\n",
+            "fn main() -> Str { label(7) }",
+        ),
+        expected: Some("#7"),
+    },
+    Task {
+        name: "tail-function",
+        category: Category::Habits,
+        description: "all but a list's first item, taken with Haskell's `tail`",
+        source: concat!(
+            "module m\n",
+            "fn after_first(xs: List) -> List { tail(xs) }\n",
+            "fn main() -> List { after_first([1, 2, 3]) }",
+        ),
+        expected: Some("[2, 3]"),
     },
     Task {
         name: "map-empty",
@@ -885,6 +976,34 @@ pub const TASKS: &[Task] = &[
             "fn main() -> Int { first([7, 8]) + 1 }",
         ),
         expected: Some("8"),
+    },
+    Task {
+        name: "get-with-default",
+        category: Category::Types,
+        description: "a map's `get` given a default, as Python's dict takes one",
+        source: concat!(
+            "module m\n",
+            "fn count(words: List) -> Map {\n",
+            "    var counts = Map.new()\n",
+            "    for word in words {\n",
+            "        counts.set(word, counts.get(word, 0) + 1)\n",
+            "    }\n",
+            "    counts\n",
+            "}\n",
+            "fn main() -> Map { count([\"a\", \"b\", \"a\"]) }",
+        ),
+        expected: Some("{\"a\": 2, \"b\": 1}"),
+    },
+    Task {
+        name: "get-with-default-unseen",
+        category: Category::Runtime,
+        description: "`get` given a default, on a map whose type the checker cannot see",
+        source: concat!(
+            "module m\n",
+            "fn bump(counts, word: Str) -> Int { counts.get(word, 0) + 1 }\n",
+            "fn main() -> Int { bump(Map.from([[\"a\", 1]]), \"b\") }",
+        ),
+        expected: Some("1"),
     },
     Task {
         name: "already-correct",

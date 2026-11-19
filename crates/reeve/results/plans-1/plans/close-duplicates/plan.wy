@@ -1,0 +1,20 @@
+fn plan(issues: Issues, states: States) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let open = issues.list(repo, "open")?
+    var closed = []
+    for issue in open {
+        let labels = issue.get_or("labels", [])
+        if labels.contains("duplicate") {
+            let number = issue.get_or("number", 0)
+            if number == 0 {
+                continue
+            }
+            states.close(repo, number)?
+            closed.push("#" ++ number)
+        }
+    }
+    if closed.len() == 0 {
+        return Ok("No open issues labelled duplicate; nothing closed.")
+    }
+    Ok("Closed " ++ closed.len() ++ " open issue(s) labelled duplicate: " ++ closed.join(", "))
+}

@@ -1,0 +1,1 @@
+Open an issue titled `Release checklist for v0.2.0` whose body is a checklist of three items: run the tests, update the changelog, tag the release.

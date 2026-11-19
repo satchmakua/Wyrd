@@ -1,0 +1,1 @@
+Close every open issue labelled `wontfix`, each with a comment saying it will not be worked on.

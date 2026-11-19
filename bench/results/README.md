@@ -2,14 +2,19 @@
 
 G1 (§18) asks that at least 80% of WyrdBench tasks reach a program that checks within
 five rounds of the compiler's diagnostics, with nothing else to go on. It has been
-measured three times by [`bench/learnability.wy`](../learnability.wy), with
+measured four times by [`bench/learnability.wy`](../learnability.wy), with
 `claude-opus-5-5` at effort `medium`, cold and with a one-page
 [card](../learnability-card.md): as M13 left the toolchain, after M13.5 repaired what the
-first run found, and after M13.6 added static types and repaired what the second found.
-**G1 is met in all three.**
+first run found, after M13.6 added static types and repaired what the second found, and
+after M17.5 made a body written `= expr` a body and repaired what the third found.
+**G1 is met in all four.**
 
 | condition · tasks | first round | within 3 | within 5 |
 |---|---|---|---|
+| **fourth (M17.5)** · cold · WyrdBench (78) | 78 | 78 | **78** |
+| fourth · cold · authoring (12) | **3** | 11 | **12** |
+| fourth · card · WyrdBench (78) | 78 | 78 | 78 |
+| fourth · card · authoring (12) | 12 | 12 | 12 |
 | **third (M13.6)** · cold · WyrdBench (69) | 69 | 69 | **69** |
 | third · cold · authoring (12) | 0 | 12 | **12** |
 | third · card · WyrdBench (69) | 69 | 69 | 69 |
@@ -29,6 +34,101 @@ repair converged when it checked. In the third, 52 of the 69 also state what `ma
 returns, and converge only when it does. An authoring task is a module with holes to fill
 from a specification, and has always converged only when `main` returns the expected
 value.
+
+## The fourth measurement (M17.5)
+
+Measured on 2026-11-19 (UTC). The harness's report is
+[`learnability-4.md`](learnability-4.md), every trial in
+[`learnability-4.json`](learnability-4.json). The suite is
+[`learnability-tasks.json`](../learnability-tasks.json) as of M17.5, 90 tasks (BLAKE3
+`c595bc79…7aef`); the card and the model's settings are unchanged (`fd39c888…ddf5`). The
+run took 193 requests in 11.6 minutes: 201,484 input and 58,903 output tokens, $1.98.
+Every request was answered the first time, and none reached the output limit. A
+three-task calibration before it cost $0.03.
+
+### First programs right as they were written
+
+Three of the twelve authoring tasks were right in the first round, cold —
+`sum-of-squares`, `freezing-sites`, and `collatz` — where the second and third
+measurements had none and the first had one. Each wrote its body as `= expr`, which is
+now a body ([ADR-0014](../../docs/adr/0014-a-body-may-be-an-expression.md)): the same
+tree as `{ expr }`, the same hash, formatted as the block. The task's own holes are
+written `= ???`, so the form is the one the grammar shows a model.
+
+| task | first | second | third | fourth |
+|---|---|---|---|---|
+| `sum-of-squares` | 2 | 2 | 2 | **1** |
+| `word-counts` | never | 4 | 3 | 4 |
+| `safe-divide` | 3 | 2 | 2 | 2 |
+| `first-negative` | 4 | 4 | 2 | 2 |
+| `countdown` | 5 | 2 | 2 | 2 |
+| `fixed-dice` | 2 | 2 | 2 | 2 |
+| `freezing-sites` | 1 | 2 | 2 | **1** |
+| `inventory` | never | 4 | 3 | 3 |
+| `farthest-point` | 3 | 2 | 2 | 2 |
+| `shape-areas` | 3 | 2 | 2 | 2 |
+| `collatz` | 2 | 2 | 2 | **1** |
+| `fizzbuzz` | 3 | 2 | 2 | 3 |
+| requests · spent | 38 · $0.59 | 30 · $0.47 | 26 · $0.40 | 25 · $0.40 |
+
+- **What the free prediction said, and what happened.** Before spending anything, the
+  third measurement's twelve first programs were run through this toolchain with only its
+  own repairs: four were right as written, and all twelve reach their value
+  (`crates/wyrd-bench/tests/what_the_third_run_found.rs` holds it). The model, asked
+  again, wrote different programs: three were right, and `fizzbuzz` this time wrote a
+  range the toolchain does not read (below).
+- **One run each.** A task's round moving by one is within what another run could show:
+  `word-counts` and `fizzbuzz` each took one round more than last time, for mistakes they
+  did not make last time. The claim the transcripts support is the first-round one: the
+  three were right because a body written `= expr` is a body.
+- **WyrdBench**, cold and with the card: all 78 in the first round. Nine tasks are new,
+  one for each reading this change added, and `expression-body` is now a control the
+  harness has to leave alone; both conditions left both controls alone.
+
+### What changed between the third and the fourth
+
+- **The language** (ADR-0014): a function's body may be written `= expr`.
+- **The toolchain**, for what the third run found: `fn(x: T) -> U => expr` is read as a
+  literal keeping its types; `handle e with { … }` is read without the `with`; `Nil` and
+  `Cons` matched against a list are read as the tests they stand for, as list patterns
+  are; `m.get(k, 0)` is repaired to `get_or` — by the checker where it sees a map, and by
+  the runtime where it does not; `int_to_str(i)` and `tail(xs)` are repaired to
+  `i.to_str()` and `xs.skip(1)`; an operation called on a declared capability's type is
+  rejected with its repair, and charged as the operation it names; an operator with
+  nothing after it is reported once, with its removal as the repair, instead of taking the
+  next item for its operand.
+- **The suite:** 78 repair tasks, where there were 69 (nine new, one now a control). The
+  authoring tasks, the harness, the card, and the model's settings are unchanged.
+
+### Every converged repair, audited
+
+Of the 156 converged repair trials, 145 are exactly the program the compiler's own
+repairs make, in canonical form. The other eleven, read by hand, are all correct: both
+definitions of `duplicate-definition` kept under two names, as the prompt asks (twice);
+`shout`'s row declared as well as `each`'s; `uses { io.net }` written out on `send`; a
+`struct SiteId` supplied for the type `missing-close-brace` names; and, with the card, six
+that reach the same value another way — `return 0` for the stray `break`,
+`counts().keys().len()`, the fold's loop without the block around it, `"n = " ++ n` for
+`n.to_str()`, `is_some()` negated for `is_none()`, and a loop for `xs.skip(1)`. Those six
+use what the card lists where the diagnostic named what it does not: the card's list of
+methods is short of what the compiler's repairs reach for.
+
+### What is still found
+
+- **`handle { … } with random { next_int(n) => … }`**, Koka's form, naming the effect and
+  leaving its operations unqualified, still cascades (`fixed-dice`, cold, round 1): the
+  `with` this change reads is the one directly before the arms.
+- **A Rust range**, `(1..=n).map(…)`, cascades (`fizzbuzz`, cold, round 1); Wyrd writes
+  `range(1, n + 1)`.
+- **`=>` as an arm's arrow** is now the commonest first mistake that remains: two of the
+  twelve first programs (`safe-divide`, `shape-areas`) were wrong for it and for nothing
+  else that a model must change. It is repaired exactly. Whether `=>` should simply be an
+  arm's arrow is a question for the language, as `= expr` was.
+- **The card's methods**: with the card, the model avoids methods it does not list, where
+  the diagnostic named one (`skip`, `is_none`, a map's `len`, `to_str`).
+
+Each changes what the compiler tells a model, so each waits for the next change to the
+diagnostics and a measurement with it.
 
 ## The third measurement (M13.6)
 
@@ -93,8 +193,10 @@ round each converged in:
   four in one round, each with its repair, and the third program was right. `word-counts`:
   one habit fewer to cascade, and one still unanswered (below).
 - **The first round is still the model's alone.** No authoring task was right first time,
-  cold. Ten of the twelve first programs wrote a body as `= expr`, the form the task's
-  own holes (`= ???`) suggest; each was told once and did not do it again.
+  cold. Nine of the twelve first programs wrote a body as `= expr`, the form the task's
+  own holes (`= ???`) suggest; each was told once and did not do it again. (This said
+  ten when it was published; counted again from the journal's programs for the fourth
+  measurement, it is nine.)
 - **WyrdBench is not comparable task for task.** All but seven of its tasks were restated
   for this measurement — a `main`, what it returns, plain indentation — and 20 are new.
   All 69 converged in the first round in both conditions: given the diagnostic, the model
@@ -149,8 +251,8 @@ items below.
 - **`handle … with { op(_) => resume(2) }`** still cascades into six diagnostics, among
   them `W0103`'s `==` and a "nested function" for `fn main` (`fixed-dice`, cold; the same
   as in the second measurement). The model dropped `with` unaided.
-- **A body written `= expr` is the commonest first mistake**: ten of twelve first programs,
-  one round each. The hole form `= ???` invites it. Whether `= expr` should simply be a
+- **A body written `= expr` is the commonest first mistake**: nine of twelve first programs
+  (first published as ten), one round each. The hole form `= ???` invites it. Whether `= expr` should simply be a
   body is a question for the language, not for a repair.
 - **When an expression body's own parse cascades**, the repair that makes it a block can
   run on into the next item (`inventory`, round 1).
@@ -165,32 +267,35 @@ published beside it. They are for the next change to the diagnostics, measured a
 
 ## Check it
 
-[`learnability-3.public.wyj`](learnability-3.public.wyj) is the third run's journal. With
-the toolchain in this repository, the one that recorded it, replaying it reproduces the
-report exactly — every request, every answer, every check — with no key, no network, and
-no cost:
+[`learnability-4.public.wyj`](learnability-4.public.wyj) is the fourth run's journal.
+With the toolchain in this repository, the one that recorded it, replaying it reproduces
+the report exactly — every request, every answer, every check — with no key, no network,
+and no cost:
 
 ```bash
-wyrd journal verify bench/results/learnability-3.public.wyj
-wyrd replay bench/results/learnability-3.public.wyj
+wyrd journal verify bench/results/learnability-4.public.wyj
+wyrd replay bench/results/learnability-4.public.wyj
 ```
 
-It is derived from the recording, as the first two are: `wyrd journal redact` left out
+It is derived from the recording, as the first three are: `wyrd journal redact` left out
 the two response headers in which the model service names the account that made each
-request (`anthropic-organization-id`, `anthropic-workspace-id`), 352 in all, and linked the
+request (`anthropic-organization-id`, `anthropic-workspace-id`), 386 in all, and linked the
 chain again. The recording's head is
-`39fa629a44066c10a507a114537baee74a22cb71438a5aedd2b0994ba755e1de`; the copy's is
-`b137575e904c90a6249e65070295f5d83a314355f6df0d3a704a493ed719265e`. No key is in either.
+`50e174cf15acede36ee0fe952af719078a80bc2208c13593bed8d35aff7d7ec9`; the copy's is
+`8debc0aacb72ad47b63c8126ef810d1fe9720f15311092402f3eb6e4526278f2`. No key is in either.
 
 **A journal replays with the toolchain that recorded it.** Replay runs the harness again,
 and what `wyrd.check` and `wyrd.run` answer is part of what the harness asks the model.
-The first two journals, [`learnability.public.wyj`](learnability.public.wyj) and
-[`learnability-2.public.wyj`](learnability-2.public.wyj), each replayed exactly when it was
-published. With the M13.6 toolchain both stop at event 13, the third request, where the
-harness answers `missing-close-paren`'s second program: `g` is not defined, for which the
-repair was to rename it `f` and is now to declare it. To replay either, use the revision
-of this repository that published it. A journal does not yet name the toolchain that
-wrote it.
+Each earlier journal replayed exactly when it was published:
+[`learnability.public.wyj`](learnability.public.wyj),
+[`learnability-2.public.wyj`](learnability-2.public.wyj), and
+[`learnability-3.public.wyj`](learnability-3.public.wyj). With the M17.5 toolchain the
+third stops at event 123, the request for the cold `expression-body` task, whose
+diagnostics are now an empty list; the first two stop at event 13, where the M13.6
+toolchain changed the repair for an undefined `g`. To replay any of them, use the
+revision of this repository that published it (the third's head is
+`b137575e904c90a6249e65070295f5d83a314355f6df0d3a704a493ed719265e`). A journal does not
+yet name the toolchain that wrote it.
 
 To measure again with a key of your own — about $2 and eleven minutes at these prices —
 set `out` in [`learnability-config.json`](../learnability-config.json) to name the report,
@@ -202,7 +307,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-3.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-4.wyj
 ```
 
 ## The second measurement (M13.5)

@@ -29,6 +29,13 @@
     },
     {
       "category": "syntax",
+      "expected": "5",
+      "kind": "repair",
+      "name": "dangling-operator",
+      "source": "module m\nfn total(a: Int, b: Int) -> Int { a + b + }\nfn main() -> Int { total(2, 3) }"
+    },
+    {
+      "category": "syntax",
       "expected": "oops!",
       "kind": "repair",
       "name": "unterminated-string",
@@ -75,6 +82,12 @@
       "kind": "repair",
       "name": "capability-type-as-namespace",
       "source": "module m\nfn fetch(url: Str) -> Result uses { io.net } { Net.get(url) }"
+    },
+    {
+      "category": "capabilities",
+      "kind": "repair",
+      "name": "declared-capability-as-namespace",
+      "source": "module m\ncapability Tracker {\n    fn label(self, number: Int, label: Str) -> Bool uses { io.net }\n}\nfn triage(tracker: Tracker) -> Bool uses { io.net } { Tracker.label(1, \"bug\") }"
     },
     {
       "category": "capabilities",
@@ -253,7 +266,7 @@
       "source": "module m\nfn report(xs: List) -> Str { summarize(xs) }"
     },
     {
-      "category": "habits",
+      "category": "control",
       "expected": "42",
       "kind": "repair",
       "name": "expression-body",
@@ -296,10 +309,45 @@
     },
     {
       "category": "habits",
+      "expected": "6",
+      "kind": "repair",
+      "name": "cons-patterns",
+      "source": "module m\nfn total(xs: List) -> Int {\n    match xs {\n        Nil -> 0,\n        Cons(x, rest) -> x + total(rest),\n    }\n}\nfn main() -> Int { total([1, 2, 3]) }"
+    },
+    {
+      "category": "habits",
       "expected": "[2, 4, 6]",
       "kind": "repair",
       "name": "arrow-literal",
       "source": "module m\nfn doubled(xs: List) -> List { xs.map(fn(x) => x * 2) }\nfn main() -> List { doubled([1, 2, 3]) }"
+    },
+    {
+      "category": "habits",
+      "expected": "[\"a!\", \"b!\"]",
+      "kind": "repair",
+      "name": "typed-arrow-literal",
+      "source": "module m\nfn shout(names: List) -> List { names.map(fn(name: Str) -> Str => name ++ \"!\") }\nfn main() -> List { shout([\"a\", \"b\"]) }"
+    },
+    {
+      "category": "habits",
+      "expected": "3",
+      "kind": "repair",
+      "name": "handle-with",
+      "source": "module m\nfn roll() -> Int uses { random } { random.next_int(6) + 1 }\nfn fixed() -> Int uses { random } {\n    handle roll() with {\n        random.next_int(_) -> resume(2)\n    }\n}\nfn main() -> Int uses { random } { fixed() }"
+    },
+    {
+      "category": "habits",
+      "expected": "#7",
+      "kind": "repair",
+      "name": "int-to-str",
+      "source": "module m\nfn label(n: Int) -> Str { \"#\" ++ int_to_str(n) }\nfn main() -> Str { label(7) }"
+    },
+    {
+      "category": "habits",
+      "expected": "[2, 3]",
+      "kind": "repair",
+      "name": "tail-function",
+      "source": "module m\nfn after_first(xs: List) -> List { tail(xs) }\nfn main() -> List { after_first([1, 2, 3]) }"
     },
     {
       "category": "habits",
@@ -460,6 +508,20 @@
       "kind": "repair",
       "name": "option-operand-unseen",
       "source": "module m\nfn first(xs) { xs.get(0) }\nfn main() -> Int { first([7, 8]) + 1 }"
+    },
+    {
+      "category": "types",
+      "expected": "{\"a\": 2, \"b\": 1}",
+      "kind": "repair",
+      "name": "get-with-default",
+      "source": "module m\nfn count(words: List) -> Map {\n    var counts = Map.new()\n    for word in words {\n        counts.set(word, counts.get(word, 0) + 1)\n    }\n    counts\n}\nfn main() -> Map { count([\"a\", \"b\", \"a\"]) }"
+    },
+    {
+      "category": "runtime",
+      "expected": "1",
+      "kind": "repair",
+      "name": "get-with-default-unseen",
+      "source": "module m\nfn bump(counts, word: Str) -> Int { counts.get(word, 0) + 1 }\nfn main() -> Int { bump(Map.from([[\"a\", 1]]), \"b\") }"
     },
     {
       "category": "control",

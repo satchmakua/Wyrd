@@ -1,0 +1,1 @@
+Label every open issue whose title mentions a crash as `bug`.

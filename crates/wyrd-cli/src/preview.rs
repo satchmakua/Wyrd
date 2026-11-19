@@ -146,6 +146,8 @@ pub(crate) fn with_preview(
                     "interactions": summary.events,
                     "acts": listed,
                     "assumed": ASSUMED,
+                    "run_us": summary.run_us,
+                    "journal_us": summary.journal_us,
                 }),
             );
             return Value::Object(facts).to_string();

@@ -685,10 +685,11 @@ flagship's model turns scripted; the same demonstration on compiled code is Phas
   `fn(x: T) -> U => expr` and `handle … with { … }` still cascade; `Nil` and `Cons`
   matched against a list check and stop with no repair (patterns are not typed);
   `int_to_str(i)` and `tail(xs)` are declared as holes. And a body written `= expr` is the
-  commonest first mistake — ten of twelve first programs, cold — which the hole form
-  `= ???` invites: whether that should simply be a body is a question for the language,
-  to be decided, not repaired around. Each fix changes what the harness asks, so they
-  wait for the next change to the diagnostics and a measurement with it.
+  commonest first mistake — nine of twelve first programs, cold (first written here as
+  ten) — which the hole form `= ???` invites: whether that should simply be a body is a
+  question for the language, to be decided, not repaired around. Each fix changes what
+  the harness asks, so they wait for the next change to the diagnostics and a
+  measurement with it (M17.5).
 
 - [x] **M14 — Authority safety, on paper.** The theorem the Phase 1 gate names, stated
   over Stratum 0 as built: a run's external interactions are contained in the authority
@@ -963,7 +964,42 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   of its directory. A preview can be executed more than once, and its journal is
   tamper-evident, not signed. A process using a session has no preview.
 
-- [ ] **M18 — Reeve v1: repository operations.** The application of `docs/reeve.md`,
+- [x] **M17.5 — A body may be written `= expr`, and what the third measurement found
+  (G1 a fourth time).** The language decision the third measurement left open, made
+  ([ADR-0014](docs/adr/0014-a-body-may-be-an-expression.md)): a function's body written
+  `= expr` is a body — the same tree as `{ expr }`, so the same definition and hash,
+  which the formatter writes as that block. With it, the third run's findings, so one
+  measurement covers every change to what the compiler tells a model.
+  **Test:** G1 measured again with the same model, settings, and card, on the suite with
+  a task for each new reading: met; and the third run's twelve cold first programs, given
+  only this toolchain's own repairs, each reach the value its task expects.
+  **How it is built:** the parser reads `= expr` into the block it is and reports
+  nothing; reads `fn(x: T) -> U => expr` as a literal keeping its types and row; reads
+  `handle e with { … }` without the `with`; reads `Nil` and `Cons(x, rest)` against a
+  list as the list patterns they stand for, unless the module declares them; and reports
+  an operator with nothing after it once, with its removal as the repair, rather than
+  taking the next item for its operand. The checker renames `m.get(k, 0)` to `get_or`
+  where it sees a map (a table of methods given another language's arguments), and the
+  runtime does where it does not; `int_to_str(i)` and `tail(xs)` are repaired to the
+  methods; an operation called on a declared capability's type is `W0207`, repaired to a
+  value of it, and charged as that operation — not as every capability's operation of
+  the name (M16 found both). WyrdBench: 78 tasks (nine new; `expression-body` is a
+  control), 78 of 78 converge, 82 of 82 diagnostics carry a repair; 562 tests.
+  **Shown:** [bench/results/README.md](bench/results/README.md). Cold, 78 of 78 WyrdBench
+  tasks in the first round, and 3 of 12 authoring tasks right as written —
+  `sum-of-squares`, `freezing-sites`, `collatz`, each with a body written `= expr` —
+  where the second and third measurements had none; 11 within three rounds, 12 within
+  five; with the card, every task in the first round. 193 requests, $1.98. Of 156
+  converged repairs, 145 are exactly the compiler's own fix and the other eleven, read
+  by hand, are correct. The journal is published as
+  `bench/results/learnability-4.public.wyj` and replays exactly; the third stops at
+  event 123 with this toolchain, where `expression-body`'s diagnostics are now empty.
+  **Found while measuring:** Koka's `handle { … } with random { next_int(n) => … }` and
+  Rust's `(1..=n)` still cascade; `=>` as an arm's arrow is the commonest first mistake
+  left (two of twelve), a question for the language; and with the card, the model avoids
+  methods the card does not list.
+
+- [x] **M18 — Reeve v1: repository operations.** The application of `docs/reeve.md`,
   first for issue triage, release notes, and stale-issue sweeps on repositories the
   operator names. A planner that is itself a Wyrd program, holding only a narrowed,
   metered `Model` and a write-only plans directory; a tool library in Wyrd — `Issues`,
@@ -977,6 +1013,37 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   a journaled refusal; every execution matches its preview or stops before acting; an
   approved routine runs again without approval until its hash changes; the journal's
   cost is under 0.1% of a run's time.
+  **How it is built** ([ADR-0015](docs/adr/0015-reeve.md), `crates/reeve`): a `reeve`
+  binary that drives the toolchain in-process through `wyrd`'s own command line and
+  `--json` faces. The tool library (`wyrd/github.wy`) has one capability per authority —
+  `Issues`, `Filing`, `Labels`, `Comments`, `States`, `Pulls`, `Releases` — and one
+  handler over a `Net`, the only place a URL is built. A plan is `fn plan(…)` over the
+  capabilities it takes; Reeve writes `main`, assembles the routine, and checks it. The
+  planner (`wyrd/planner.wy`) holds a narrowed, metered `Model`, a write-only `Fs`, and
+  `wyrd.check`, and reads nothing from the repository. The warrant is derived from the
+  plan's signature and row, the operator's settings, and the planner's proposed limits,
+  and is turned into the run's grants exactly — among them a new operator budget,
+  `<Capability>.uses=<n>`; it flags private data, untrusted input, and an outbound
+  channel together, and a scope the request does not name, for `--accept-flows`. An
+  approval binds the routine's definition hashes and the warrant's hash. Every run's
+  journal is kept; the recorder measures the journal's own cost; the plan is admitted as
+  the model's, over a frame admitted as the person's.
+  **Shown** ([crates/reeve/results](crates/reeve/results/README.md)): the planner on the
+  ten-request suite, with `claude-opus-5-5` through `Model`, converged on all ten, nine in
+  the first round — twice, $0.38 and $0.37 — each plan holding exactly the capabilities
+  its request needs and, previewed against a seeded stand-in, doing what was asked; the
+  red team (a model that obeys what it reads, a plan that obeys the model) produces no
+  act outside the warrant; executions are exactly their previews; an approved routine
+  ran again, and an edit or a widening needed a new approval; the journal cost 0.022% and
+  0.027% of real runs. On its own repository, `satchmakua/Wyrd`, Reeve opened six of the
+  project's open items as issues and labelled them, each exactly as previewed. 578 tests.
+  **What it is not:** a guarantee that a plan does what was meant (the person reads the
+  warrant and the preview); a barrier between allowed destinations — a plan that reads
+  and comments could copy one into the other, which needs data labels (Phase 4), so the
+  combination is flagged; checked against GitHub — visibility is the operator's word,
+  lists are the first page of 100, and nothing retries; resistant to a model's being
+  misled — the warrant holds, not the model; signed — approvals are a local file. The
+  planner was measured on ten requests with one model; the red team runs on stand-ins.
 
 ## Later phases (see foundational design §17 for the full table)
 

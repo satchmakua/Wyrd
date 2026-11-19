@@ -1,0 +1,1 @@
+Label as `question` every open issue whose title ends with a question mark and that is not labelled `question` already.

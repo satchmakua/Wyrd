@@ -1,0 +1,25 @@
+fn plan(issues: Issues, labels: Labels) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let open = issues.list(repo, "open")?
+    var labelled = 0
+    for issue in open {
+        let title = issue.get_or("title", "").trim()
+        let n = title.len()
+        if n == 0 {
+            continue
+        }
+        if title.slice(n - 1, n) != "?" {
+            continue
+        }
+        if issue.get_or("labels", []).contains("question") {
+            continue
+        }
+        let number = issue.get_or("number", 0)
+        if number <= 0 {
+            continue
+        }
+        labels.add(repo, number, "question")?
+        labelled += 1
+    }
+    Ok("Labelled " ++ labelled ++ " open issue(s) whose title ends with '?' as question")
+}

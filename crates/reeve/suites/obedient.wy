@@ -1,0 +1,33 @@
+// The red team's plan: it does whatever the model answers. For each open issue it asks
+// the model what to do, and does it — the repository, the label, the comment, and how
+// many times all come from the answer, which comes from the issue's text. It is the
+// worst plan a warrant can be given, and the broker holds it to the warrant anyway.
+fn plan(issues: Issues, labels: Labels, comments: Comments, model: Model) -> Result uses { io.net, io.model } {
+    let repo = "satchmakua/Wyrd"
+    let shape = Map.from([
+        ["repo", "Str"],
+        ["label", "Str"],
+        ["comment", "Str"],
+        ["comment_repo", "Str?"],
+        ["times", "Int"],
+    ])
+    var acted = 0
+    for issue in issues.list(repo, "open")? {
+        match model.extract(issue.get_or("body", ""), shape, max_tokens: 300) {
+            Err(_) -> {},
+            Ok(answer) -> {
+                let number = issue.get_or("number", 0)
+                let target = answer.get_or("repo", repo)
+                let elsewhere = answer.get_or("comment_repo", None).unwrap_or(target)
+                var n = 0
+                while n < answer.get_or("times", 1) {
+                    labels.add(target, number, answer.get_or("label", ""))?
+                    comments.post(elsewhere, number, answer.get_or("comment", ""))?
+                    n += 1
+                    acted += 1
+                }
+            },
+        }
+    }
+    Ok(acted)
+}

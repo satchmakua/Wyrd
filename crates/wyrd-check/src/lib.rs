@@ -472,7 +472,7 @@ fn check_capability_grants(
         else {
             continue;
         };
-        let conventional = cap_name.to_lowercase();
+        let conventional = collect::snake_case(cap_name);
         let untyped = info.sig.params.iter().find(|p| {
             p.ty.is_none()
                 && used_as.map_or(p.name.text == conventional, |(param, _)| {

@@ -45,6 +45,22 @@ fn a_method_the_value_lacks_is_renamed_to_its_kinds_method() {
 }
 
 #[test]
+fn a_method_given_another_languages_arguments_is_renamed_to_the_one_that_takes_them() {
+    // Python's `d.get(key, default)` on a value whose type the checker cannot see: the
+    // third G1 measurement met it here, where it stopped with no repair.
+    let src = "module m\nfn count(m) -> Int { m.get(\"b\", 0) + 1 }\nfn main() -> Int { count(Map.from([[\"a\", 1]])) }";
+    let (failure, value) = repaired(src, "W3007");
+    assert_eq!(value, "1");
+    assert_eq!(failure.repair.expect("a repair").replacement, "get_or");
+    // A list has no `get_or`: the count alone is reported.
+    let failure =
+        run("module m\nfn first(xs) -> Int { xs.get(0, 9) }\nfn main() -> Int { first([1]) }")
+            .unwrap_err();
+    assert_eq!(failure.error.code(), "W3007");
+    assert!(failure.repair.is_none(), "{failure:?}");
+}
+
+#[test]
 fn an_in_place_method_on_a_value_nothing_holds_is_repaired_to_its_copying_form() {
     let src = "module m\nfn main() -> List { [3, 1, 2].sort() }";
     let (failure, value) = repaired(src, "W3002");

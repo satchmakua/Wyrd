@@ -1,0 +1,54 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "questions",
+  "request": "Label as `question` every open issue whose title ends with a question mark and that is not labelled `question` already.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "labels",
+      "capability": "Labels",
+      "repo": "satchmakua/Wyrd",
+      "labels": [
+        "question"
+      ],
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    }
+  ],
+  "needs_acceptance": false,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=DELETE,GET,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Labels.repo=satchmakua/Wyrd",
+    "Labels.label=question",
+    "Labels.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "716bf236dcd456f1a7f244d3a99f09b46ff4f995c7123a01f721b039f913f060",
+  "hash": "3d99cd3b8e7d0e8c1d7b1a7a6c926e854cf9c4e0edb99a0cbcd7f6f997e3967c"
+}

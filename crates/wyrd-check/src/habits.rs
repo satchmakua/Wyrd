@@ -56,6 +56,12 @@ pub const NAMES: &[Alias] = &[
 pub const FUNCTIONS_AS_METHODS: &[Alias] = &[
     alias("str", "to_str"),
     alias("String", "to_str"),
+    // OCaml's and Elm's conversions, and the spelling a model invents from them.
+    alias("int_to_str", "to_str"),
+    alias("int_to_string", "to_str"),
+    alias("string_of_int", "to_str"),
+    alias("float_to_str", "to_str"),
+    alias("string_of_float", "to_str"),
     alias("int", "to_int"),
     alias("parseInt", "to_int"),
     alias("float", "to_float"),
@@ -276,6 +282,30 @@ pub const FOLDS: &[&str] = &[
     "aggregate",
 ];
 
+/// A free function another language calls where Wyrd has a method on the first
+/// argument that takes arguments of its own: `tail(xs)` is `xs.skip(1)`. The foreign
+/// name, the method, and the method's arguments as written.
+pub const FUNCTIONS_AS_CALLS: &[(&str, &str, &str)] = &[
+    ("tail", "skip", "1"),
+    ("rest", "skip", "1"),
+    ("cdr", "skip", "1"),
+];
+
+/// A prelude method given more arguments than it takes, the way another language's
+/// method of that name takes them, and the Wyrd method that does: Python's
+/// `d.get(key, default)` is `get_or`. The name, the count given, and the method.
+pub const ARITIES: &[(&str, usize, &str)] = &[("get", 2, "get_or")];
+
+/// The method meant by `name` given `argc` arguments, where `name` is a prelude method
+/// that does not take that many.
+#[must_use]
+pub fn by_arity(name: &str, argc: usize) -> Option<&'static str> {
+    ARITIES
+        .iter()
+        .find(|(foreign, count, _)| *foreign == name && *count == argc)
+        .map(|(_, _, wyrd)| *wyrd)
+}
+
 /// The method that gives back a changed copy where `method` changes its receiver in
 /// place: `sort` and `sorted`.
 #[must_use]
@@ -334,6 +364,27 @@ mod tests {
                 row.foreign
             );
         }
+    }
+
+    #[test]
+    fn every_call_and_arity_habit_names_a_method_at_an_arity_it_takes() {
+        let takes = |name: &str, argc: usize| {
+            prelude::METHODS
+                .iter()
+                .any(|m| m.name == name && m.arity.contains(&argc))
+        };
+        for (foreign, method, args) in FUNCTIONS_AS_CALLS {
+            assert!(takes(method, args.split(',').count()), "`{method}({args})`");
+            assert!(!prelude::is_method(foreign), "`{foreign}` is real");
+            assert!(prelude::function(foreign).is_none(), "`{foreign}` is real");
+        }
+        for (foreign, count, method) in ARITIES {
+            assert!(prelude::is_method(foreign), "`{foreign}` is a method");
+            assert!(!takes(foreign, *count), "`{foreign}` takes {count} already");
+            assert!(takes(method, *count), "`{method}` takes {count}");
+        }
+        assert_eq!(by_arity("get", 2), Some("get_or"));
+        assert_eq!(by_arity("get", 1), None);
     }
 
     #[test]

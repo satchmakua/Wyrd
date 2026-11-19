@@ -1,0 +1,1 @@
+Close every open issue labelled `duplicate`.

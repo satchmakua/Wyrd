@@ -158,6 +158,9 @@ crates/
                  serves one over JSON lines (`wyrd.session.v0`)            → §9.6, §15.3, §15.4
   wyrd-bench/    WyrdBench: repair coverage and convergence (G9)         → §7.1, §18
   wyrd-cli/      the `wyrd` binary — agent-first, --json everywhere       → §16.5
+  reeve/         Reeve: a planner, a tool library, warrants, approvals,
+                 preview and execute, over the `wyrd` toolchain in-process
+                 (docs/reeve.md, ADR-0015)
 examples/
   forecast.wy    the canonical north-star program (§9.9)
   wordfreq.wy    a complete program: loops, a map, records, sorting
@@ -280,17 +283,25 @@ The load-bearing data structures, all rooted in content addressing:
   Types are erased; nothing elaborates differently for them (§8.1).
 - **Other languages' habits** — data, like the prelude: a table of names other
   languages use for Wyrd's (`print` → `io.print`, `null` → `None`, `len(xs)` →
-  `xs.len()`, `.length()` → `.len()`) drives the resolver's repairs, and the parser
-  reads `let mut`, `=>`, `::`, map literals, `import`, a body written `= expr`, `;`,
-  `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)` when assigned to), a literal written
-  `fn(x) => expr`, and a `match` by list patterns (`[]`, `[x, ..rest]`: the `is_empty`
-  and `len` tests they stand for, where the arms cover every length) as the Wyrd form
-  they mean (`W0104`), so each habit is one diagnostic with one exact repair rather
-  than a cascade. A tree with only such habits in it is whole, so it is checked in the
-  same pass: a model hears about `let mut` and a misnamed method in one round, not two.
-  The type checker answers two more from the receiver's type: a capability's operation
-  by another name (`fs.read_file` is `read`), and a fold over a list, rewritten as the
-  `var` and `for` it means. A repair of several lines is written at the depth of what
+  `xs.len()`, `.length()` → `.len()`, `int_to_str(n)` → `n.to_str()`, `tail(xs)` →
+  `xs.skip(1)`) drives the resolver's repairs, and the parser reads `let mut`, `=>`,
+  `::`, map literals, `import`, `;`, `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)`
+  when assigned to), a literal written `fn(x) => expr` (keeping any types and row it
+  declares), `handle e with { … }`, and a `match` by list patterns (`[]`,
+  `[x, ..rest]`, or `Nil` and `Cons(x, rest)` where the module declares neither: the
+  `is_empty` and `len` tests they stand for, where the arms cover every length) as the
+  Wyrd form they mean (`W0104`), so each habit is one diagnostic with one exact repair
+  rather than a cascade. A body written `= expr` is not a habit but a body: the same
+  tree as `{ expr }`, which the formatter writes (ADR-0014). An operator with nothing
+  after it is reported once, with its removal as the repair, rather than taking the
+  next item for its operand. A tree with only such habits in it is whole, so it is
+  checked in the same pass: a model hears about `let mut` and a misnamed method in one
+  round, not two.
+  The type checker answers three more from the receiver's type: a capability's
+  operation by another name (`fs.read_file` is `read`), a fold over a list, rewritten as
+  the `var` and `for` it means, and a method given what another language's takes
+  (`m.get(k, 0)` on a map is `get_or`; on a value whose type it cannot see, the
+  runtime names the same repair). A repair of several lines is written at the depth of what
   it replaces.
 - **Capability values** (`wyrd-eval`) — handles only; the authority itself lives in
   the broker, which enforces attenuation, metering, and revocation (§9.4). Every check
@@ -300,7 +311,8 @@ The load-bearing data structures, all rooted in content addressing:
 - **Grants** — what the operator gives a run: `net=<host>`, `fs=<path>`,
   `fs.read=<path>`, `fs.write=<path>`, `model=<provider>/<id>`; and what narrows it
   before the program holds it: `net.methods=…`, `net.requests=<n>`, budgets on a
-  `Model`, and `<Capability>.<parameter>=<value>` for a capability the module declares.
+  `Model`, and, for a capability the module declares, `<Capability>.<parameter>=<value>`
+  and a budget of operations, `<Capability>.uses=<n>`.
   The prelude declares
   three capabilities, `Fs`, `Net`, and `Model`, and the runtime mints one only from a
   grant, as the limit on a root in the

@@ -1,0 +1,1 @@
+Comment on every open issue that has no labels, asking for the steps that reproduce it.

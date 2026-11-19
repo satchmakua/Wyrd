@@ -45,7 +45,9 @@ pub(crate) struct Facts {
     pub direct: BTreeSet<String>,
     /// Parameters with no declared type that a capability operation was called on,
     /// with the capability that operation belongs to: the parameter is the capability,
-    /// and only its type is missing.
+    /// and only its type is missing. A capability's operation called on its type
+    /// (`Shelf.list()`) is here too, as the value name resolution repairs it to
+    /// (`shelf`), so possession names that capability and not another.
     pub untyped_holders: Vec<(String, String)>,
     /// The function literals that declare a `uses` row, each with what its own body
     /// does, to be checked against that row.
@@ -177,6 +179,22 @@ pub(crate) fn type_name(ty: &Type) -> String {
         Type::Named { path, .. } => path.dotted(),
         Type::Ref { inner, .. } => type_name(inner),
     }
+}
+
+/// `IssueTracker` → `issue_tracker`: the name a value of a type goes by.
+pub(crate) fn snake_case(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    for (i, c) in name.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `a.b.c` for a chain of field accesses rooted at a name.
@@ -428,6 +446,21 @@ impl<'a> Walker<'a, '_> {
         }
         if prelude::GOVERNING_METHODS.contains(&op) {
             return; // attenuation and revocation reach nothing outside the broker
+        }
+        // `Issues.label(…)`, a capability's operation called on its type: name
+        // resolution rejects it, and repairs it to a value of that capability. Charged
+        // as that call is, not as every capability with an operation of the name.
+        if let Expr::Name { ident, .. } = base {
+            if self.local(&ident.text).is_none() {
+                if let Some(ops) = self.decls.capabilities.get(ident.text.as_str()) {
+                    if let Some(uses) = ops.get(op) {
+                        self.facts.direct.extend(uses.iter().cloned());
+                        let value = snake_case(&ident.text);
+                        self.facts.untyped_holders.push((value, ident.text.clone()));
+                    }
+                    return;
+                }
+            }
         }
         let receiver = self.type_of(base);
         match receiver.as_deref() {

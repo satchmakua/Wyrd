@@ -26,14 +26,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use wyrd_syntax::ast::{
-    Arg, AssignOp, Block, Expr, FnBody, FnSig, Ident, Item, Module, Pattern, Stmt,
+    Arg, AssignOp, Block, Expr, FnBody, FnSig, Ident, Item, Module, Pattern, Stmt, Type,
 };
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
 use wyrd_syntax::format::format_expression;
 use wyrd_syntax::Span;
 
 use crate::body::is_binding_name;
-use crate::collect::dotted_path;
+use crate::collect::{dotted_path, snake_case};
 use crate::{habits, prelude};
 
 /// Names every program can use without defining them.
@@ -81,6 +81,8 @@ struct ModuleScope<'m> {
     /// Methods a declaration in the module provides: trait methods and capability
     /// operations.
     declared_methods: BTreeSet<&'m str>,
+    /// The capabilities the module declares.
+    capabilities: BTreeSet<&'m str>,
     /// Where a declaration added by a repair goes: the end of the module.
     end: usize,
 }
@@ -94,6 +96,7 @@ impl<'m> ModuleScope<'m> {
             structs: BTreeSet::new(),
             enums: BTreeMap::new(),
             declared_methods: BTreeSet::new(),
+            capabilities: BTreeSet::new(),
             end: module.span.end as usize,
         };
         for item in &module.items {
@@ -128,16 +131,20 @@ impl<'m> ModuleScope<'m> {
                     let names = variants.iter().map(|v| v.name.text.as_str()).collect();
                     scope.enums.entry(&name.text).or_insert(names);
                 }
-                Item::Trait { name, methods, .. }
-                | Item::Capability {
-                    name,
-                    operations: methods,
-                    ..
-                } => {
+                Item::Trait { name, methods, .. } => {
                     scope.defined.insert(&name.text);
                     scope
                         .declared_methods
                         .extend(methods.iter().map(|m| m.name.text.as_str()));
+                }
+                Item::Capability {
+                    name, operations, ..
+                } => {
+                    scope.defined.insert(&name.text);
+                    scope.capabilities.insert(&name.text);
+                    scope
+                        .declared_methods
+                        .extend(operations.iter().map(|m| m.name.text.as_str()));
                 }
             }
         }
@@ -449,9 +456,20 @@ impl<'a> Walker<'a, '_> {
         let at = self.sig.params_close.start as usize;
         // `fs` / `net` with nothing in scope by that name: the capability, which
         // only a parameter can supply. There is no ambient filesystem or network
-        // to reach for instead (§9.4).
-        if let Some(capability) = prelude::CAPABILITIES.iter().find(|c| c.grant == name) {
-            let param = format!("{name}: {}", capability.name);
+        // to reach for instead (§9.4). So too for a capability the module declares,
+        // by its name in snake case: `issues` for `Issues`.
+        let declared = self
+            .module
+            .capabilities
+            .iter()
+            .copied()
+            .find(|c| snake_case(c) == name);
+        let prelude = prelude::CAPABILITIES
+            .iter()
+            .find(|c| c.grant == name)
+            .map(|c| c.name);
+        if let Some(capability) = prelude.or(declared) {
+            let param = format!("{name}: {capability}");
             return Fix {
                 description: format!(
                     "authority arrives as a value: add `{param}` as a parameter of `{}`",
@@ -482,6 +500,24 @@ impl<'a> Walker<'a, '_> {
             } else {
                 format!(", {name}")
             },
+        }
+    }
+
+    /// The name of a value of the declared capability `capability`: the function's
+    /// parameter of that type if it has one, or else the capability's name in snake
+    /// case, which [`Self::value_fix`] then makes a parameter of that type.
+    fn value_of(&self, capability: &str) -> String {
+        let declared = self.sig.params.iter().find(|p| {
+            matches!(
+                &p.ty,
+                Some(Type::Named { path, args, .. })
+                    if args.is_empty()
+                        && matches!(path.segments.as_slice(), [only] if only.text == capability)
+            )
+        });
+        match declared {
+            Some(param) => param.name.text.clone(),
+            None => snake_case(capability),
         }
     }
 
@@ -547,6 +583,9 @@ impl<'a> Walker<'a, '_> {
         if let Some(fix) = as_method_call(name, args, call) {
             return fix;
         }
+        if let Some(fix) = as_method_with(name, args, call) {
+            return fix;
+        }
         // What it could have meant takes what the call gives: a near name that takes
         // another count of arguments is not it.
         let given = args.len();
@@ -598,6 +637,22 @@ impl<'a> Walker<'a, '_> {
         let Some(path) = dotted_path(callee) else {
             return;
         };
+        // `Issues.label(…)`: a capability the module declares, its type written where a
+        // value of it belongs. Its operations are reached only through a value, as the
+        // prelude's are.
+        if self.module.capabilities.contains(root.text.as_str()) {
+            let value = self.value_of(&root.text);
+            return self.report(
+                codes::UNDEFINED_NAME,
+                format!(
+                    "`{}` is a capability, not a namespace: its operations are called on a \
+                     value of it",
+                    root.text
+                ),
+                root.span,
+                Fix::rename(&root.text, &value, root.span),
+            );
+        }
         if self.resolves(&root.text) {
             return self.path(callee, root);
         }
@@ -812,6 +867,30 @@ fn as_method_call(name: &str, args: &[Arg], call: Span) -> Option<Fix> {
     })
 }
 
+/// `tail(xs)` → `xs.skip(1)`: a free call another language makes where Wyrd has a
+/// method on its one argument that takes arguments of its own.
+fn as_method_with(name: &str, args: &[Arg], call: Span) -> Option<Fix> {
+    let (_, method, given) = habits::FUNCTIONS_AS_CALLS
+        .iter()
+        .find(|(foreign, _, _)| *foreign == name)?;
+    let [only] = args else {
+        return None;
+    };
+    let receiver = match &only.value {
+        value
+        @ (Expr::Name { .. } | Expr::Field { .. } | Expr::Call { .. } | Expr::List { .. }) => {
+            format_expression(value, 0)
+        }
+        other => format!("({})", format_expression(other, 0)),
+    };
+    let text = format!("{receiver}.{method}({given})");
+    Some(Fix {
+        description: format!("call it as a method: `{text}`"),
+        span: call,
+        replacement: text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use wyrd_syntax::diagnostic::Diagnostic;
@@ -1000,6 +1079,53 @@ mod tests {
         let src = "module m\nfn load(fs: Fs) uses { io.fs.read } { Fs.read(\"a\") }";
         let fixed = repaired(src, "W0207");
         assert!(fixed.contains("{ fs.read(\"a\") }"), "{fixed}");
+    }
+
+    #[test]
+    fn a_declared_capabilitys_type_is_not_a_namespace_either() {
+        // M16 found it checked cleanly and stopped at run time (`W3000`). With a
+        // parameter of the type in scope, the repair is that parameter.
+        let capability =
+            "capability Issues { fn label(self, number: Int, label: Str) -> Bool uses { io.net } }\n";
+        let src = format!(
+            "module m\n{capability}fn triage(tracker: Issues) -> Bool uses {{ io.net }} {{ Issues.label(1, \"bug\") }}"
+        );
+        let fixed = repaired(&src, "W0207");
+        assert!(fixed.contains("{ tracker.label(1, \"bug\") }"), "{fixed}");
+        // With none: the value's name, and possession adds that value as a parameter of
+        // this capability — not of another that also performs `io.net`, and not charged
+        // as `Fs.list`, whose name its operation shares.
+        let src = format!(
+            "module m\n{capability}capability Shelf {{ fn list(self) -> List uses {{ io.net }} }}\nfn triage() -> List uses {{ io.net }} {{ Shelf.list() }}"
+        );
+        let mut found = diagnostics(&src);
+        let mut codes: Vec<&str> = found.iter().map(|d| d.code).collect();
+        codes.sort_unstable();
+        assert_eq!(codes, ["W0207", "W2107"], "{found:#?}");
+        found.sort_by_key(|d| std::cmp::Reverse(d.repair.as_ref().map(|r| r.span.start)));
+        let mut fixed = src.clone();
+        for diagnostic in &found {
+            let repair = diagnostic.repair.as_ref().expect("repair law");
+            let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+            fixed = format!("{}{}{}", &fixed[..start], repair.replacement, &fixed[end..]);
+        }
+        assert!(fixed.contains("fn triage(shelf: Shelf)"), "{fixed}");
+        assert!(fixed.contains("{ shelf.list() }"), "{fixed}");
+        assert!(diagnostics(&fixed).is_empty(), "{:#?}", diagnostics(&fixed));
+    }
+
+    #[test]
+    fn other_languages_list_and_text_functions_are_their_methods() {
+        // Both were declared as holes before (the second G1 measurement).
+        let fixed = repaired("module m\nfn f(i: Int) -> Str { int_to_str(i) }", "W0207");
+        assert!(fixed.contains("{ i.to_str() }"), "{fixed}");
+        let fixed = repaired("module m\nfn f(xs: List) -> List { tail(xs) }", "W0207");
+        assert!(fixed.contains("{ xs.skip(1) }"), "{fixed}");
+        let fixed = repaired(
+            "module m\nfn f(xs: List, ys: List) -> List { tail(xs ++ ys) }",
+            "W0207",
+        );
+        assert!(fixed.contains("{ (xs ++ ys).skip(1) }"), "{fixed}");
     }
 
     #[test]

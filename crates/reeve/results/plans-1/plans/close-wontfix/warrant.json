@@ -1,0 +1,64 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "close-wontfix",
+  "request": "Close every open issue labelled `wontfix`, each with a comment saying it will not be worked on.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "comments",
+      "capability": "Comments",
+      "repo": "satchmakua/Wyrd",
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    },
+    {
+      "parameter": "states",
+      "capability": "States",
+      "repo": "satchmakua/Wyrd",
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    },
+    {
+      "kind": "outbound-channel",
+      "detail": "comments, by `Comments`"
+    }
+  ],
+  "needs_acceptance": true,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=GET,PATCH,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Comments.repo=satchmakua/Wyrd",
+    "Comments.uses=25",
+    "States.repo=satchmakua/Wyrd",
+    "States.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "01f986a35db58e3c42a331ebade4b951d21f3f91cd857daf947dce1e5db388db",
+  "hash": "750ac102392d089a981edd6c749326f951cd95afc5adb4a4f79ccb317b24a599"
+}

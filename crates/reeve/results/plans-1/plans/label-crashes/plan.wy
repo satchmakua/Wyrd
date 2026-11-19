@@ -1,0 +1,22 @@
+fn plan(issues: Issues, labels: Labels) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let open = issues.list(repo, "open")?
+    var labeled = []
+    var already = 0
+    for issue in open {
+        let title = issue.get_or("title", "").lower()
+        if title.contains("crash") {
+            let number = issue.get_or("number", 0)
+            if issue.get_or("labels", []).contains("bug") {
+                already += 1
+            } else {
+                labels.add(repo, number, "bug")?
+                labeled.push("#" ++ number)
+            }
+        }
+    }
+    if labeled.len() == 0 {
+        return Ok("No open issue mentioning a crash needed the bug label (" ++ already ++ " already had it).")
+    }
+    Ok("Labeled " ++ labeled.len() ++ " open issue(s) as bug: " ++ labeled.join(", ") ++ " (" ++ already ++ " already had it).")
+}

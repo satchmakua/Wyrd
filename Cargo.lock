@@ -325,6 +325,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "reeve"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "serde",
+ "serde_json",
+ "weft-journal",
+ "wyrd-check",
+ "wyrd-cli",
+ "wyrd-store",
+ "wyrd-syntax",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

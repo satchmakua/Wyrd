@@ -142,7 +142,8 @@ fn main() -> Map {
     );
 }
 
-/// `inventory`, cold, round 1: a body written `= expr`, `sort` on a temporary, `Str.from`, an Option as text.
+/// `inventory`, cold, round 1: a body written `= expr` (a body since ADR-0014), `sort` on a
+/// temporary, `Str.from`, an Option as text.
 #[test]
 fn inventory_round_1() {
     let source = r#"module task
@@ -153,7 +154,7 @@ fn main() -> Str {
     inventory(Map.from([["pears", 3], ["apples", 10], ["figs", 7]]))
 }"#;
     let (codes, value) = repaired(source);
-    assert_eq!(codes, ["W0104", "W0219", "W0207", "W0211"]);
+    assert_eq!(codes, ["W0219", "W0207", "W0211"]);
     assert_eq!(
         value.as_deref(),
         Ok(r"apples x 10
@@ -195,7 +196,8 @@ fn main() -> Point {
     assert_eq!(value.as_deref(), Ok(r"Point { x: -3, y: 1 }"));
 }
 
-/// `sum-of-squares`, cold, round 1: a body written `= expr`, once repaired by inserting `???`.
+/// `sum-of-squares`, cold, round 1: a body written `= expr`, once repaired by inserting
+/// `???`, then to a block (M13.5), and a body as written since ADR-0014.
 #[test]
 fn sum_of_squares_round_1() {
     let source = r"module task
@@ -206,7 +208,7 @@ fn main() -> Int {
     sum_of_squares(10)
 }";
     let (codes, value) = repaired(source);
-    assert_eq!(codes, ["W0104"]);
+    assert!(codes.is_empty(), "{codes:?}");
     assert_eq!(value.as_deref(), Ok(r"385"));
 }
 

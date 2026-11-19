@@ -1,0 +1,54 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "label-crashes",
+  "request": "Label every open issue whose title mentions a crash as `bug`.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "labels",
+      "capability": "Labels",
+      "repo": "satchmakua/Wyrd",
+      "labels": [
+        "bug"
+      ],
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    }
+  ],
+  "needs_acceptance": false,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=DELETE,GET,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Labels.repo=satchmakua/Wyrd",
+    "Labels.label=bug",
+    "Labels.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "82c25e2a7915eb4d1a13efe2218996ab619798ea20b001a74e62bd55d53cd3ae",
+  "hash": "f03a35ead50b1558ec6b2de4ab94834fb08cb5e0a4f0e868a35d6da53a2d5e5a"
+}

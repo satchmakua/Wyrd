@@ -65,7 +65,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); model calls as a capability (M15), narrowing by argument (M16), and preview and execute (M17) shipped; next: M18, Reeve v1";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); model calls as a capability (M15), narrowing by argument (M16), preview and execute (M17), bodies written `= expr` (M17.5), and Reeve v1 (M18) shipped; next: Phase 2, execution";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]

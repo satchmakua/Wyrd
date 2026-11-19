@@ -759,9 +759,27 @@ impl<'a> Interpreter<'a> {
     /// say. A flag naming a parameter no operation has stops the run before it starts.
     fn declared_root(&mut self, name: &str, span: Span) -> Result<usize, Flow> {
         let root = self.broker.root(name);
-        let Some(narrowed) = self.config.grants.narrowed.get(name).cloned() else {
-            return Ok(root);
+        let mut id = match self.config.grants.narrowed.get(name).cloned() {
+            Some(narrowed) => self.declared_narrowed(name, root, narrowed, span)?,
+            None => root,
         };
+        // A budget the operator set: at most this many operations, whichever they are.
+        if let Some(&uses) = self.config.grants.uses.get(name) {
+            id = self.broker.meter(id, uses);
+            self.broker.by_operator(id);
+        }
+        Ok(id)
+    }
+
+    /// A declared capability narrowed by the operator's `<Capability>.<parameter>=<value>`
+    /// grants, each value read as the kind the parameter takes.
+    fn declared_narrowed(
+        &mut self,
+        name: &str,
+        root: usize,
+        narrowed: BTreeMap<String, BTreeSet<String>>,
+        span: Span,
+    ) -> Result<usize, Flow> {
         let operations = self.capabilities.get(name).cloned().unwrap_or_default();
         let parameters: BTreeSet<&str> = operations
             .values()
@@ -846,6 +864,7 @@ impl<'a> Interpreter<'a> {
         // The capabilities the operator narrowed by argument; each has to be one the
         // entry point takes, or the narrowing would be held to nothing.
         let mut narrowed: BTreeSet<String> = self.config.grants.narrowed.keys().cloned().collect();
+        narrowed.extend(self.config.grants.uses.keys().cloned());
         for param in &sig.params {
             let type_name = param.ty.as_ref().map(type_name);
             let value = match type_name.as_deref() {
@@ -898,16 +917,7 @@ impl<'a> Interpreter<'a> {
             values.push(value);
         }
         if let Some(name) = narrowed.into_iter().next() {
-            let (parameter, value) = self.config.grants.narrowed[&name]
-                .iter()
-                .next()
-                .map(|(parameter, values)| {
-                    (
-                        parameter.clone(),
-                        values.iter().next().cloned().unwrap_or_default(),
-                    )
-                })
-                .unwrap_or_default();
+            let grant = self.declared_grant(&name);
             let why = if self.capabilities.contains_key(&name) {
                 format!("`{entry}` takes no `{name}`")
             } else {
@@ -915,7 +925,7 @@ impl<'a> Interpreter<'a> {
             };
             return Err(fail(
                 EvalError::NarrowsNothing {
-                    grant: format!("{name}.{parameter}={value}"),
+                    grant,
                     why,
                     fix: None,
                 },
@@ -923,6 +933,22 @@ impl<'a> Interpreter<'a> {
             ));
         }
         Ok(values)
+    }
+
+    /// The first of the operator's grants for the declared capability `name`, as written
+    /// on the command line: a narrowing, or else a budget.
+    fn declared_grant(&self, name: &str) -> String {
+        let grants = &self.config.grants;
+        match grants.narrowed.get(name).and_then(|n| n.iter().next()) {
+            Some((parameter, values)) => format!(
+                "{name}.{parameter}={}",
+                values.iter().next().cloned().unwrap_or_default()
+            ),
+            None => format!(
+                "{name}.uses={}",
+                grants.uses.get(name).copied().unwrap_or(0)
+            ),
+        }
     }
 
     fn eval_call(&mut self, callee: &'a Expr, args: &'a [Arg], span: Span) -> Flowing {
@@ -1096,6 +1122,18 @@ impl<'a> Interpreter<'a> {
                     ),
                     method.span,
                     copy,
+                ),
+                None => failure,
+            },
+            // Another language's method of this name, given what it takes there:
+            // Python's `d.get(key, default)` is `get_or`, where the value has one.
+            EvalError::Arity { .. } => match repair::by_arity(name, arity)
+                .filter(|meant| stdlib::method(receiver, meant).is_some())
+            {
+                Some(meant) => failure.with_repair(
+                    format!("call `{meant}`, which takes {arity}"),
+                    method.span,
+                    meant,
                 ),
                 None => failure,
             },

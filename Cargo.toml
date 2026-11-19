@@ -21,6 +21,7 @@ members = [
     "crates/libweft",       # Weft embedded in a process: a brokered, journaled session (direct mode)
     "crates/wyrd-bench",    # WyrdBench: the learnability harness (§7.1)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
+    "crates/reeve",         # Reeve: an agent that acts in a repository under a warrant
 ]
 
 [workspace.package]
@@ -53,6 +54,7 @@ wyrd-eval = { path = "crates/wyrd-eval" }
 wyrd-bench = { path = "crates/wyrd-bench" }
 weft-host = { path = "crates/weft-host" }
 weft-journal = { path = "crates/weft-journal" }
+wyrd-cli = { path = "crates/wyrd-cli" }
 
 # Lints applied across the workspace. `wyrd fmt` is identity on canonical code
 # (§6.1), so the codebase itself holds to a strict, warning-free bar.

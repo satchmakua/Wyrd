@@ -1,0 +1,54 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "unlabel-closed",
+  "request": "Remove the `help wanted` label from every closed issue that has it.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "labels",
+      "capability": "Labels",
+      "repo": "satchmakua/Wyrd",
+      "labels": [
+        "help wanted"
+      ],
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    }
+  ],
+  "needs_acceptance": false,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=DELETE,GET,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Labels.repo=satchmakua/Wyrd",
+    "Labels.label=help wanted",
+    "Labels.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "0e1b3641b4abe8d198b941dcfe8608964da40b23cb9d6d60843d6ffd1451255c",
+  "hash": "d6d1709c920bf37954bb34d323bb71481ae83431f60a50bfd6b3231cadc5c278"
+}

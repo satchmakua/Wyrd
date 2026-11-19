@@ -1,0 +1,35 @@
+[package]
+name = "reeve"
+description = "Reeve: an agent that does work in a repository by running a checked Wyrd plan under a warrant a person approves."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# One binary, `reeve`, over a library the tests can call. Its Wyrd sources — the tool
+# library and the planner — are embedded, so a plan is always checked against the
+# library this build ships.
+[[bin]]
+name = "reeve"
+path = "src/main.rs"
+
+[lib]
+name = "reeve"
+path = "src/lib.rs"
+
+[dependencies]
+wyrd-syntax.workspace = true
+wyrd-store.workspace = true
+wyrd-check.workspace = true
+weft-journal.workspace = true
+wyrd-cli.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+
+[lints]
+workspace = true

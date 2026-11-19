@@ -1,0 +1,54 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "ask-for-steps",
+  "request": "Comment on every open issue that has no labels, asking for the steps that reproduce it.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "comments",
+      "capability": "Comments",
+      "repo": "satchmakua/Wyrd",
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    },
+    {
+      "kind": "outbound-channel",
+      "detail": "comments, by `Comments`"
+    }
+  ],
+  "needs_acceptance": true,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=GET,POST",
+    "Issues.repo=satchmakua/Wyrd",
+    "Comments.repo=satchmakua/Wyrd",
+    "Comments.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "83be57e30f23ed856e2e8b1fc2926dc927fb16d101098959abfa9bd2b4c6ee5a",
+  "hash": "812876e5c71350a5de60c50f7173ba5f1a1cda78825ab740a5b49bd1647ed211"
+}

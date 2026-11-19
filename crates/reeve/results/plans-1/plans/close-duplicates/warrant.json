@@ -1,0 +1,50 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "close-duplicates",
+  "request": "Close every open issue labelled `duplicate`.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "issues",
+      "capability": "Issues",
+      "repo": "satchmakua/Wyrd",
+      "reads": true,
+      "acts": false
+    },
+    {
+      "parameter": "states",
+      "capability": "States",
+      "repo": "satchmakua/Wyrd",
+      "uses": 25,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "untrusted-input",
+      "detail": "issue titles and bodies, from `Issues`"
+    }
+  ],
+  "needs_acceptance": false,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=GET,PATCH",
+    "Issues.repo=satchmakua/Wyrd",
+    "States.repo=satchmakua/Wyrd",
+    "States.uses=25"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "b492641b6dc0f1483b652d8b33ca7964e49770adca2b2e56d6ad7c5d281b3beb",
+  "hash": "d7060ac6fe62a48009ff9debaa2a395da21eeb6181f0213bd10629d480ce6ed7"
+}

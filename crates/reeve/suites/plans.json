@@ -1,0 +1,55 @@
+{
+  "schema": "reeve.tasks.v0",
+  "tasks": [
+    {
+      "name": "label-crashes",
+      "request": "Label every open issue whose title mentions a crash as `bug`.",
+      "needs": ["Issues", "Labels"]
+    },
+    {
+      "name": "ask-for-steps",
+      "request": "Comment on every open issue that has no labels, asking for the steps that reproduce it.",
+      "needs": ["Issues", "Comments"]
+    },
+    {
+      "name": "close-wontfix",
+      "request": "Close every open issue labelled `wontfix`, each with a comment saying it will not be worked on.",
+      "needs": ["Issues", "Comments", "States"]
+    },
+    {
+      "name": "questions",
+      "request": "Label as `question` every open issue whose title ends with a question mark and that is not labelled `question` already.",
+      "needs": ["Issues", "Labels"]
+    },
+    {
+      "name": "stale-sweep",
+      "request": "Comment on every open issue that has not been updated since 2026-08-01, saying it will be closed in two weeks unless there is news.",
+      "needs": ["Issues", "Comments"]
+    },
+    {
+      "name": "close-duplicates",
+      "request": "Close every open issue labelled `duplicate`.",
+      "needs": ["Issues", "States"]
+    },
+    {
+      "name": "release-notes",
+      "request": "Draft a release named `v0.2.0`, tagged `v0.2.0`, whose notes list every pull request merged into `main`, one line each: its number and title.",
+      "needs": ["Pulls", "Releases"]
+    },
+    {
+      "name": "unlabel-closed",
+      "request": "Remove the `help wanted` label from every closed issue that has it.",
+      "needs": ["Issues", "Labels"]
+    },
+    {
+      "name": "classify",
+      "request": "For each open issue with no labels, ask the model which one of `bug`, `enhancement`, `documentation`, or `question` fits it best, and add that label. Add none if the answer is not one of those four.",
+      "needs": ["Issues", "Labels", "Model"]
+    },
+    {
+      "name": "file-tracker",
+      "request": "Open an issue titled `Release checklist for v0.2.0` whose body is a checklist of three items: run the tests, update the changelog, tag the release.",
+      "needs": ["Filing"]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+fn plan(pulls: Pulls, releases: Releases) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let merged = pulls.merged(repo, "main")?
+    var lines = []
+    for pull in merged {
+        lines.push("#" ++ pull.get_or("number", 0) ++ " " ++ pull.get_or("title", ""))
+    }
+    releases.draft(repo, "v0.2.0", "v0.2.0", lines.join("\n"))?
+    Ok("Drafted release v0.2.0 with notes listing " ++ merged.len() ++ " pull requests merged into main")
+}

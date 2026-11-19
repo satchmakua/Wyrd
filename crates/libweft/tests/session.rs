@@ -193,6 +193,8 @@ fn a_session_holds_the_kinds_of_request_the_operator_granted() {
     let refused = Session::new(NoWorld, config(&["Issues.repo=satchel/wyrd"]))
         .expect_err("nothing to narrow");
     assert!(refused.contains("a session has none"), "{refused}");
+    let refused = Session::new(NoWorld, config(&["Issues.uses=3"])).expect_err("nothing to meter");
+    assert!(refused.contains("a session has none"), "{refused}");
 }
 
 #[test]

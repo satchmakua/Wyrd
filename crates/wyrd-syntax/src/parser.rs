@@ -57,10 +57,16 @@ impl Parsed {
 pub fn parse(source: &str) -> Parsed {
     let lexed = lex(source);
     let newline_before = newlines_before(source, &lexed.tokens);
+    let cons = if declares_cons(&lexed.tokens) {
+        ConsNames::Declared
+    } else {
+        ConsNames::Free
+    };
     let mut parser = Parser {
         source,
         tokens: lexed.tokens,
         newline_before,
+        cons,
         stmt_head: false,
         pos: 0,
         diagnostics: lexed.diagnostics,
@@ -81,6 +87,41 @@ pub fn parse(source: &str) -> Parsed {
 /// overflow would be a fatal, uncatchable abort). Comfortably above any plausible
 /// hand- or model-written program, comfortably below the native stack limit.
 const MAX_DEPTH: u32 = 256;
+
+/// What `Nil` and `Cons` name in a source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConsNames {
+    /// An enum in the source has a variant by one of the names: they are its own.
+    Declared,
+    /// None does: in a `match` arm they take a list apart, as ML and Lisp do.
+    Free,
+}
+
+/// Whether an `enum` in the tokens names a variant `Nil` or `Cons`, at the top level
+/// of its braces.
+fn declares_cons(tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    let mut in_enum = false;
+    for token in tokens {
+        match &token.kind {
+            TokenKind::Enum if depth == 0 => in_enum = true,
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    in_enum = false;
+                }
+            }
+            TokenKind::Ident(text)
+                if in_enum && depth == 1 && (text == "Nil" || text == "Cons") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
 
 /// For each token, whether the source between it and the previous token holds a line
 /// break (comments included — a `// …` comment ends its line).
@@ -105,6 +146,8 @@ struct Parser<'src> {
     /// Statements need no terminator, so this is what keeps a `(` that starts a line
     /// from being read as a call on the line above.
     newline_before: Vec<bool>,
+    /// Whether `Nil` and `Cons` are an enum's of this source, or a cons list's habit.
+    cons: ConsNames,
     /// Set while parsing the expression that begins a statement: if it opens with a
     /// block-like expression, that expression is the whole statement.
     stmt_head: bool,
@@ -606,12 +649,11 @@ impl Parser<'_> {
                 block: self.block(),
             }
         } else if self.at(&TokenKind::Eq) {
-            let eq = self.cur_span();
             self.bump();
             // A `fn` that starts a line is the next item, not a literal for a body.
             let next_item = self.at(&TokenKind::Fn) && self.at_line_start();
             if !self.at(&TokenKind::Hole) && self.starts_expr() && !next_item {
-                self.expression_body(eq)
+                self.expression_body()
             } else {
                 let hole_span = self.cur_span();
                 self.expect(&TokenKind::Hole);
@@ -647,32 +689,20 @@ impl Parser<'_> {
     }
 
     /// `fn f(x: Int) -> Int = x * 2`: a body written as one expression after `=`, as
-    /// Kotlin, Scala, and Haskell write it. Wyrd's `=` introduces only a hole (`= ???`);
-    /// a body is a block. Read as the block it means, and reported once with that block
-    /// as the repair, so the expression does not cascade into the items after it.
-    fn expression_body(&mut self, eq: Span) -> FnBody {
-        let expr = self.expr();
-        let span = join(eq, expr.span());
-        let (text, block) = match expr {
-            // `= { … }`: the block is the body already; only the `=` is extra.
-            Expr::Block { block, span: inner } => (self.text(inner).to_string(), block),
-            expr => (
-                format!("{{ {} }}", self.text(expr.span())),
-                Block {
-                    stmts: Vec::new(),
-                    span: expr.span(),
-                    tail: Some(Box::new(expr)),
-                },
-            ),
+    /// Kotlin, Scala, and Haskell write it, and as a hole (`= ???`) suggests. It is the
+    /// block whose value is that expression (ADR-0014): the same tree as
+    /// `{ x * 2 }`, so the same definition, with the same hash, which the formatter
+    /// writes as that block.
+    fn expression_body(&mut self) -> FnBody {
+        let block = match self.expr() {
+            // `= { … }`: the block is the body.
+            Expr::Block { block, .. } => block,
+            expr => Block {
+                stmts: Vec::new(),
+                span: expr.span(),
+                tail: Some(Box::new(expr)),
+            },
         };
-        self.diagnostics.push(
-            Diagnostic::error(
-                codes::FOREIGN_SYNTAX,
-                "a function's body is a block in Wyrd: `{ … }`; `=` marks only a hole, `= ???`",
-                span,
-            )
-            .with_repair("write the expression as the body's block", span, text),
-        );
         FnBody::Block { block }
     }
 
@@ -1123,7 +1153,12 @@ impl Parser<'_> {
                     if lbp < min_bp {
                         break;
                     }
+                    let at = self.cur_span();
                     self.bump();
+                    if self.operand_missing() {
+                        self.dangling_operator(&lhs, at);
+                        break;
+                    }
                     let rhs = self.expr_bp(lbp + 1);
                     lhs = Expr::Binary {
                         op,
@@ -1135,6 +1170,36 @@ impl Parser<'_> {
             }
         }
         lhs
+    }
+
+    /// Whether nothing that could be an operand comes next: a closer, the end of the
+    /// input, or a `fn` that starts a line and names a function — the next item.
+    fn operand_missing(&self) -> bool {
+        match self.peek() {
+            TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma => true,
+            TokenKind::Fn => self.at_line_start() && matches!(self.peek2(), TokenKind::Ident(_)),
+            _ => self.at_eof(),
+        }
+    }
+
+    /// `x +` with nothing after it. Reported once, with the operator's removal as the
+    /// repair; what follows — a closer, the next item — is left to parse as itself
+    /// rather than being taken for the missing operand.
+    fn dangling_operator(&mut self, lhs: &Expr, at: Span) {
+        let operator = self.text(at).to_string();
+        let from = lhs.span().end as usize;
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::UNEXPECTED,
+                format!("expected an expression after `{operator}`"),
+                at,
+            )
+            .with_repair(
+                format!("remove the `{operator}` that has nothing after it"),
+                Span::new(from, at.end as usize),
+                "",
+            ),
+        );
     }
 
     /// `xs[i]`: Wyrd has no indexing; `get` answers `Some(item)` or `None`. Read as
@@ -1246,7 +1311,7 @@ impl Parser<'_> {
             TokenKind::Ident(_) if self.fat_arrow_at(1) => {
                 let param = self.param();
                 self.bump_fat_arrow();
-                self.foreign_closure(span, vec![param], "an arrow function")
+                self.foreign_closure(span, vec![param], Head::default(), "an arrow function")
             }
             TokenKind::LParen if self.arrow_params_follow() => {
                 self.bump(); // `(`
@@ -1259,7 +1324,7 @@ impl Parser<'_> {
                 }
                 self.expect(&TokenKind::RParen);
                 self.bump_fat_arrow();
-                self.foreign_closure(span, params, "an arrow function")
+                self.foreign_closure(span, params, Head::default(), "an arrow function")
             }
             _ => return None,
         };
@@ -1403,10 +1468,16 @@ impl Parser<'_> {
         } else {
             (Vec::new(), None)
         };
-        // `fn(x) => x * 2`: a literal's body is a block, not an arrow and an expression.
-        if ret.is_none() && uses_span.is_none() && self.fat_arrow_at(0) {
+        // `fn(x) => x * 2`, `fn(x: Int) -> Int => x * 2`: a literal's body is a block,
+        // not an arrow and an expression. What the literal declares is kept.
+        if self.fat_arrow_at(0) {
             self.bump_fat_arrow();
-            return self.foreign_closure(start, params, "a literal with an `=>` body");
+            let head = Head {
+                ret,
+                uses,
+                uses_span,
+            };
+            return self.foreign_closure(start, params, head, "a literal with an `=>` body");
         }
         let body = self.block();
         Expr::Closure {
@@ -1469,7 +1540,7 @@ impl Parser<'_> {
         } else {
             self.bump(); // `||`: no parameters
         }
-        self.foreign_closure(start, params, "a Rust closure")
+        self.foreign_closure(start, params, Head::default(), "a Rust closure")
     }
 
     /// Python's `lambda x, y: body`.
@@ -1490,14 +1561,14 @@ impl Parser<'_> {
             }
         }
         self.expect(&TokenKind::Colon);
-        self.foreign_closure(start, params, "a Python lambda")
+        self.foreign_closure(start, params, Head::default(), "a Python lambda")
     }
 
-    /// Another language's function literal, its parameters already read: read its body
-    /// — a block, or a single expression — and build the Wyrd literal it means,
-    /// `fn(x) { … }`. Reported once, with that canonical text as the repair, so nothing
-    /// after it cascades.
-    fn foreign_closure(&mut self, start: Span, params: Vec<Param>, form: &str) -> Expr {
+    /// Another language's function literal, its parameters and anything it declares
+    /// already read: read its body — a block, or a single expression — and build the
+    /// Wyrd literal it means, `fn(x) { … }`. Reported once, with that canonical text as
+    /// the repair, so nothing after it cascades.
+    fn foreign_closure(&mut self, start: Span, params: Vec<Param>, head: Head, form: &str) -> Expr {
         let body = if self.at(&TokenKind::LBrace) {
             self.block()
         } else {
@@ -1511,9 +1582,9 @@ impl Parser<'_> {
         let span = join(start, self.prev_span());
         let closure = Expr::Closure {
             params,
-            ret: None,
-            uses: Vec::new(),
-            uses_span: None,
+            ret: head.ret,
+            uses: head.uses,
+            uses_span: head.uses_span,
             body,
             span,
         };
@@ -1684,6 +1755,7 @@ impl Parser<'_> {
         let mut arms = Vec::new();
         // For each arm, the list pattern it was written with, if it was.
         let mut lists = Vec::new();
+        let mut cons = false;
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
             let a_start = self.cur_span();
@@ -1691,7 +1763,14 @@ impl Parser<'_> {
                 let list = self.list_pattern();
                 (Pattern::Wildcard { span: list.span }, Some(list))
             } else {
-                (self.pattern(), None)
+                let pattern = self.pattern();
+                match self.cons_pattern(&pattern) {
+                    Some(list) => {
+                        cons = true;
+                        (Pattern::Wildcard { span: list.span }, Some(list))
+                    }
+                    None => (pattern, None),
+                }
             };
             self.arm_arrow();
             let body = self.expr_delimited();
@@ -1709,7 +1788,14 @@ impl Parser<'_> {
         self.expect(&TokenKind::RBrace);
         let span = join(start, self.prev_span());
         if lists.iter().any(Option::is_some) {
-            return self.list_match(*scrutinee, arms, &lists, span);
+            let message = if cons {
+                "Wyrd's lists have no `Nil` and `Cons`: a list is tested with `is_empty` and \
+                 `len`, and taken apart with `get` and `skip`"
+            } else {
+                "Wyrd has no list patterns: a list is tested with `is_empty` and `len`, and \
+                 taken apart with `get` and `skip`"
+            };
+            return self.list_match(*scrutinee, arms, &lists, span, message);
         }
         Expr::Match {
             scrutinee,
@@ -1782,6 +1868,52 @@ impl Parser<'_> {
         list
     }
 
+    /// `Nil` and `Cons(head, tail)`, a cons list's patterns, where no enum in the source
+    /// declares them: they mean `[]` and `[head, ..tail]`, and are read as those list
+    /// patterns. A `Cons` whose parts are not names is a list pattern too, but not a
+    /// simple one, so it is reported without a rewrite.
+    fn cons_pattern(&self, pattern: &Pattern) -> Option<ListPattern> {
+        if self.cons == ConsNames::Declared {
+            return None;
+        }
+        match pattern {
+            Pattern::Ident { ident, span } if ident.text == "Nil" => Some(ListPattern {
+                items: Vec::new(),
+                rest: Rest::None,
+                simple: true,
+                span: *span,
+            }),
+            Pattern::Ctor { path, args, span } if matches!(path.segments.as_slice(), [only] if only.text == "Cons") =>
+            {
+                let name = |part: &Pattern| match part {
+                    Pattern::Wildcard { .. } => Some(None),
+                    Pattern::Ident { ident, .. }
+                        if ident.text.starts_with(|c: char| c.is_ascii_lowercase()) =>
+                    {
+                        Some(Some(ident.clone()))
+                    }
+                    _ => None,
+                };
+                let (head, tail) = match args.as_slice() {
+                    [head, tail] => (name(head), name(tail)),
+                    _ => (None, None),
+                };
+                let simple = head.is_some() && tail.is_some();
+                let rest = match tail.flatten() {
+                    Some(ident) => Rest::Named(ident),
+                    None => Rest::Dropped,
+                };
+                Some(ListPattern {
+                    items: vec![head.flatten()],
+                    rest,
+                    simple,
+                    span: *span,
+                })
+            }
+            _ => None,
+        }
+    }
+
     /// Skip one item of a list pattern: to the `,` or `]` that ends it, past any
     /// brackets it opens itself.
     fn skip_list_item(&mut self) {
@@ -1810,9 +1942,8 @@ impl Parser<'_> {
         arms: Vec<Arm>,
         lists: &[Option<ListPattern>],
         span: Span,
+        message: &'static str,
     ) -> Expr {
-        let message = "Wyrd has no list patterns: a list is tested with `is_empty` and `len`, \
-                       and taken apart with `get` and `skip`";
         let Some(tests) = list_tests(&scrutinee, &arms, lists, span) else {
             self.diagnostics
                 .push(Diagnostic::error(codes::UNEXPECTED, message, span));
@@ -1842,6 +1973,7 @@ impl Parser<'_> {
         let start = self.cur_span();
         self.bump(); // `handle`
         let body = Box::new(self.expr_no_struct());
+        self.handle_with();
         self.expect(&TokenKind::LBrace);
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -1872,6 +2004,27 @@ impl Parser<'_> {
             arms,
             span: join(start, self.prev_span()),
         }
+    }
+
+    /// `handle e with { … }`, as OCaml and Koka write a handler: Wyrd's arms follow the
+    /// expression handled directly. The `with` is reported, and its removal is the
+    /// repair, so the arms after it parse as arms rather than cascading.
+    fn handle_with(&mut self) {
+        let is_with = matches!(self.peek(), TokenKind::Ident(text) if text == "with");
+        if !is_with || !matches!(self.peek2(), TokenKind::LBrace) {
+            return;
+        }
+        let word = self.cur_span();
+        let from = self.prev_span().end as usize;
+        self.bump(); // `with`
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::FOREIGN_SYNTAX,
+                "a `handle` in Wyrd has no `with`: its arms follow the expression it handles",
+                word,
+            )
+            .with_repair("remove `with`", Span::new(from, word.end as usize), ""),
+        );
     }
 
     /// `if cond { … }`, optionally `else { … }` or `else if …`.
@@ -2192,6 +2345,16 @@ fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
         TokenKind::MinusEq => Some(AssignOp::Sub),
         _ => None,
     }
+}
+
+/// What a function literal declares before its body: a result, a row. Another
+/// language's literal declares neither; `fn(x: Int) -> Int => …` declares both, and
+/// the literal it is read as keeps them.
+#[derive(Default)]
+struct Head {
+    ret: Option<Type>,
+    uses: Vec<Path>,
+    uses_span: Option<Span>,
 }
 
 /// Another language's list pattern: the names it binds to the first items (`None`

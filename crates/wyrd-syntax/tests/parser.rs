@@ -432,24 +432,80 @@ fn a_function_literal_is_an_ordinary_value_in_any_position() {
 }
 
 #[test]
-fn an_expression_body_is_read_as_a_block_and_repaired_to_one() {
-    let fixed =
-        repair_foreign("module m\nfn double(x: Int) -> Int = x * 2\nfn main() { double(2) }");
-    assert!(
-        fixed.contains("fn double(x: Int) -> Int { x * 2 }"),
-        "{fixed}"
-    );
-    // A multi-line expression stays whole, and nothing after it cascades.
-    let fixed = repair_foreign(
-        "module m\nfn area(s: Shape) -> Int = match s {\n    Shape.Square(n) -> n * n,\n}\nfn main() { 1 }",
-    );
-    assert!(fixed.contains("-> Int { match s {"), "{fixed}");
-    // `= { … }`: the block was the body already; only the `=` goes.
-    let fixed = repair_foreign("module m\nfn f() -> Int = { 1 }");
-    assert!(fixed.contains("fn f() -> Int { 1 }"), "{fixed}");
-    // A hole is still a hole.
+fn a_body_written_as_an_expression_is_that_block() {
+    // ADR-0014: `= expr` is the block whose value is `expr` — the same tree, so the
+    // same definition, hash, and canonical text.
+    let pairs = [
+        (
+            "module m\nfn double(x: Int) -> Int = x * 2\nfn main() -> Int { double(2) }",
+            "module m\nfn double(x: Int) -> Int { x * 2 }\nfn main() -> Int { double(2) }",
+        ),
+        // Several lines, a row, and the next item right after it.
+        (
+            "module m\nfn area(s: Shape) -> Int uses { clock } = match s {\n    Shape.Square(n) -> n * n,\n}\nfn main() -> Int { 1 }",
+            "module m\nfn area(s: Shape) -> Int uses { clock } {\n    match s {\n        Shape.Square(n) -> n * n,\n    }\n}\nfn main() -> Int { 1 }",
+        ),
+        // `= { … }`: the block is the body.
+        ("module m\nfn f() -> Int = { 1 }", "module m\nfn f() -> Int { 1 }"),
+    ];
+    for (written, braced) in pairs {
+        let (a, b) = (parse(written), parse(braced));
+        assert!(!a.has_errors(), "{written}\n{:#?}", a.diagnostics);
+        assert!(!b.has_errors(), "{braced}\n{:#?}", b.diagnostics);
+        assert_eq!(
+            wyrd_syntax::format_module(&a.module),
+            wyrd_syntax::format_module(&b.module),
+            "the canonical form is the block"
+        );
+        for (x, y) in a.module.items.iter().zip(&b.module.items) {
+            assert_eq!(
+                wyrd_syntax::definition_hash(x),
+                wyrd_syntax::definition_hash(y)
+            );
+        }
+    }
+    // A hole is still a hole, and still the only thing `= ???` means.
     let parsed = parse("module m\nfn f() -> Int = ???");
     assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    assert!(matches!(
+        &parsed.module.items[0],
+        Item::Fn {
+            body: FnBody::Hole { .. },
+            ..
+        }
+    ));
+    // An expression left unfinished is reported as any is — once, with the dangling
+    // operator's removal as the repair — and the item after it parses as an item. (The
+    // third G1 measurement found the old repair could run on into the next item.)
+    for (src, fixed) in [
+        (
+            "module m\nfn f(x: Int) -> Int = x +\nfn g() -> Int { 2 }",
+            "module m\nfn f(x: Int) -> Int = x\nfn g() -> Int { 2 }",
+        ),
+        (
+            "module m\nfn f(x: Int) -> Int { x + }\nfn g() -> Int { 2 }",
+            "module m\nfn f(x: Int) -> Int { x }\nfn g() -> Int { 2 }",
+        ),
+        (
+            "module m\nfn f(x: Int) -> Int { g(x *, 2) }",
+            "module m\nfn f(x: Int) -> Int { g(x, 2) }",
+        ),
+    ] {
+        let parsed = parse(src);
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{src}\n{:#?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.diagnostics[0].code, codes::UNEXPECTED);
+        assert_eq!(parsed.module.items.len(), fixed.matches("fn ").count());
+        let repair = parsed.diagnostics[0].repair.as_ref().expect("repair law");
+        let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+        let repaired = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+        assert_eq!(repaired, fixed);
+        assert!(!parse(&repaired).has_errors());
+    }
 }
 
 #[test]
@@ -608,6 +664,67 @@ fn a_semicolon_before_the_closing_brace_leaves_the_value_where_the_repair_puts_i
 fn a_literal_with_an_arrow_body_is_read_as_a_literal() {
     let fixed = repair_foreign("module m\nfn f(xs: List) -> List { xs.map(fn(x) => x * 2) }");
     assert!(fixed.contains("xs.map(fn(x) { x * 2 })"), "{fixed}");
+    // What the literal declares is kept: its result and its row. (The third G1
+    // measurement met the typed form, which cascaded.)
+    let fixed = repair_foreign(
+        "module m\nfn f(xs: List) -> List { xs.map(fn(name: Str) -> Str => name ++ \"!\") }",
+    );
+    assert!(
+        fixed.contains("xs.map(fn(name: Str) -> Str { name ++ \"!\" })"),
+        "{fixed}"
+    );
+    let fixed = repair_foreign(
+        "module m\nfn f(xs: List) -> List uses { clock } { xs.map(fn(x) uses { clock } => clock.now()) }",
+    );
+    assert!(
+        fixed.contains("xs.map(fn(x) uses { clock } { clock.now() })"),
+        "{fixed}"
+    );
+}
+
+#[test]
+fn a_handle_written_with_with_is_read_without_it() {
+    // OCaml's and Koka's `handle e with { … }`: the arms parse as arms, and the one
+    // diagnostic removes the `with`.
+    let fixed = repair_foreign(
+        "module m\nfn f() -> Int uses { clock } {\n    handle g() with {\n        clock.now() -> resume(2)\n    }\n}\nfn g() -> Int uses { clock } { clock.now() }",
+    );
+    assert!(fixed.contains("    handle g() {\n"), "{fixed}");
+    // With another language's arrow too: one diagnostic each, nothing else.
+    let parsed = parse(
+        "module m\nfn f() -> Int uses { clock } {\n    handle g() with {\n        clock.now() => resume(2)\n    }\n}\nfn g() -> Int uses { clock } { clock.now() }",
+    );
+    assert_eq!(parsed.diagnostics.len(), 2, "{:#?}", parsed.diagnostics);
+    assert!(parsed.is_whole(), "{:#?}", parsed.diagnostics);
+    // `with` that is not before the arms is a name like any other.
+    let parsed = parse("module m\nfn f(with: Int) -> Int { with + 1 }");
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+}
+
+#[test]
+fn nil_and_cons_against_a_list_are_read_as_the_tests_they_stand_for() {
+    // ML's and Lisp's cons list, where the module declares no `Nil` or `Cons`.
+    let src = "module m\nfn first_negative(xs: List) -> Option {\n    match xs {\n        Nil -> None,\n        Cons(x, rest) -> if x < 0 { Some(x) } else { first_negative(rest) },\n    }\n}";
+    let fixed = repair_foreign(src);
+    for expected in [
+        "if xs.is_empty() {",
+        "let x = xs.get(0).unwrap()",
+        "let rest = xs.skip(1)",
+    ] {
+        assert!(fixed.contains(expected), "wanted `{expected}` in:\n{fixed}");
+    }
+    let parsed = parse(src);
+    assert!(parsed.diagnostics[0].message.contains("`Nil` and `Cons`"));
+    // With `=>` arms and a dropped head: still one diagnostic.
+    let fixed = repair_foreign(
+        "module m\nfn count(xs: List) -> Int {\n    match xs {\n        Nil => 0,\n        Cons(_, rest) => 1 + count(rest),\n    }\n}",
+    );
+    assert!(fixed.contains("1 + count(rest)"), "{fixed}");
+    // A module that declares them means its own.
+    let parsed = parse(
+        "module m\nenum Chain { Nil, Cons(Int, Chain) }\nfn len(c: Chain) -> Int {\n    match c {\n        Nil -> 0,\n        Cons(_, rest) -> 1 + len(rest),\n    }\n}",
+    );
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
 }
 
 #[test]

@@ -26,7 +26,10 @@
 //! - `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` — budgets on the
 //!   granted `Model`.
 //! - `<Capability>.<parameter>=<value>` — a capability the module declares may be given
-//!   only that value for that parameter (several, if the flag is repeated).
+//!   only that value for that parameter (several, if the flag is repeated; a comma is
+//!   part of the value, since a value is compared exactly).
+//! - `<Capability>.uses=<n>` — a capability the module declares may be used for at most
+//!   this many operations.
 //!
 //! Grants of a kind accumulate. An entry point that asks for a capability no grant
 //! supplies is refused before it runs ([`ungranted`]).
@@ -97,6 +100,9 @@ pub struct Grants {
     /// capability and parameter, the values it may be given, as written. What kind of
     /// value each is depends on the parameter's declared type, which the run knows.
     pub narrowed: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+    /// The most operations the operator allows a capability the module declares, by
+    /// capability: `Labels.uses=3`. (`uses` is a keyword, so no parameter is named it.)
+    pub uses: BTreeMap<String, u64>,
     /// The grants as written, in order, for reporting what a run ran under.
     pub written: Vec<String>,
 }
@@ -105,8 +111,8 @@ pub struct Grants {
 const FORMS: &str = "`net=<host>`, `net=<host>:<port>`, `net=*`, `fs=<path>`, \
                      `fs.read=<path>`, `fs.write=<path>`, or `model=<provider>/<id>`; or, to \
                      narrow what is granted, `net.methods=<M>,<M>`, `net.requests=<n>`, \
-                     `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>`, or \
-                     `<Capability>.<parameter>=<value>`";
+                     `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>`, \
+                     `<Capability>.<parameter>=<value>`, or `<Capability>.uses=<n>`";
 
 /// An amount of dollars as written, to the billionth, in nanodollars.
 fn nanodollars(written: &str) -> Option<u64> {
@@ -224,6 +230,15 @@ impl Grants {
                 })?);
             }
             _ => match kind.split_once('.') {
+                // A capability the module declares, metered: at most this many of its
+                // operations, whichever they are.
+                Some((capability, "uses"))
+                    if capability.starts_with(|c: char| c.is_ascii_uppercase())
+                        && is_name(capability) =>
+                {
+                    self.uses
+                        .insert(capability.to_string(), count(kind, scope)?);
+                }
                 // A capability the module declares, narrowed by one of its parameters.
                 // Whether the module has one is known when the run starts.
                 Some((capability, parameter))

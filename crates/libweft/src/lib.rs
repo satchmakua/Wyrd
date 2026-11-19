@@ -162,12 +162,14 @@ impl<H: Host> Session<H> {
         let models = &config.grants;
         if !(models.models.is_empty() && models.prices.is_empty() && models.endpoints.is_empty()) {
             return Err(
-                "a session does not broker model calls: a process calls its model itself, and                  that call is the process's own (leave out `--grant model…`)"
+                "a session does not broker model calls: a process calls its model itself, and \
+                 that call is the process's own (leave out `--grant model…`)"
                     .to_string(),
             );
         }
-        // Nor has it a capability a program declares, to narrow by argument.
-        if let Some(capability) = config.grants.narrowed.keys().next() {
+        // Nor has it a capability a program declares, to narrow by argument or meter.
+        let grants = &config.grants;
+        if let Some(capability) = grants.narrowed.keys().chain(grants.uses.keys()).next() {
             return Err(format!(
                 "`--grant {capability}.…` narrows a capability a program declares, and a \
                  session has none"

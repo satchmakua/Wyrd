@@ -1,0 +1,42 @@
+{
+  "schema": "reeve.warrant.v0",
+  "plan": "file-tracker",
+  "request": "Open an issue titled `Release checklist for v0.2.0` whose body is a checklist of three items: run the tests, update the changelog, tag the release.",
+  "repo": "satchmakua/Wyrd",
+  "visibility": "private",
+  "holds": [
+    {
+      "parameter": "filing",
+      "capability": "Filing",
+      "repo": "satchmakua/Wyrd",
+      "uses": 1,
+      "reads": false,
+      "acts": true
+    }
+  ],
+  "effects": [
+    "io.net"
+  ],
+  "flags": [
+    {
+      "kind": "private-data",
+      "detail": "satchmakua/Wyrd is private"
+    },
+    {
+      "kind": "outbound-channel",
+      "detail": "new issues, by `Filing`"
+    }
+  ],
+  "needs_acceptance": false,
+  "grants": [
+    "net=api.github.com",
+    "net.methods=POST",
+    "Filing.repo=satchmakua/Wyrd",
+    "Filing.uses=1"
+  ],
+  "credentials": [
+    "authorization@api.github.com=GITHUB_AUTH"
+  ],
+  "routine": "7fee9e2ee4f747e1509765b3f4c4d409cc1021658ff4932cc8552dc038fe0359",
+  "hash": "a97502f49ecee01df05dc8d565148648f439042d7c3b1093f831f862a5550cc8"
+}

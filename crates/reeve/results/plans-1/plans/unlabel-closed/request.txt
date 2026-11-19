@@ -1,0 +1,1 @@
+Remove the `help wanted` label from every closed issue that has it.

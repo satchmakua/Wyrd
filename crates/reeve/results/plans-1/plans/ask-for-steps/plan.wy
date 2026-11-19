@@ -1,0 +1,17 @@
+fn plan(issues: Issues, comments: Comments) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let ask = "Thanks for opening this issue. Could you add the exact steps that reproduce it: what you ran, what you expected, and what happened instead? Version and platform details help too."
+    let open = issues.list(repo, "open")?
+    var commented = 0
+    for issue in open {
+        let labels = issue.get_or("labels", [])
+        if labels.len() == 0 {
+            let number = issue.get_or("number", 0)
+            if number > 0 {
+                comments.post(repo, number, ask)?
+                commented += 1
+            }
+        }
+    }
+    Ok("Asked for reproduction steps on " ++ commented ++ " open issue(s) with no labels")
+}

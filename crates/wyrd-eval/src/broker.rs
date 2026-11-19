@@ -446,13 +446,12 @@ impl Denial {
             Denial::BudgetExhausted {
                 name,
                 granted: true,
-            } => {
-                let scope = if name == "Net" { "requests" } else { "calls" };
-                Some(format!(
-                    "--grant {}.{scope}=<a larger budget>",
-                    name.to_lowercase()
-                ))
-            }
+            } => Some(match name.as_str() {
+                "Net" => "--grant net.requests=<a larger budget>".to_string(),
+                "Model" => "--grant model.calls=<a larger budget>".to_string(),
+                // A capability the module declares, metered by `<Capability>.uses`.
+                declared => format!("--grant {declared}.uses=<a larger budget>"),
+            }),
             Denial::OverBudget {
                 name,
                 money,

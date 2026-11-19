@@ -1,0 +1,10 @@
+fn plan(filing: Filing) -> Result uses { io.net } {
+    let title = "Release checklist for v0.2.0"
+    let body = [
+        "- [ ] Run the tests",
+        "- [ ] Update the changelog",
+        "- [ ] Tag the release",
+    ].join("\n")
+    let opened = filing.open("satchmakua/Wyrd", title, body)?
+    Ok("Opened issue #" ++ opened.get_or("number", 0) ++ ": " ++ title)
+}
