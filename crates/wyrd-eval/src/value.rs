@@ -500,6 +500,14 @@ pub enum EvalError {
     /// that never ends, and the budget alone cannot tell which.
     #[error("the run used its whole budget of {0} evaluation steps")]
     StepLimit(u64),
+    /// A run's budget of steps was used up in compiled code, which counts a step at
+    /// each call and each turn of a loop: coarser than the interpreter's count, so the
+    /// same budget allows more work.
+    #[error(
+        "the run used its whole budget of {0} steps in compiled code, which counts a step \
+         at each call and each turn of a loop"
+    )]
+    NativeStepLimit(u64),
     #[error("call stack deeper than {0} frames")]
     StackOverflow(usize),
     #[error("evaluation nested too deeply for the interpreter's stack (at call depth {0})")]
@@ -649,6 +657,7 @@ impl EvalError {
             EvalError::Arity { .. } => codes::ARITY_AT_RUN_TIME,
             EvalError::NoMatchingArm => codes::NO_MATCHING_ARM,
             EvalError::StepLimit(_)
+            | EvalError::NativeStepLimit(_)
             | EvalError::StackOverflow(_)
             | EvalError::StackExhausted(_) => codes::RUN_LIMIT,
             EvalError::Denied { .. } => codes::DENIED_AT_RUN_TIME,

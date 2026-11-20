@@ -120,6 +120,18 @@ fn metering_is_consumed_and_then_denies() {
     );
     let message = denial(&src);
     assert!(message.contains("budget"), "got: {message}");
+    // The budget is the program's own, so the refusal carries the edit that raises it
+    // to the least that allows the use refused (§6.3), and applied, the run finishes.
+    let failure = run(&src).expect_err("over budget");
+    let repair = failure.repair.as_deref().expect("a repair");
+    assert_eq!(
+        repair.description,
+        "raise the budget this program set from 1 to 2, the least that allows this use"
+    );
+    let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+    assert_eq!(&src[start..end], "1");
+    let fixed = format!("{}{}{}", &src[..start], repair.replacement, &src[end..]);
+    assert!(run(&fixed).is_ok(), "{fixed}");
 }
 
 #[test]

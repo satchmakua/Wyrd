@@ -163,7 +163,7 @@
       "source": "module m\nfn total(xs: List) -> Int {\n    let mut sum = 0\n    for x in xs { sum += x }\n    sum\n}\nfn main() -> Int { total([1, 2, 3]) }"
     },
     {
-      "category": "habits",
+      "category": "control",
       "expected": "4",
       "kind": "repair",
       "name": "fat-arrow",
@@ -315,14 +315,14 @@
       "source": "module m\nfn total(xs: List) -> Int {\n    match xs {\n        Nil -> 0,\n        Cons(x, rest) -> x + total(rest),\n    }\n}\nfn main() -> Int { total([1, 2, 3]) }"
     },
     {
-      "category": "habits",
+      "category": "control",
       "expected": "[2, 4, 6]",
       "kind": "repair",
       "name": "arrow-literal",
       "source": "module m\nfn doubled(xs: List) -> List { xs.map(fn(x) => x * 2) }\nfn main() -> List { doubled([1, 2, 3]) }"
     },
     {
-      "category": "habits",
+      "category": "control",
       "expected": "[\"a!\", \"b!\"]",
       "kind": "repair",
       "name": "typed-arrow-literal",
@@ -522,6 +522,34 @@
       "kind": "repair",
       "name": "get-with-default-unseen",
       "source": "module m\nfn bump(counts, word: Str) -> Int { counts.get(word, 0) + 1 }\nfn main() -> Int { bump(Map.from([[\"a\", 1]]), \"b\") }"
+    },
+    {
+      "category": "habits",
+      "expected": "6",
+      "kind": "repair",
+      "name": "koka-handler",
+      "source": "module m\nfn roll() -> Int uses { random } { random.next_int(6) + 1 }\nfn fixed() -> Int uses { random } {\n    handle roll() with random {\n        next_int(_) -> resume(2)\n    }\n}\nfn main() -> Int uses { random } { fixed() + fixed() }"
+    },
+    {
+      "category": "habits",
+      "expected": "[1, 4, 9, 16]",
+      "kind": "repair",
+      "name": "inclusive-range",
+      "source": "module m\nfn squares(n: Int) -> List { (1..=n).map(fn(i) { i * i }) }\nfn main() -> List { squares(4) }"
+    },
+    {
+      "category": "habits",
+      "expected": "10",
+      "kind": "repair",
+      "name": "exclusive-range",
+      "source": "module m\nfn total(n: Int) -> Int {\n    var sum = 0\n    for i in 0..n { sum += i }\n    sum\n}\nfn main() -> Int { total(5) }"
+    },
+    {
+      "category": "capabilities",
+      "expected": "[3, 3, 3]",
+      "kind": "repair",
+      "name": "own-budget",
+      "source": "module m\ncapability Weather {\n    fn temperature(self, site: Str) -> Int uses { io.net }\n}\nfn readings(weather: Weather, sites: List) -> List uses { io.net } {\n    let few = weather.metered(2)\n    var found = []\n    for site in sites { found.push(few.temperature(site)) }\n    found\n}\nfn main(weather: Weather) -> List uses { io.net } {\n    handle readings(weather, [\"PDX\", \"SEA\", \"BOS\"]) {\n        Weather.temperature(site) -> resume(site.len())\n    }\n}"
     },
     {
       "category": "control",

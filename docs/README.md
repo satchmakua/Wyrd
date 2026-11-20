@@ -28,7 +28,7 @@ prior one to `archive/`, and update the pointer here and in `DESIGN.md`.
 
 | Doc | What's in it |
 |---|---|
-| [`reeve.md`](reeve.md) | Reeve, the first application to be built on Wyrd: an agent that acts in a person's accounts under a warrant they approve, previews exactly what it will do, and keeps a replayable account. Specified, not built (ROADMAP M15–M18). |
+| [`reeve.md`](reeve.md) | Reeve, the first application built on Wyrd: an agent that acts in a person's accounts under a warrant they approve, previews exactly what it will do, and keeps a replayable account. Built through ROADMAP M15–M18 (`crates/reeve`). |
 
 ## Architecture Decision Records
 

@@ -38,7 +38,7 @@ impl Parsed {
     }
 
     /// Whether the tree is whole: nothing in it was patched around. A habit the parser
-    /// read as the Wyrd form it means (`W0104`: `let mut`, `=>`, `xs[i]`, a `;`, …) leaves
+    /// read as the Wyrd form it means (`W0104`: `let mut`, `xs[i]`, `a..b`, a `;`, …) leaves
     /// the tree the repaired program would have, so the checker can judge it in the same
     /// pass — and whoever is repairing hears about everything at once, not one
     /// diagnostic a round. Any other parse diagnostic means recovery filled a gap, and
@@ -334,25 +334,11 @@ impl Parser<'_> {
         self.bump();
     }
 
-    /// The arrow of a `match` or `handle` arm. Rust's and JavaScript's `=>` is reported
-    /// once and read as the `->` Wyrd writes, so the arm parses normally.
+    /// The arrow of a `match` or `handle` arm: `->`, or `=>`, which is the same arrow
+    /// (ADR-0016). Both are read into the same tree, and `wyrd fmt` writes `->`.
     fn arm_arrow(&mut self) {
-        let next = self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].span;
-        if self.at(&TokenKind::Eq)
-            && matches!(self.peek2(), TokenKind::Gt)
-            && self.cur_span().end == next.start
-        {
-            let span = join(self.cur_span(), next);
-            self.bump();
-            self.bump();
-            self.diagnostics.push(
-                Diagnostic::error(
-                    codes::FOREIGN_SYNTAX,
-                    "an arm's arrow is `->` in Wyrd, not `=>`",
-                    span,
-                )
-                .with_repair("write `->`", span, "->"),
-            );
+        if self.fat_arrow_at(0) {
+            self.bump_fat_arrow();
             return;
         }
         self.expect(&TokenKind::Arrow);
@@ -1105,6 +1091,15 @@ impl Parser<'_> {
         }
         loop {
             match self.peek() {
+                // Rust's `a..b` and `a..=b`. Like Rust's, a range takes the whole of
+                // what stands on either side of it, so it is read only where nothing
+                // tighter is being parsed: an operand stops before it.
+                TokenKind::Dot if self.range_follows() => {
+                    if min_bp > 0 {
+                        break;
+                    }
+                    lhs = self.range(lhs, start);
+                }
                 // Postfix operators bind tighter than any infix operator.
                 TokenKind::Dot | TokenKind::ColonColon => {
                     self.path_separator();
@@ -1200,6 +1195,120 @@ impl Parser<'_> {
                 "",
             ),
         );
+    }
+
+    /// Whether `..` or `..=` begins here, two dots against each other with something
+    /// after them that could be the range's end. An open range, `a..`, is not read.
+    fn range_follows(&self) -> bool {
+        let at = |k: usize| &self.tokens[(self.pos + k).min(self.tokens.len() - 1)];
+        let touching = |k: usize| at(k).span.end == at(k + 1).span.start;
+        if !matches!(at(1).kind, TokenKind::Dot) || !touching(0) {
+            return false;
+        }
+        let end = if matches!(at(2).kind, TokenKind::Eq) && touching(1) {
+            3
+        } else {
+            2
+        };
+        !matches!(
+            at(end).kind,
+            TokenKind::Dot
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::Comma
+                | TokenKind::Eof
+        )
+    }
+
+    /// Rust's `a..b` and `a..=b`: Wyrd counts with `range(a, b)`, from `a` up to `b`
+    /// and stopping before it. Read as that call — `a..=b` as `range(a, b + 1)` — and
+    /// reported once, with the call as the repair.
+    fn range(&mut self, low: Expr, start: Span) -> Expr {
+        self.bump(); // `.`
+        self.bump(); // `.`
+        let inclusive = self.at(&TokenKind::Eq) && self.cur_span().start == self.prev_span().end;
+        if inclusive {
+            self.bump(); // `=`
+        }
+        let end = self.expr_bp(1);
+        let span = join(start, self.prev_span());
+        let (high, high_text) = if inclusive {
+            self.one_past(end)
+        } else {
+            let text = self.text(end.span()).to_string();
+            (end, text)
+        };
+        let text = format!("range({}, {high_text})", self.text(low.span()));
+        let message = if inclusive {
+            "Wyrd has no `..=` ranges: `range(a, b + 1)` counts from `a` through `b`"
+        } else {
+            "Wyrd has no `..` ranges: `range(a, b)` counts from `a` up to `b` and stops before it"
+        };
+        self.diagnostics.push(
+            Diagnostic::error(codes::FOREIGN_SYNTAX, message, span).with_repair(
+                format!("write `{text}`"),
+                span,
+                text,
+            ),
+        );
+        let arg = |value: Expr| Arg {
+            name: None,
+            span: value.span(),
+            value,
+        };
+        Expr::Call {
+            callee: Box::new(Expr::Name {
+                ident: Ident {
+                    text: "range".to_string(),
+                    span,
+                },
+                span,
+            }),
+            args: vec![arg(low), arg(high)],
+            span,
+        }
+    }
+
+    /// `end + 1`, as a tree and as the text a repair writes: a whole number written out
+    /// is counted on (`10` → `11`), and anything looser than `+` is parenthesized.
+    fn one_past(&self, end: Expr) -> (Expr, String) {
+        let span = end.span();
+        if let Expr::Lit {
+            value: Lit::Int { text },
+            ..
+        } = &end
+        {
+            if let Some(next) = text.parse::<i64>().ok().and_then(|n| n.checked_add(1)) {
+                let text = next.to_string();
+                let lit = Expr::Lit {
+                    value: Lit::Int { text: text.clone() },
+                    span,
+                };
+                return (lit, text);
+            }
+        }
+        let written = self.text(span);
+        let loose = end.is_block_like()
+            || matches!(&end, Expr::Binary { op, .. } if op.binding_power() < BinOp::Add.binding_power());
+        let text = if loose {
+            format!("({written}) + 1")
+        } else {
+            format!("{written} + 1")
+        };
+        let one = Expr::Lit {
+            value: Lit::Int {
+                text: "1".to_string(),
+            },
+            span: Span::new(span.end as usize, span.end as usize),
+        };
+        let sum = Expr::Binary {
+            op: BinOp::Add,
+            lhs: Box::new(end),
+            rhs: Box::new(one),
+            span,
+        };
+        (sum, text)
     }
 
     /// `xs[i]`: Wyrd has no indexing; `get` answers `Some(item)` or `None`. Read as
@@ -1311,7 +1420,7 @@ impl Parser<'_> {
             TokenKind::Ident(_) if self.fat_arrow_at(1) => {
                 let param = self.param();
                 self.bump_fat_arrow();
-                self.foreign_closure(span, vec![param], Head::default(), "an arrow function")
+                self.foreign_closure(span, vec![param], "an arrow function")
             }
             TokenKind::LParen if self.arrow_params_follow() => {
                 self.bump(); // `(`
@@ -1324,7 +1433,7 @@ impl Parser<'_> {
                 }
                 self.expect(&TokenKind::RParen);
                 self.bump_fat_arrow();
-                self.foreign_closure(span, params, Head::default(), "an arrow function")
+                self.foreign_closure(span, params, "an arrow function")
             }
             _ => return None,
         };
@@ -1468,18 +1577,15 @@ impl Parser<'_> {
         } else {
             (Vec::new(), None)
         };
-        // `fn(x) => x * 2`, `fn(x: Int) -> Int => x * 2`: a literal's body is a block,
-        // not an arrow and an expression. What the literal declares is kept.
-        if self.fat_arrow_at(0) {
+        // `fn(x) => x * 2`, `fn(x: Int) -> Int => x * 2`: `=>` and an expression is the
+        // block `{ x * 2 }`, read into the same tree (ADR-0016). Another language's
+        // literal without `fn` is still a habit (`foreign_closure`).
+        let body = if self.fat_arrow_at(0) {
             self.bump_fat_arrow();
-            let head = Head {
-                ret,
-                uses,
-                uses_span,
-            };
-            return self.foreign_closure(start, params, head, "a literal with an `=>` body");
-        }
-        let body = self.block();
+            self.arrow_body()
+        } else {
+            self.block()
+        };
         Expr::Closure {
             params,
             ret,
@@ -1540,7 +1646,7 @@ impl Parser<'_> {
         } else {
             self.bump(); // `||`: no parameters
         }
-        self.foreign_closure(start, params, Head::default(), "a Rust closure")
+        self.foreign_closure(start, params, "a Rust closure")
     }
 
     /// Python's `lambda x, y: body`.
@@ -1561,30 +1667,21 @@ impl Parser<'_> {
             }
         }
         self.expect(&TokenKind::Colon);
-        self.foreign_closure(start, params, Head::default(), "a Python lambda")
+        self.foreign_closure(start, params, "a Python lambda")
     }
 
-    /// Another language's function literal, its parameters and anything it declares
-    /// already read: read its body — a block, or a single expression — and build the
-    /// Wyrd literal it means, `fn(x) { … }`. Reported once, with that canonical text as
-    /// the repair, so nothing after it cascades.
-    fn foreign_closure(&mut self, start: Span, params: Vec<Param>, head: Head, form: &str) -> Expr {
-        let body = if self.at(&TokenKind::LBrace) {
-            self.block()
-        } else {
-            let tail = self.expr();
-            Block {
-                stmts: Vec::new(),
-                span: tail.span(),
-                tail: Some(Box::new(tail)),
-            }
-        };
+    /// Another language's function literal, its parameters already read: read its body
+    /// — a block, or a single expression — and build the Wyrd literal it means,
+    /// `fn(x) { … }`. Reported once, with that canonical text as the repair, so nothing
+    /// after it cascades.
+    fn foreign_closure(&mut self, start: Span, params: Vec<Param>, form: &str) -> Expr {
+        let body = self.arrow_body();
         let span = join(start, self.prev_span());
         let closure = Expr::Closure {
             params,
-            ret: head.ret,
-            uses: head.uses,
-            uses_span: head.uses_span,
+            ret: None,
+            uses: Vec::new(),
+            uses_span: None,
             body,
             span,
         };
@@ -1604,6 +1701,20 @@ impl Parser<'_> {
             .with_repair(description, span, written),
         );
         closure
+    }
+
+    /// What follows a literal's arrow: a block, or one expression, which is the block
+    /// whose value it is.
+    fn arrow_body(&mut self) -> Block {
+        if self.at(&TokenKind::LBrace) {
+            return self.block();
+        }
+        let tail = self.expr();
+        Block {
+            stmts: Vec::new(),
+            span: tail.span(),
+            tail: Some(Box::new(tail)),
+        }
     }
 
     /// `fn helper(x) { … }` inside a body. Wyrd has no nested named functions; the same
@@ -1973,13 +2084,22 @@ impl Parser<'_> {
         let start = self.cur_span();
         self.bump(); // `handle`
         let body = Box::new(self.expr_no_struct());
-        self.handle_with();
+        let named = self.handle_with();
+        let open = self.cur_span();
         self.expect(&TokenKind::LBrace);
         let mut arms = Vec::new();
+        // Where each arm that names no effect starts, for Koka's form.
+        let mut unqualified = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let before = self.pos;
             let a_start = self.cur_span();
-            let operation = self.dotted_path();
+            let mut operation = self.dotted_path();
+            if let Some(effect) = named.as_ref().map(|named| &named.effect) {
+                if operation.segments.len() == 1 {
+                    unqualified.push(operation.span.start as usize);
+                    operation.segments.insert(0, effect.clone());
+                }
+            }
             let mut params = Vec::new();
             if self.eat(&TokenKind::LParen) {
                 params = self.ident_list(&TokenKind::RParen);
@@ -1999,6 +2119,9 @@ impl Parser<'_> {
             }
         }
         self.expect(&TokenKind::RBrace);
+        if let Some(named) = named {
+            self.effect_named_once(&named, open, &unqualified);
+        }
         Expr::Handle {
             body,
             arms,
@@ -2006,24 +2129,90 @@ impl Parser<'_> {
         }
     }
 
-    /// `handle e with { … }`, as OCaml and Koka write a handler: Wyrd's arms follow the
-    /// expression handled directly. The `with` is reported, and its removal is the
-    /// repair, so the arms after it parse as arms rather than cascading.
-    fn handle_with(&mut self) {
+    /// `handle e with { … }`, as OCaml writes a handler, and `handle e with random { … }`,
+    /// as Koka does: Wyrd's arms follow the expression handled directly. OCaml's `with`
+    /// is reported here, its removal the repair, so the arms after it parse as arms
+    /// rather than cascading. Koka's also names the effect, once, for arms that leave
+    /// their operations unqualified: that is returned, and reported once the arms are
+    /// read ([`Self::effect_named_once`]).
+    fn handle_with(&mut self) -> Option<NamedEffect> {
         let is_with = matches!(self.peek(), TokenKind::Ident(text) if text == "with");
-        if !is_with || !matches!(self.peek2(), TokenKind::LBrace) {
-            return;
+        if !is_with {
+            return None;
         }
         let word = self.cur_span();
         let from = self.prev_span().end as usize;
-        self.bump(); // `with`
+        match (self.peek2(), self.peek3()) {
+            (TokenKind::LBrace, _) => {
+                self.bump(); // `with`
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        codes::FOREIGN_SYNTAX,
+                        "a `handle` in Wyrd has no `with`: its arms follow the expression it \
+                         handles",
+                        word,
+                    )
+                    .with_repair(
+                        "remove `with`",
+                        Span::new(from, word.end as usize),
+                        "",
+                    ),
+                );
+                None
+            }
+            (TokenKind::Ident(_), TokenKind::LBrace) => {
+                self.bump(); // `with`
+                let effect = self.ident();
+                Some(NamedEffect { effect, from })
+            }
+            _ => None,
+        }
+    }
+
+    /// Koka's handler, `handle e with random { next_int(n) -> … }`, read as Wyrd's:
+    /// each arm names its effect, `random.next_int(n) -> …`, and there is no `with`.
+    /// One diagnostic, whose repair rewrites the arms with the effect named in each —
+    /// the program's own text otherwise — so nothing in them cascades.
+    fn effect_named_once(&mut self, named: &NamedEffect, open: Span, unqualified: &[usize]) {
+        let close = self.prev_span().end as usize;
+        let effect = &named.effect.text;
+        let mut arms = String::from(" ");
+        let mut at = open.start as usize;
+        for &start in unqualified {
+            arms.push_str(self.source.get(at..start).unwrap_or_default());
+            arms.push_str(effect);
+            arms.push('.');
+            at = start;
+        }
+        arms.push_str(self.source.get(at..close).unwrap_or_default());
+        let span = Span::new(named.from, close);
+        let written = join(Span::new(named.from, named.from), named.effect.span);
+        // The first arm that names no effect, as the example: `random.next_int(…)`.
+        let op: String = unqualified
+            .first()
+            .and_then(|&start| self.source.get(start..))
+            .map_or_else(
+                || "op".to_string(),
+                |rest| {
+                    rest.chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .collect()
+                },
+            );
         self.diagnostics.push(
             Diagnostic::error(
                 codes::FOREIGN_SYNTAX,
-                "a `handle` in Wyrd has no `with`: its arms follow the expression it handles",
-                word,
+                format!(
+                    "a `handle` in Wyrd names the effect in each arm, `{effect}.{op}(…) -> …`, \
+                     and has no `with`"
+                ),
+                written,
             )
-            .with_repair("remove `with`", Span::new(from, word.end as usize), ""),
+            .with_repair(
+                format!("remove `with {effect}` and name `{effect}` in each arm"),
+                span,
+                arms,
+            ),
         );
     }
 
@@ -2347,14 +2536,11 @@ fn assign_op(kind: &TokenKind) -> Option<AssignOp> {
     }
 }
 
-/// What a function literal declares before its body: a result, a row. Another
-/// language's literal declares neither; `fn(x: Int) -> Int => …` declares both, and
-/// the literal it is read as keeps them.
-#[derive(Default)]
-struct Head {
-    ret: Option<Type>,
-    uses: Vec<Path>,
-    uses_span: Option<Span>,
+/// The effect a Koka handler names once, after its `with`, and where the text from the
+/// handled expression's end to the arms begins.
+struct NamedEffect {
+    effect: Ident,
+    from: usize,
 }
 
 /// Another language's list pattern: the names it binds to the first items (`None`

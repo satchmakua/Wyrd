@@ -1,0 +1,33 @@
+[package]
+name = "wyrd-native"
+description = "Native code for Wyrd: a module's pure functions compiled with Cranelift"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-syntax.workspace = true
+wyrd-eval.workspace = true
+wyrd-check.workspace = true
+serde.workspace = true
+cranelift-codegen = "0.136"
+cranelift-frontend = "0.136"
+cranelift-jit = "0.136"
+cranelift-module = "0.136"
+cranelift-native = "0.136"
+
+# The workspace forbids `unsafe`. Running compiled code needs it in two places — the call
+# through the pointer Cranelift hands back, and the runtime's read of the frame compiled
+# code passes it, to find the call's heap — so this crate denies it instead, and those two
+# functions allow it, each with its obligations written beside it.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

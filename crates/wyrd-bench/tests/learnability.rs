@@ -35,6 +35,56 @@ fn export() {
     println!("{}", serde_json::to_string_pretty(&tasks).unwrap());
 }
 
+/// The card names every method and function the compiler's repairs reach for. With the
+/// card, a model avoids what it does not list, even where a diagnostic names it: the
+/// fourth measurement's audit found `skip`, `is_none`, a map's `len`, and `to_str`
+/// written around rather than used.
+#[test]
+fn the_card_names_what_the_repairs_reach_for() {
+    use wyrd_check::{habits, prelude};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bench/learnability-card.md");
+    let card = std::fs::read_to_string(path).expect("the card");
+    let named = |name: &str| {
+        card.contains(&format!("`{name}`"))
+            || card.contains(&format!("`{name}("))
+            || card.contains(&format!(".{name}("))
+    };
+    let mut reach: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for table in [habits::NAMES, habits::FUNCTIONS_AS_METHODS, habits::METHODS] {
+        reach.extend(table.iter().map(|alias| alias.wyrd));
+    }
+    reach.extend(habits::KIND_METHODS.iter().map(|(_, alias)| alias.wyrd));
+    reach.extend(
+        habits::FUNCTIONS_AS_CALLS
+            .iter()
+            .map(|(_, method, _)| *method),
+    );
+    reach.extend(habits::ARITIES.iter().map(|(_, _, method)| *method));
+    reach.extend(["sort", "reverse"].into_iter().filter_map(habits::copying));
+    // And what the type checker's repairs and the parser's write: `.unwrap()` and
+    // `.unwrap_or(…)` for an `Option`, a conversion, a test, a count.
+    reach.extend([
+        "unwrap",
+        "unwrap_or",
+        "is_some",
+        "is_empty",
+        "to_float",
+        "to_str",
+        "range",
+        "get",
+        "skip",
+    ]);
+    let missing: Vec<&str> = reach
+        .into_iter()
+        .filter(|name| prelude::is_method(name) || prelude::function(name).is_some())
+        .filter(|name| !named(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the card does not name {missing:?}, which a repair reaches for"
+    );
+}
+
 fn suite() -> Vec<Json> {
     let text = std::fs::read_to_string(suite_path()).expect("the suite file");
     let suite: Json = serde_json::from_str(&text).expect("the suite is JSON");

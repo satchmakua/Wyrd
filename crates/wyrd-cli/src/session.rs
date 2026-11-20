@@ -259,6 +259,7 @@ fn outcome_of(ending: &Ending, calls: u64) -> Result<Run, RuntimeError> {
                 .map_or(wyrd_eval::Value::Unit, wyrd_eval::Value::str),
             output: Vec::new(),
             performances: calls,
+            native: wyrd_eval::NativeStats::default(),
         })
     } else {
         let why = ending

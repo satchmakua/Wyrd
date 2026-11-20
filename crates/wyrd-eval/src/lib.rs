@@ -22,11 +22,13 @@
 //!   runaway recursion yields a diagnostic instead of crashing the toolchain.
 
 pub mod broker;
+pub mod compiled;
 pub mod effects;
 mod extract;
 pub mod grants;
 pub mod host;
 mod ops;
+pub mod pure;
 mod repair;
 mod stdlib;
 mod toolchain;
@@ -49,6 +51,7 @@ use wyrd_syntax::ast::{
 use wyrd_syntax::Span;
 
 pub use broker::{Broker, CapId, Denial};
+pub use compiled::{Compile, Compiled, NativeCall, NativeLimits, NativeOutcome};
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
 pub use host::{
@@ -100,6 +103,10 @@ pub struct RunConfig {
     /// Who the run acts as (§9.5): [`OPERATOR`] unless the operator names a principal.
     /// An entry-point parameter of type `Principal` receives it.
     pub principal: Principal,
+    /// Compile the module's core before the run starts, and call the compiled code for
+    /// the functions in it (M20): `None` interprets everything. Compiled code performs no
+    /// effects, so what the run does in the world — and records — is the same either way.
+    pub compile: Option<Compile>,
 }
 
 /// The principal a run acts as when its operator names none: the person who ran it,
@@ -129,6 +136,7 @@ impl Default for RunConfig {
             env: BTreeMap::new(),
             real_clock: false,
             principal: operator(),
+            compile: None,
         }
     }
 }
@@ -161,6 +169,17 @@ pub struct Run {
     pub output: Vec<String>,
     /// The number of effect performances that reached a handler.
     pub performances: u64,
+    /// How the run's calls of compiled code went, when its core was compiled (M20).
+    pub native: NativeStats,
+}
+
+/// How a run's calls of compiled code went: how many the compiled code finished, and how
+/// many it handed back to the interpreter — an argument it does not take, or a failure the
+/// interpreter reports in full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeStats {
+    pub calls: u64,
+    pub handed_back: u64,
 }
 
 /// Run `entry` in `module` with no world behind it: the program can compute, print,
@@ -225,8 +244,17 @@ fn run_here(
     stack: usize,
     host: &mut (dyn Host + Send),
 ) -> Result<Run, RuntimeError> {
+    let compile = config.compile;
     let mut interp = Interpreter::new(module, config, host);
     interp.stack_budget = stack.saturating_sub(STACK_MARGIN);
+    if let Some(compile) = compile {
+        interp.compiled = Some(compile(module).map_err(|why| {
+            RuntimeError::new(
+                EvalError::Other(format!("compiling the module's core failed: {why}")),
+                module.span,
+            )
+        })?);
+    }
     let outcome = interp
         .root_grants(entry)
         .and_then(|roots| interp.call_named(entry, roots, module.span));
@@ -237,6 +265,7 @@ fn run_here(
                 value,
                 output: interp.output,
                 performances: interp.performances,
+                native: interp.native_stats,
             })
         }
         Err(Flow::Fail(failure)) => failure,
@@ -335,6 +364,12 @@ struct Interpreter<'a> {
     resume_stack: Vec<u32>,
     /// Authority lives here, not in the values that reference it (§9.4).
     broker: Broker,
+    /// Where the program set each budget it metered a capability with, by the
+    /// capability metered: a refusal by one names the edit that raises it (§6.3).
+    meter_sites: HashMap<usize, MeterSites<'a>>,
+    /// The module's core, compiled, when the run was asked to compile it (M20).
+    compiled: Option<Box<dyn Compiled>>,
+    native_stats: NativeStats,
     /// Who is acting: the run's principal at the bottom, each enclosing `as` block's
     /// above it, the innermost on top (§9.5).
     acting: Vec<Principal>,
@@ -426,6 +461,9 @@ impl<'a> Interpreter<'a> {
             next_handler: 0,
             resume_stack: Vec::new(),
             broker: Broker::new(),
+            meter_sites: HashMap::new(),
+            compiled: None,
+            native_stats: NativeStats::default(),
             acting: vec![config.principal.clone()],
             revoked: HashSet::new(),
             rng: SplitMix64::new(config.seed),
@@ -517,6 +555,10 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
+        if let Some(outcome) = self.native_call(name, &args) {
+            self.depth -= 1;
+            return outcome;
+        }
         // A function body sees its parameters and the globals, never the caller's
         // locals: swap in a fresh environment for the duration of the call.
         let frame: Scope = sig
@@ -542,6 +584,49 @@ impl<'a> Interpreter<'a> {
                 span,
             )),
             Err(flow) => Err(flow),
+        }
+    }
+
+    /// A call of a function compiled to native code, in place of interpreting it
+    /// (M20, M20.5): `None` when it was not compiled, or the compiled code hands it back
+    /// to be interpreted — an argument it does not take, or a failure only the
+    /// interpreter reports in full — and the interpreter then runs it as it runs any
+    /// call. Compiled code performs no effects, so nothing it does reaches the broker or
+    /// the host, and nothing happens twice. Its steps are charged to the run's budget,
+    /// and the functions it ran are added to what the next interaction says ran.
+    fn native_call(&mut self, name: &str, args: &[Value]) -> Option<Flowing> {
+        let call = {
+            let compiled = self.compiled.as_ref()?;
+            if !compiled.has(name) {
+                return None;
+            }
+            let limits = NativeLimits {
+                depth: u64::try_from(self.depth).unwrap_or(u64::MAX),
+                depth_limit: u64::try_from(self.config.depth_limit).unwrap_or(u64::MAX),
+                steps: self.config.step_limit.saturating_sub(self.steps),
+            };
+            compiled.call(name, args, limits)
+        };
+        self.steps = self.steps.saturating_add(call.steps);
+        for ran in call.ran {
+            self.ran.insert(Arc::from(ran));
+        }
+        if call.outcome == NativeOutcome::Interpret {
+            self.native_stats.handed_back += 1;
+        } else {
+            self.native_stats.calls += 1;
+        }
+        match call.outcome {
+            NativeOutcome::Value(value) => Some(Ok(value)),
+            // The budget the message names is the run's, not what was left of it.
+            NativeOutcome::Failed(EvalError::NativeStepLimit(_), at) => Some(Err(fail(
+                EvalError::NativeStepLimit(self.config.step_limit),
+                at,
+            ))),
+            NativeOutcome::Failed(error, at) => Some(Err(fail(error, at))),
+            // The interpreter runs it, and meets what the compiled code met, reported in
+            // full: compiled functions perform no effects, so nothing happens twice.
+            NativeOutcome::Interpret => None,
         }
     }
 
@@ -1452,12 +1537,23 @@ impl<'a> Interpreter<'a> {
             "narrow" => Ok(derived(self.narrowed(cap_name, id, args, span)?)),
             "metered" => {
                 let mut budget = 0u64;
-                for value in self.eval_args(args)? {
+                let mut site = None;
+                for (arg, value) in args.iter().zip(self.eval_args(args)?) {
                     if let Value::Int { value } = value {
                         budget = u64::try_from(value).unwrap_or(0);
+                        site = Some(BudgetSite {
+                            written: &arg.value,
+                            given: i128::from(value),
+                        });
                     }
                 }
-                Ok(derived(self.broker.meter(id, budget)))
+                let metered = self.broker.meter(id, budget);
+                let sites = MeterSites {
+                    uses: site,
+                    ..MeterSites::default()
+                };
+                self.meter_sites.insert(metered, sites);
+                Ok(derived(metered))
             }
             "read_only" if is_fs => Ok(derived(self.broker.read_only(id))),
             "revoke" => {
@@ -1604,14 +1700,23 @@ impl<'a> Interpreter<'a> {
     fn model_metered(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
         let values = self.eval_args(args)?;
         let (mut calls, mut tokens, mut money) = (None, None, None);
+        let mut sites = MeterSites::default();
         for (arg, value) in args.iter().zip(&values) {
             let name = arg.name.as_ref().map(|name| name.text.as_str());
+            let site = |given: i128| {
+                Some(BudgetSite {
+                    written: &arg.value,
+                    given,
+                })
+            };
             match (name, value) {
                 (Some("calls"), Value::Int { value }) => {
                     calls = Some(u64::try_from(*value).unwrap_or(0));
+                    sites.uses = site(i128::from(*value));
                 }
                 (Some("tokens"), Value::Int { value }) => {
                     tokens = Some(u64::try_from(*value).unwrap_or(0));
+                    sites.tokens = site(i128::from(*value));
                 }
                 (Some("usd"), Value::Int { value }) => {
                     money = Some(
@@ -1619,9 +1724,11 @@ impl<'a> Interpreter<'a> {
                             .unwrap_or(0)
                             .saturating_mul(1_000_000_000),
                     );
+                    sites.money = site(i128::from(*value) * 1_000_000_000);
                 }
                 (Some("usd"), Value::Float { value }) => {
                     money = Some(nanodollars(*value));
+                    sites.money = site(signed_nanodollars(*value));
                 }
                 _ => {
                     return Err(other(
@@ -1632,7 +1739,9 @@ impl<'a> Interpreter<'a> {
                 }
             }
         }
-        Ok(self.broker.meter_spend(id, calls, tokens, money))
+        let metered = self.broker.meter_spend(id, calls, tokens, money);
+        self.meter_sites.insert(metered, sites);
+        Ok(metered)
     }
 
     /// The principal acting now.
@@ -1759,9 +1868,83 @@ impl<'a> Interpreter<'a> {
     /// denial is not an error value a program can catch and work around: a program
     /// reaching past its grant is outside what it was written to assume (§9.7).
     fn authorize(&mut self, id: usize, access: Access, span: Span) -> Result<(), Flow> {
-        self.broker
-            .authorize(id, access)
-            .map_err(|denial| denied(&denial, span))
+        let outcome = self.broker.authorize(id, access);
+        outcome.map_err(|denial| self.refused(&denial, span))
+    }
+
+    /// A refusal by the broker, as the failure that stops the run. Where the budget
+    /// that refused is one the program set itself, the failure carries the edit that
+    /// raises it to the least that admits what was refused (§6.3): one more use, or
+    /// what the call could take beyond what was left. A budget the operator set is
+    /// theirs to raise, and the refusal names the flag instead.
+    fn refused(&self, denial: &broker::Denial, span: Span) -> Flow {
+        let failure = refusal(denial, span);
+        match self.raised_budget(denial) {
+            Some(raise) => Flow::Fail(failure.with_repair(
+                raise.description,
+                raise.written.span(),
+                raise.replacement,
+            )),
+            None => Flow::Fail(failure),
+        }
+    }
+
+    /// The edit that raises the program's own budget a refusal names, if it is one.
+    fn raised_budget(&self, denial: &broker::Denial) -> Option<RaisedBudget<'a>> {
+        let (at, granted) = match denial {
+            broker::Denial::BudgetExhausted { at, granted, .. }
+            | broker::Denial::OverBudget { at, granted, .. } => (*at, *granted),
+            _ => return None,
+        };
+        if granted {
+            return None;
+        }
+        let sites = self.meter_sites.get(&at)?;
+        let had = self.broker.metered_with(at);
+        let count = |n: i128| n.to_string();
+        match denial {
+            broker::Denial::BudgetExhausted { .. } => {
+                let site = sites.uses?;
+                let had = had.uses?;
+                let raised = had.checked_add(1)?;
+                Some(RaisedBudget {
+                    description: format!(
+                        "raise the budget this program set from {had} to {raised}, the least \
+                         that allows this use"
+                    ),
+                    written: site.written,
+                    replacement: site.raised_to(raised, &count),
+                })
+            }
+            broker::Denial::OverBudget {
+                money, needs, left, ..
+            } => {
+                let short = needs.checked_sub(*left)?;
+                let (site, had, text): (BudgetSite<'a>, u64, &dyn Fn(i128) -> String) = if *money {
+                    (sites.money?, had.nanodollars?, &dollars_written)
+                } else {
+                    (sites.tokens?, had.tokens?, &count)
+                };
+                let raised = had.checked_add(short)?;
+                let (from, to) = if *money {
+                    (
+                        crate::host::dollars(had),
+                        crate::host::dollars(raised.saturating_add(999)),
+                    )
+                } else {
+                    (format!("{had} tokens"), format!("{raised} tokens"))
+                };
+                Some(RaisedBudget {
+                    description: format!(
+                        "raise the budget this program set from {from} to {to}, the least \
+                         that covers this call"
+                    ),
+                    written: site.written,
+                    replacement: site.raised_to(raised, text),
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Ask the broker without spending budget: the check made before anything
@@ -2017,8 +2200,10 @@ impl<'a> Interpreter<'a> {
 
         // Which model: the one every limit on the chain names. The program chooses by
         // narrowing and the operator by granting, never an argument of the call.
-        let refused = |denial: broker::Denial| denied(&denial, span);
-        let model = self.broker.model_for(id).map_err(refused)?;
+        let model = self
+            .broker
+            .model_for(id)
+            .map_err(|denial| denied(&denial, span))?;
         let Some((provider, name)) = model.split_once('/') else {
             return Err(other(
                 format!("`{model}` is not a model: one is written provider/id"),
@@ -2038,9 +2223,8 @@ impl<'a> Interpreter<'a> {
             .saturating_add(MODEL_FRAMING_TOKENS);
         let most = most_in.saturating_add(max_tokens);
         let most_cost = price.map(|price| price.of(most_in, max_tokens));
-        self.broker
-            .admit(id, &model, most, most_cost)
-            .map_err(refused)?;
+        let admitted = self.broker.admit(id, &model, most, most_cost);
+        admitted.map_err(|denial| self.refused(&denial, span))?;
         self.authorize(id, Access::Model { id: &model }, span)?;
         if self.has_handler(path) {
             return self.perform(path, values, span);
@@ -2981,7 +3165,12 @@ fn body_of(path: &str, value: Option<&Value>, span: Span) -> Result<(String, boo
 /// that would permit it where the operator's grant is what refused, and the limit as
 /// data.
 fn denied(denial: &broker::Denial, span: Span) -> Flow {
-    fail(
+    Flow::Fail(refusal(denial, span))
+}
+
+/// A refusal by the broker as a runtime error, with no repair yet.
+fn refusal(denial: &broker::Denial, span: Span) -> RuntimeError {
+    RuntimeError::new(
         EvalError::Denied {
             message: denial.to_string(),
             grant: denial.grant_flag(),
@@ -2989,6 +3178,80 @@ fn denied(denial: &broker::Denial, span: Span) -> Flow {
         },
         span,
     )
+}
+
+/// Where a program gave one of a capability's budgets: the argument as written, and
+/// what it came to, in uses or tokens, or in nanodollars for money.
+#[derive(Clone, Copy)]
+struct BudgetSite<'a> {
+    written: &'a Expr,
+    given: i128,
+}
+
+impl BudgetSite<'_> {
+    /// The argument, rewritten to come to `raised`: the number itself where a number
+    /// was written, and otherwise what was written plus the difference, so a budget
+    /// the program computes is still computed.
+    fn raised_to(&self, raised: u64, text: &dyn Fn(i128) -> String) -> String {
+        let number = |expr: &Expr| matches!(expr, Expr::Lit { .. });
+        let written = match self.written {
+            Expr::Unary {
+                op: wyrd_syntax::ast::UnOp::Neg,
+                expr,
+                ..
+            } if number(expr) => return text(raised.into()),
+            expr if number(expr) => return text(raised.into()),
+            expr => wyrd_syntax::format::format_expression(expr, 0),
+        };
+        let more = text(i128::from(raised) - self.given);
+        if matches!(
+            self.written,
+            Expr::Name { .. } | Expr::Field { .. } | Expr::Call { .. }
+        ) {
+            format!("{written} + {more}")
+        } else {
+            format!("({written}) + {more}")
+        }
+    }
+}
+
+/// The budgets a program set on a capability it metered, by kind.
+#[derive(Clone, Copy, Default)]
+struct MeterSites<'a> {
+    uses: Option<BudgetSite<'a>>,
+    tokens: Option<BudgetSite<'a>>,
+    money: Option<BudgetSite<'a>>,
+}
+
+/// The edit that raises a budget a program set: what it says, where, and to what.
+struct RaisedBudget<'a> {
+    description: String,
+    written: &'a Expr,
+    replacement: String,
+}
+
+/// An amount of nanodollars as a program writes dollars: `0.00075`, `2`.
+fn dollars_written(nanodollars: i128) -> String {
+    let whole = nanodollars / 1_000_000_000;
+    let fraction = nanodollars % 1_000_000_000;
+    if fraction == 0 {
+        return whole.to_string();
+    }
+    let digits = format!("{fraction:09}");
+    format!("{whole}.{}", digits.trim_end_matches('0'))
+}
+
+/// Dollars as nanodollars, keeping the sign: what a budget was written as, before a
+/// budget of less than nothing is taken as nothing.
+#[allow(clippy::cast_possible_truncation)]
+fn signed_nanodollars(usd: f64) -> i128 {
+    let nano = (usd * 1e9).round();
+    if nano.is_finite() {
+        // Past what an `i128` holds, the cast saturates.
+        nano as i128
+    } else {
+        0
+    }
 }
 
 /// A declared capability's operations: each one's parameters after `self`, in order,

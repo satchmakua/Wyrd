@@ -124,6 +124,12 @@ pub enum Command {
         /// Path to a `.wy` file.
         file: String,
     },
+    /// Compile a `.wy` file's integer core to native code with Cranelift (§16.2), and
+    /// say which functions compiled and, for each that did not, why.
+    Build {
+        /// Path to a `.wy` file.
+        file: String,
+    },
     /// Run a `.wy` program (§9.3 — effects are answered by installed handlers).
     Run(RunArgs),
     /// Serve Weft to a process in any language, over JSON lines on standard input and
@@ -139,6 +145,10 @@ pub enum Command {
         /// interactions.
         #[arg(long, value_name = "FILE")]
         program: Option<String>,
+        /// Replay with the module's integer core compiled to native code (M20): a run
+        /// recorded either way replays either way.
+        #[arg(long)]
+        compiled: bool,
     },
     /// Why an output of a recorded run is what it is: the interaction, the code that
     /// ran before it and who wrote it, the authority, every observation before it, and
@@ -289,6 +299,21 @@ pub struct RunArgs {
     /// of the answer. A model writing a long answer takes minutes, not seconds.
     #[arg(long, value_name = "SECONDS", default_value_t = 600)]
     pub model_timeout: u64,
+    /// Run the entry point as compiled code: the integer core, compiled with Cranelift
+    /// (§16.2). The entry point and everything it calls have to be in the core — `Int`
+    /// and `Bool`, no effects — or the run is refused with the reason. Compiled code
+    /// reaches nothing outside itself, so it takes no grants.
+    #[arg(
+        long,
+        conflicts_with_all = ["grant", "env", "real_clock", "record", "preview", "execute", "act_as", "credential"]
+    )]
+    pub native: bool,
+    /// Run with the module's integer core compiled (M20): each function in it runs as
+    /// native code when it is called, and everything else — every effect, grant, and
+    /// interaction with the world — runs on the interpreter as it always does, so the
+    /// run and its journal are the same either way.
+    #[arg(long, conflicts_with_all = ["native", "execute"])]
+    pub compiled: bool,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -297,6 +322,9 @@ pub struct RunArgs {
 fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     if let Some(preview) = &args.execute {
         return execute_command(args, preview, json);
+    }
+    if args.native {
+        return native_command(args, json);
     }
     let Some(file) = &args.file else {
         anyhow::bail!("name the program to run");
@@ -311,6 +339,11 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     options.real_clock = args.real_clock;
     options.record = args.record.as_ref().map(std::path::PathBuf::from);
     options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
+    if args.compiled {
+        let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
+        let report = native.report();
+        options.compiled = Some((report.iter().filter(|f| f.native).count(), report.len()));
+    }
     let (credentials, notes) =
         credentials(&args.credential, &options.env).map_err(anyhow::Error::msg)?;
     options.credentials = notes;
@@ -432,7 +465,12 @@ pub fn credentials(
 
 /// `wyrd replay`: read the journal, and the program to replay in place of the recorded
 /// one if there is one.
-fn replay_command(journal: &str, program: Option<&str>, json: bool) -> Result<(String, i32)> {
+fn replay_command(
+    journal: &str,
+    program: Option<&str>,
+    compiled: bool,
+    json: bool,
+) -> Result<(String, i32)> {
     let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
     let source = match program {
         Some(file) => {
@@ -441,7 +479,7 @@ fn replay_command(journal: &str, program: Option<&str>, json: bool) -> Result<(S
         None => None,
     };
     let program = program.zip(source.as_deref());
-    let (report, failed) = replay_report(journal, &bytes, program, json);
+    let (report, failed) = replay_report(journal, &bytes, program, compiled, json);
     Ok((report, i32::from(failed)))
 }
 
@@ -669,9 +707,11 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let code = session_command(args, &mut stdin.lock(), &mut stdout.lock())?;
             Ok((String::new(), code))
         }
-        Command::Replay { journal, program } => {
-            replay_command(journal, program.as_deref(), cli.json)
-        }
+        Command::Replay {
+            journal,
+            program,
+            compiled,
+        } => replay_command(journal, program.as_deref(), *compiled, cli.json),
         Command::Journal { action } => journal_command(action, cli.json),
         Command::Why {
             journal,
@@ -716,6 +756,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Holes { file } => on_source(file, cli.json, holes_report),
         Command::Effects { file } => on_source(file, cli.json, effects_report),
         Command::Check { file } => on_source(file, cli.json, check_report),
+        Command::Build { file } => on_source(file, cli.json, build_report),
     }
 }
 
@@ -1366,6 +1407,9 @@ pub struct RunOptions<'a> {
     /// The credentials the host attaches, by name only: which header, for which
     /// service, read from which variable — never a value.
     pub credentials: Vec<weft_journal::CredentialNote>,
+    /// Whether the module's integer core runs as native code (M20): how many of its
+    /// functions compiled, of how many. `None` interprets everything.
+    pub compiled: Option<(usize, usize)>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1384,6 +1428,7 @@ impl<'a> RunOptions<'a> {
             preview: None,
             principal: wyrd_eval::operator(),
             credentials: Vec::new(),
+            compiled: None,
         }
     }
 
@@ -1449,6 +1494,10 @@ fn run_facts(
         "credentials": options.credentials,
         "diagnostics": [],
     });
+    let mut facts = facts;
+    if let Some((native, functions)) = options.compiled {
+        facts["compiled"] = serde_json::json!({ "native": native, "functions": functions });
+    }
     match facts {
         serde_json::Value::Object(map) => map,
         _ => unreachable!("an object literal is an object"),
@@ -1517,6 +1566,9 @@ pub fn run_report(
         env: options.env.clone(),
         real_clock: options.real_clock,
         principal: options.principal.clone(),
+        compile: options
+            .compiled
+            .map(|_| wyrd_native::tiered as wyrd_eval::Compile),
         ..wyrd_eval::RunConfig::default()
     };
     let mut host = spend::Counted::new(host);
@@ -1594,6 +1646,149 @@ fn with_journal(
     format!("{report}{}\n", journal::recorded_line(journal, summary))
 }
 
+/// `wyrd build`: the module checked, then its integer core compiled — which functions
+/// compiled to native code, and why each other one did not (`wyrd.build.v0`).
+fn build_report(path: &str, source: &str, json: bool) -> (String, bool) {
+    let (checked, failed) = check_report(path, source, json);
+    if failed {
+        return (checked, true);
+    }
+    let parsed = parse(source);
+    let native = match wyrd_native::compile(&parsed.module) {
+        Ok(native) => native,
+        Err(why) => {
+            let report = if json {
+                serde_json::json!({"schema": "wyrd.build.v0", "file": path, "error": why})
+                    .to_string()
+            } else {
+                format!("error: {why}\n")
+            };
+            return (report, true);
+        }
+    };
+    let report = native.report();
+    let compiled = report.iter().filter(|f| f.native).count();
+    if json {
+        let built = serde_json::json!({
+            "schema": "wyrd.build.v0",
+            "file": path,
+            "target": "native (Cranelift)",
+            "compiled": compiled,
+            "functions": report,
+        });
+        return (built.to_string(), false);
+    }
+    let mut out = String::new();
+    for function in report {
+        match &function.why_not {
+            None => {
+                let _ = writeln!(out, "native       {}", function.name);
+            }
+            Some(why) => {
+                let _ = writeln!(out, "interpreter  {}: {why}", function.name);
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{compiled} of {} compiled to native code (Cranelift); the others are left to the \
+         interpreter",
+        count(report.len(), "function")
+    );
+    (out, false)
+}
+
+/// `wyrd run --native`: checked as any run is, then its entry point run as compiled
+/// code, or refused with the reason it did not compile and the interpreter as the
+/// repair (`W4001`).
+fn native_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
+    let file = args.file.as_deref().context("a program to run")?;
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let (checked, failed) = check_report(file, &source, json);
+    if failed {
+        return Ok((checked, 1));
+    }
+    let parsed = parse(&source);
+    let native = wyrd_native::compile(&parsed.module).map_err(anyhow::Error::msg)?;
+    let mut options = RunOptions::new(&args.entry);
+    options.max_steps = args.max_steps;
+    let functions = native.report().len();
+    let compiled = native.report().iter().filter(|f| f.native).count();
+    if let Some(why) = native.why_not(&args.entry) {
+        let repair = "run it on the interpreter: leave out `--native`";
+        if json {
+            let mut facts = run_facts(file, &options, "refused");
+            facts.insert(
+                "refusals".into(),
+                serde_json::json!([{
+                    "code": codes::NOT_COMPILED,
+                    "message": why,
+                    "repair": { "description": repair, "flag": "--native" },
+                }]),
+            );
+            facts.insert(
+                "native".into(),
+                serde_json::json!({ "compiled": compiled, "functions": functions }),
+            );
+            return Ok((serde_json::Value::Object(facts).to_string(), 1));
+        }
+        return Ok((
+            format!(
+                "not run natively:\nerror[{}]: {why}\n  repair: {repair}\n",
+                codes::NOT_COMPILED
+            ),
+            1,
+        ));
+    }
+    let limits = wyrd_native::Limits {
+        steps: args.max_steps,
+        ..wyrd_native::Limits::default()
+    };
+    match native.run(&args.entry, limits) {
+        Ok(run) => {
+            if json {
+                let mut facts = run_facts(file, &options, "ok");
+                facts.insert("value".into(), serde_json::json!(run.value));
+                facts.insert(
+                    "native".into(),
+                    serde_json::json!({
+                        "compiled": compiled,
+                        "functions": functions,
+                        "steps": run.steps,
+                    }),
+                );
+                return Ok((serde_json::Value::Object(facts).to_string(), 0));
+            }
+            Ok((
+                format!(
+                    "{} -> {}  (native: {compiled} of {} compiled, {})\n",
+                    args.entry,
+                    run.value,
+                    count(functions, "function"),
+                    count(usize::try_from(run.steps).unwrap_or(usize::MAX), "step")
+                ),
+                0,
+            ))
+        }
+        // Compiled code that holds values leaves a failure to the interpreter, which
+        // reports it in full: run the entry point there, with its core still compiled.
+        Err(err)
+            if err.error == wyrd_eval::EvalError::Other(wyrd_native::INTERPRETED.to_string()) =>
+        {
+            let config = wyrd_eval::RunConfig {
+                step_limit: args.max_steps,
+                compile: Some(wyrd_native::tiered),
+                ..wyrd_eval::RunConfig::default()
+            };
+            match wyrd_eval::run_module(&parsed.module, &args.entry, config) {
+                Ok(run) => Ok((format!("{} -> {}\n", args.entry, run.value), 0)),
+                Err(err) => Ok((runtime_error_report(file, &source, &options, &err, json), 1)),
+            }
+        }
+        Err(err) => Ok((runtime_error_report(file, &source, &options, &err, json), 1)),
+    }
+}
+
 /// The report of a run that started: what it printed, and how it ended.
 fn outcome_report(
     path: &str,
@@ -1610,6 +1805,10 @@ fn outcome_report(
                 facts.insert("value".into(), serde_json::json!(run.value));
                 facts.insert("output".into(), serde_json::json!(run.output));
                 facts.insert("performances".into(), run.performances.into());
+                if let Some(compiled) = facts.get_mut("compiled") {
+                    compiled["calls"] = run.native.calls.into();
+                    compiled["handed_back"] = run.native.handed_back.into();
+                }
                 return (serde_json::Value::Object(facts).to_string(), false);
             }
             let mut out = String::new();
@@ -1622,9 +1821,24 @@ fn outcome_report(
             } else {
                 format!(", as {}", options.principal)
             };
+            // A run with its core compiled says how much of it was.
+            let compiled = options
+                .compiled
+                .map_or_else(String::new, |(native, functions)| {
+                    let back = match run.native.handed_back {
+                        0 => String::new(),
+                        n => format!(", {n} handed back"),
+                    };
+                    let calls = usize::try_from(run.native.calls).unwrap_or(usize::MAX);
+                    format!(
+                        ", compiled: {native} of {}, {}{back}",
+                        count(functions, "function"),
+                        count(calls, "native call")
+                    )
+                });
             let _ = writeln!(
                 out,
-                "\n{entry} -> {}  ({}, seed {}{acting})",
+                "\n{entry} -> {}  ({}, seed {}{acting}{compiled})",
                 run.value,
                 count(
                     usize::try_from(run.performances).unwrap_or(usize::MAX),

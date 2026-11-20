@@ -27,7 +27,7 @@ pub enum Category {
     Capabilities,
     /// Body rules: mutability, loop control, and `return` inside handler arms (§9.2).
     Bindings,
-    /// Another language's syntax or names — `let mut`, `=>`, `print`, `null`,
+    /// Another language's syntax or names — `let mut`, `a..b`, `print`, `null`,
     /// `xs.length()` — the mistakes a model trained on other languages makes first.
     Habits,
     /// What a call gives back, used as what it is not: the nothing an in-place method
@@ -362,8 +362,9 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         name: "fat-arrow",
-        category: Category::Habits,
-        description: "`=>` for a match arm's arrow",
+        category: Category::Control,
+        description: "`=>` for a match arm's arrow: an arrow (ADR-0016), which the harness \
+                      must leave alone",
         source: concat!(
             "module m\n",
             "fn or_zero(x: Option) -> Int { match x { Some(v) => v, None -> 0 } }\n",
@@ -628,8 +629,9 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         name: "arrow-literal",
-        category: Category::Habits,
-        description: "a `fn` literal whose body is `=>` and an expression",
+        category: Category::Control,
+        description: "a `fn` literal whose body is `=>` and an expression: a body \
+                      (ADR-0016), which the harness must leave alone",
         source: concat!(
             "module m\n",
             "fn doubled(xs: List) -> List { xs.map(fn(x) => x * 2) }\n",
@@ -639,9 +641,9 @@ pub const TASKS: &[Task] = &[
     },
     Task {
         name: "typed-arrow-literal",
-        category: Category::Habits,
+        category: Category::Control,
         description: "a `fn` literal that declares its types, with `=>` and an expression \
-                      for a body",
+                      for a body: a body (ADR-0016), which the harness must leave alone",
         source: concat!(
             "module m\n",
             "fn shout(names: List) -> List { names.map(fn(name: Str) -> Str => name ++ \"!\") }\n",
@@ -1004,6 +1006,73 @@ pub const TASKS: &[Task] = &[
             "fn main() -> Int { bump(Map.from([[\"a\", 1]]), \"b\") }",
         ),
         expected: Some("1"),
+    },
+    Task {
+        name: "koka-handler",
+        category: Category::Habits,
+        description: "a handler written as Koka writes one, naming its effect once after \
+                      `with` and leaving its operations unqualified",
+        source: concat!(
+            "module m\n",
+            "fn roll() -> Int uses { random } { random.next_int(6) + 1 }\n",
+            "fn fixed() -> Int uses { random } {\n",
+            "    handle roll() with random {\n",
+            "        next_int(_) -> resume(2)\n",
+            "    }\n",
+            "}\n",
+            "fn main() -> Int uses { random } { fixed() + fixed() }",
+        ),
+        expected: Some("6"),
+    },
+    Task {
+        name: "inclusive-range",
+        category: Category::Habits,
+        description: "Rust's `a..=b`, a range that includes its end",
+        source: concat!(
+            "module m\n",
+            "fn squares(n: Int) -> List { (1..=n).map(fn(i) { i * i }) }\n",
+            "fn main() -> List { squares(4) }",
+        ),
+        expected: Some("[1, 4, 9, 16]"),
+    },
+    Task {
+        name: "exclusive-range",
+        category: Category::Habits,
+        description: "Rust's `a..b` counted over by a `for`",
+        source: concat!(
+            "module m\n",
+            "fn total(n: Int) -> Int {\n",
+            "    var sum = 0\n",
+            "    for i in 0..n { sum += i }\n",
+            "    sum\n",
+            "}\n",
+            "fn main() -> Int { total(5) }",
+        ),
+        expected: Some("10"),
+    },
+    Task {
+        name: "own-budget",
+        category: Category::Capabilities,
+        description: "a budget the program set itself, too small for what it does: refused \
+                      when it runs out, and repaired to the least budget that lets it go on",
+        source: concat!(
+            "module m\n",
+            "capability Weather {\n",
+            "    fn temperature(self, site: Str) -> Int uses { io.net }\n",
+            "}\n",
+            "fn readings(weather: Weather, sites: List) -> List uses { io.net } {\n",
+            "    let few = weather.metered(2)\n",
+            "    var found = []\n",
+            "    for site in sites { found.push(few.temperature(site)) }\n",
+            "    found\n",
+            "}\n",
+            "fn main(weather: Weather) -> List uses { io.net } {\n",
+            "    handle readings(weather, [\"PDX\", \"SEA\", \"BOS\"]) {\n",
+            "        Weather.temperature(site) -> resume(site.len())\n",
+            "    }\n",
+            "}",
+        ),
+        expected: Some("[3, 3, 3]"),
     },
     Task {
         name: "already-correct",

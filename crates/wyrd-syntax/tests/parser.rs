@@ -357,12 +357,26 @@ fn let_mut_is_read_as_var_and_repaired_to_it() {
 }
 
 #[test]
-fn a_fat_arrow_in_an_arm_is_read_as_the_wyrd_arrow() {
-    let fixed = repair_foreign("module m\nfn f(x) { match x { Some(v) => v, _ -> 0 } }");
-    assert!(fixed.contains("Some(v) -> v"), "{fixed}");
-    let fixed =
-        repair_foreign("module m\nfn f(g) { handle g() { random.next_int(n) => resume(4) } }");
-    assert!(fixed.contains("random.next_int(n) -> resume(4)"), "{fixed}");
+fn a_fat_arrow_is_an_arms_arrow() {
+    // ADR-0016: `=>` and `->` are one arrow, in a `match` arm and a `handle` arm. The
+    // two spellings are the same length, so even the spans agree.
+    for (fat, thin) in [
+        (
+            "module m\nfn f(x) { match x { Some(v) => v, _ => 0 } }",
+            "module m\nfn f(x) { match x { Some(v) -> v, _ -> 0 } }",
+        ),
+        (
+            "module m\nfn f(g) { handle g() { random.next_int(n) => resume(4) } }",
+            "module m\nfn f(g) { handle g() { random.next_int(n) -> resume(4) } }",
+        ),
+    ] {
+        let parsed = parse(fat);
+        assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+        assert_eq!(parsed.module, parse(thin).module);
+        // The canonical form writes `->`.
+        let formatted = wyrd_syntax::format_module(&parsed.module);
+        assert!(!formatted.contains("=>"), "{formatted}");
+    }
 }
 
 #[test]
@@ -661,25 +675,118 @@ fn a_semicolon_before_the_closing_brace_leaves_the_value_where_the_repair_puts_i
 }
 
 #[test]
-fn a_literal_with_an_arrow_body_is_read_as_a_literal() {
-    let fixed = repair_foreign("module m\nfn f(xs: List) -> List { xs.map(fn(x) => x * 2) }");
+fn a_literal_with_an_arrow_body_is_a_literal() {
+    // ADR-0016: `fn(x) => e` is `fn(x) { e }` — the same definition, with one hash, and
+    // the block is what `wyrd fmt` writes. What the literal declares is kept: its result
+    // and its row (the third G1 measurement met the typed form).
+    for (arrow, block) in [
+        (
+            "module m\nfn f(xs: List) -> List { xs.map(fn(x) => x * 2) }",
+            "module m\nfn f(xs: List) -> List { xs.map(fn(x) { x * 2 }) }",
+        ),
+        (
+            "module m\nfn f(xs: List) -> List { xs.map(fn(name: Str) -> Str => name ++ \"!\") }",
+            "module m\nfn f(xs: List) -> List { xs.map(fn(name: Str) -> Str { name ++ \"!\" }) }",
+        ),
+        (
+            "module m\nfn f(xs: List) -> List uses { clock } { xs.map(fn(x) uses { clock } => clock.now()) }",
+            "module m\nfn f(xs: List) -> List uses { clock } { xs.map(fn(x) uses { clock } { clock.now() }) }",
+        ),
+        (
+            "module m\nfn f(xs: List) -> List { xs.map(fn(x) => {\n    let y = x * 2\n    y\n}) }",
+            "module m\nfn f(xs: List) -> List { xs.map(fn(x) {\n    let y = x * 2\n    y\n}) }",
+        ),
+    ] {
+        let parsed = parse(arrow);
+        assert!(!parsed.has_errors(), "{arrow}\n{:#?}", parsed.diagnostics);
+        let canonical = parse(block);
+        assert!(!canonical.has_errors(), "{:#?}", canonical.diagnostics);
+        assert_eq!(
+            wyrd_syntax::format_module(&parsed.module),
+            wyrd_syntax::format_module(&canonical.module)
+        );
+        assert_eq!(
+            wyrd_syntax::definition_hash(&parsed.module.items[0]),
+            wyrd_syntax::definition_hash(&canonical.module.items[0])
+        );
+    }
+    // Another language's literal, without `fn`, is still a habit, and repaired.
+    let fixed = repair_foreign("module m\nfn f(xs: List) -> List { xs.map(x => x * 2) }");
     assert!(fixed.contains("xs.map(fn(x) { x * 2 })"), "{fixed}");
-    // What the literal declares is kept: its result and its row. (The third G1
-    // measurement met the typed form, which cascaded.)
-    let fixed = repair_foreign(
-        "module m\nfn f(xs: List) -> List { xs.map(fn(name: Str) -> Str => name ++ \"!\") }",
-    );
+}
+
+#[test]
+fn a_koka_handler_naming_its_effect_once_is_read_as_wyrds() {
+    // The fourth G1 measurement's `fixed-dice`, cold, round 1: eight diagnostics then.
+    let src = "module task\n\nfn roll_total(n: Int) -> Int uses { random } {\n    if n <= 0 {\n        0\n    } else {\n        random.next_int(6) + 1 + roll_total(n - 1)\n    }\n}\n\nfn fixed() -> Int uses { random } {\n    handle {\n        roll_total(4)\n    } with random {\n        next_int(bound) => resume(2)\n    }\n}\n";
+    let parsed = parse(src);
+    assert!(parsed.is_whole(), "{:#?}", parsed.diagnostics);
     assert!(
-        fixed.contains("xs.map(fn(name: Str) -> Str { name ++ \"!\" })"),
+        parsed.diagnostics[0]
+            .message
+            .contains("names the effect in each arm"),
+        "{:#?}",
+        parsed.diagnostics
+    );
+    let fixed = repair_foreign(src);
+    assert!(
+        fixed.contains("    } {\n        random.next_int(bound) => resume(2)\n    }"),
         "{fixed}"
     );
+    // What was read is what the repair writes.
+    assert_eq!(
+        wyrd_syntax::format_module(&parsed.module),
+        wyrd_syntax::format_module(&parse(&fixed).module)
+    );
+    // An arm that names its effect already keeps it; several arms each get theirs.
     let fixed = repair_foreign(
-        "module m\nfn f(xs: List) -> List uses { clock } { xs.map(fn(x) uses { clock } => clock.now()) }",
+        "module m\nfn f() -> Int uses { random, clock } {\n    handle g() with random {\n        next_int(n) -> resume(1),\n        clock.now() -> resume(2),\n        next_u64() -> resume(3),\n    }\n}",
     );
-    assert!(
-        fixed.contains("xs.map(fn(x) uses { clock } { clock.now() })"),
-        "{fixed}"
-    );
+    for arm in [
+        "random.next_int(n) -> resume(1)",
+        "\n        clock.now() -> resume(2)",
+        "random.next_u64() -> resume(3)",
+    ] {
+        assert!(fixed.contains(arm), "wanted `{arm}` in:\n{fixed}");
+    }
+    assert!(!fixed.contains("with"), "{fixed}");
+}
+
+#[test]
+fn rust_ranges_are_read_as_range() {
+    // The fourth G1 measurement's `fizzbuzz` wrote `(1..=n).map(…)`, which cascaded.
+    for (written, meant) in [
+        ("0..n", "range(0, n)"),
+        ("1..=n", "range(1, n + 1)"),
+        ("1..=10", "range(1, 11)"),
+        ("a + 1..b * 2", "range(a + 1, b * 2)"),
+        ("0..=n - 1", "range(0, n - 1 + 1)"),
+        ("0..xs.len()", "range(0, xs.len())"),
+        ("(1..=n).map(f)", "(range(1, n + 1)).map(f)"),
+    ] {
+        let src =
+            format!("module m\nfn f(a: Int, b: Int, n: Int, xs: List, f: Int) {{ {written} }}");
+        let parsed = parse(&src);
+        assert!(parsed.is_whole(), "{written}: {:#?}", parsed.diagnostics);
+        let fixed = repair_foreign(&src);
+        assert!(fixed.contains(meant), "{written}:\n{fixed}");
+        assert_eq!(
+            wyrd_syntax::format_module(&parsed.module),
+            wyrd_syntax::format_module(&parse(&fixed).module),
+            "{written}: what was read is what the repair writes"
+        );
+    }
+    // In a `for`, the `{` after the range opens the loop's body.
+    let fixed =
+        repair_foreign("module m\nfn f(n: Int) {\n    for i in 1..=n {\n        g(i)\n    }\n}");
+    assert!(fixed.contains("for i in range(1, n + 1) {"), "{fixed}");
+    // An open range is not a range Wyrd can write: it is not read as one.
+    let parsed = parse("module m\nfn f(n: Int) { (1..) }");
+    assert!(parsed.has_errors());
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .all(|d| d.code != codes::FOREIGN_SYNTAX));
 }
 
 #[test]
@@ -690,11 +797,11 @@ fn a_handle_written_with_with_is_read_without_it() {
         "module m\nfn f() -> Int uses { clock } {\n    handle g() with {\n        clock.now() -> resume(2)\n    }\n}\nfn g() -> Int uses { clock } { clock.now() }",
     );
     assert!(fixed.contains("    handle g() {\n"), "{fixed}");
-    // With another language's arrow too: one diagnostic each, nothing else.
+    // With `=>` for the arm's arrow, which is an arrow (ADR-0016): still one.
     let parsed = parse(
         "module m\nfn f() -> Int uses { clock } {\n    handle g() with {\n        clock.now() => resume(2)\n    }\n}\nfn g() -> Int uses { clock } { clock.now() }",
     );
-    assert_eq!(parsed.diagnostics.len(), 2, "{:#?}", parsed.diagnostics);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:#?}", parsed.diagnostics);
     assert!(parsed.is_whole(), "{:#?}", parsed.diagnostics);
     // `with` that is not before the arms is a name like any other.
     let parsed = parse("module m\nfn f(with: Int) -> Int { with + 1 }");

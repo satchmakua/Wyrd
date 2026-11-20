@@ -23,6 +23,7 @@ path = "src/lib.rs"
 wyrd-syntax.workspace = true
 wyrd-store.workspace = true
 wyrd-check.workspace = true
+wyrd-eval.workspace = true
 weft-journal.workspace = true
 wyrd-cli.workspace = true
 clap.workspace = true

@@ -24,6 +24,7 @@ wyrd-syntax.workspace = true
 wyrd-store.workspace = true
 wyrd-check.workspace = true
 wyrd-eval.workspace = true
+wyrd-native.workspace = true
 wyrd-bench.workspace = true
 weft-host.workspace = true
 weft-journal.workspace = true

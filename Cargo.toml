@@ -16,6 +16,7 @@ members = [
     "crates/wyrd-store",    # content-addressed store primitive (blake3)
     "crates/wyrd-check",    # name resolution + effect inference (the checker)
     "crates/wyrd-eval",     # tree-walking interpreter + one-shot effect handlers
+    "crates/wyrd-native",   # native code: the integer core compiled with Cranelift
     "crates/weft-host",     # the real world behind a run: confined files, HTTP, env, clock
     "crates/weft-journal",  # the journal: record a run, verify it, replay it offline
     "crates/libweft",       # Weft embedded in a process: a brokered, journaled session (direct mode)
@@ -51,6 +52,7 @@ wyrd-store = { path = "crates/wyrd-store" }
 wyrd-check = { path = "crates/wyrd-check" }
 libweft = { path = "crates/libweft" }
 wyrd-eval = { path = "crates/wyrd-eval" }
+wyrd-native = { path = "crates/wyrd-native" }
 wyrd-bench = { path = "crates/wyrd-bench" }
 weft-host = { path = "crates/weft-host" }
 weft-journal = { path = "crates/weft-journal" }

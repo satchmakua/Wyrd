@@ -1043,6 +1043,89 @@ fn main(model: Model) -> List uses { io.model } {
     assert_eq!(world.calls.len(), 2);
 }
 
+/// The program as the repair a run's refusal carries leaves it.
+fn repaired(result: Result<Run, RuntimeError>, src: &str) -> String {
+    let failure = result.expect_err("the broker should refuse");
+    let Some(repair) = failure.repair.as_deref() else {
+        panic!("a refusal by the program's own budget has a repair: {failure}");
+    };
+    let (start, end) = (repair.span.start as usize, repair.span.end as usize);
+    format!("{}{}{}", &src[..start], repair.replacement, &src[end..])
+}
+
+#[test]
+fn a_budget_the_program_set_is_repaired_to_the_least_that_lets_it_go_on() {
+    // Tokens: 200, of which the first call used 70; the second could take 166, so the
+    // least that covers it is 236. Applied, both calls are made.
+    let tokens = "module m
+fn main(model: Model) -> List uses { io.model } {
+    let few = model.metered(tokens: 200)
+    [few.complete(\"hi\", max_tokens: 100), few.complete(\"hi\", max_tokens: 100)]
+}";
+    let both = || answering(vec![answer("hello", 30, 40), answer("again", 30, 40)]);
+    let failure = run(tokens, &mut both(), &[HAIKU]).expect_err("over budget");
+    let repair = failure.repair.as_deref().expect("a repair");
+    assert_eq!(
+        repair.description,
+        "raise the budget this program set from 200 tokens to 236 tokens, the least that \
+         covers this call"
+    );
+    let fixed = repaired(run(tokens, &mut both(), &[HAIKU]), tokens);
+    assert!(fixed.contains("model.metered(tokens: 236)"), "{fixed}");
+    let mut world = both();
+    assert!(run(&fixed, &mut world, &[HAIKU]).is_ok());
+    assert_eq!(world.calls.len(), 2);
+
+    // Money: $0.0006, of which the first call cost $0.000035; the second could cost
+    // $0.000566, so the least is $0.000601, written as a program writes dollars.
+    let money = "module m
+fn main(model: Model) -> List uses { io.model } {
+    let few = model.metered(usd: 0.0006)
+    [few.complete(\"hi\", max_tokens: 100), few.complete(\"hi\", max_tokens: 100)]
+}";
+    let both = || answering(vec![answer("hello", 10, 5), answer("again", 10, 5)]);
+    let fixed = repaired(run(money, &mut both(), &[HAIKU, HAIKU_PRICE]), money);
+    assert!(fixed.contains("model.metered(usd: 0.000601)"), "{fixed}");
+    assert!(run(&fixed, &mut both(), &[HAIKU, HAIKU_PRICE]).is_ok());
+
+    // Calls: one more than there were.
+    let calls = "module m
+fn main(model: Model) -> List uses { io.model } {
+    let once = model.metered(calls: 1)
+    [once.complete(\"hi\"), once.complete(\"hi\")]
+}";
+    let both = || answering(vec![answer("hello", 9, 2), answer("again", 9, 2)]);
+    let fixed = repaired(run(calls, &mut both(), &[HAIKU]), calls);
+    assert!(fixed.contains("model.metered(calls: 2)"), "{fixed}");
+    assert!(run(&fixed, &mut both(), &[HAIKU]).is_ok());
+
+    // A budget the program computes is still computed, and raised by what it lacked.
+    let computed = tokens.replace(
+        "let few = model.metered(tokens: 200)",
+        "let n = 200\n    let few = model.metered(tokens: n)",
+    );
+    let both = || answering(vec![answer("hello", 30, 40), answer("again", 30, 40)]);
+    let fixed = repaired(run(&computed, &mut both(), &[HAIKU]), &computed);
+    assert!(fixed.contains("model.metered(tokens: n + 36)"), "{fixed}");
+    assert!(run(&fixed, &mut both(), &[HAIKU]).is_ok());
+
+    // A budget the operator set is theirs to raise: the refusal names the flag, and
+    // offers no edit to the program.
+    let unmetered = "module m
+fn main(model: Model) -> List uses { io.model } {
+    [model.complete(\"hi\"), model.complete(\"hi\")]
+}";
+    let failure = run(unmetered, &mut both(), &[HAIKU, "model.calls=1"]).expect_err("spent");
+    assert!(failure.repair.is_none(), "{failure:?}");
+    let EvalError::Denied { grant, .. } = &failure.error else {
+        panic!("expected a denial, got {failure:?}");
+    };
+    assert_eq!(
+        grant.as_deref(),
+        Some("--grant model.calls=<a larger budget>")
+    );
+}
+
 #[test]
 fn a_budget_of_money_needs_a_price_the_operator_gave() {
     let src = "module m

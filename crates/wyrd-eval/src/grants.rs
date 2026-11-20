@@ -26,8 +26,10 @@
 //! - `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` — budgets on the
 //!   granted `Model`.
 //! - `<Capability>.<parameter>=<value>` — a capability the module declares may be given
-//!   only that value for that parameter (several, if the flag is repeated; a comma is
-//!   part of the value, since a value is compared exactly).
+//!   only that value for that parameter (several, if the flag is repeated). A value is
+//!   compared exactly, so a comma in one is refused rather than guessed at: repeat the
+//!   flag for several values, or write one that holds a comma as a JSON string,
+//!   `Labels.label="needs, triage"` (ADR-0017).
 //! - `<Capability>.uses=<n>` — a capability the module declares may be used for at most
 //!   this many operations.
 //!
@@ -246,12 +248,13 @@ impl Grants {
                         && is_name(capability)
                         && is_name(parameter) =>
                 {
+                    let value = narrowing_value(kind, scope)?;
                     self.narrowed
                         .entry(capability.to_string())
                         .or_default()
                         .entry(parameter.to_string())
                         .or_default()
-                        .insert(scope.to_string());
+                        .insert(value);
                 }
                 _ => return Err(format!("`{kind}` is not a kind of grant: write {FORMS}")),
             },
@@ -382,6 +385,49 @@ impl Grants {
             "Model" => !self.models.is_empty(),
             _ => false,
         }
+    }
+}
+
+/// The value a narrowing flag gives, as it will be compared: what follows the `=`,
+/// exactly, or the text of a JSON string written there. A comma anywhere else is
+/// refused (ADR-0017): whether it parts two values or belongs to one cannot be told,
+/// and each reading allows something the other refuses.
+fn narrowing_value(kind: &str, scope: &str) -> Result<String, String> {
+    if scope.starts_with('"') {
+        return serde_json::from_str::<String>(scope).map_err(|_| {
+            format!(
+                "`{kind}={scope}` begins with `\"` and is not a JSON string: write the value \
+                 as it is, or all of it as a JSON string"
+            )
+        });
+    }
+    if !scope.contains(',') {
+        return Ok(scope.to_string());
+    }
+    let each: Vec<String> = scope
+        .split(',')
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("--grant {kind}={}", flag_value(value)))
+        .collect();
+    Err(format!(
+        "`{kind}={scope}` holds a comma, and a narrowing's value is compared whole, so \
+         whether it names one value or several cannot be told: to allow each of several, \
+         repeat the flag, `{}`; for one value with a comma in it, write it as a JSON \
+         string, `--grant {kind}={}`",
+        each.join(" "),
+        flag_value(scope)
+    ))
+}
+
+/// A value as a narrowing flag writes it, so that it reads back as exactly that value:
+/// as it is, or as a JSON string where it holds a comma or begins with a quote.
+#[must_use]
+pub fn flag_value(value: &str) -> String {
+    if value.contains(',') || value.starts_with('"') {
+        serde_json::Value::from(value).to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -563,6 +609,21 @@ mod tests {
         let issues = &grants.narrowed["Issues"];
         assert_eq!(issues["repo"].len(), 2);
         assert!(issues["number"].contains("7"));
+        // A value with a comma in it, written as a JSON string, is that one value; and
+        // `flag_value` writes any value so that it reads back as itself.
+        let labels = Grants::parse(&["Labels.label=\"needs, triage\"", "Labels.label=bug"])
+            .unwrap()
+            .narrowed["Labels"]["label"]
+            .clone();
+        assert_eq!(
+            labels.into_iter().collect::<Vec<_>>(),
+            ["bug", "needs, triage"]
+        );
+        for value in ["bug", "needs, triage", "\"quoted\"", "a\\b", "x=y"] {
+            let flag = format!("Labels.label={}", flag_value(value));
+            let read = Grants::parse(&[flag.as_str()]).unwrap().narrowed["Labels"]["label"].clone();
+            assert_eq!(read.into_iter().collect::<Vec<_>>(), [value], "{flag}");
+        }
         // Narrowing grants nothing by itself.
         assert!(!Grants::parse(&["Issues.repo=satchel/wyrd"])
             .unwrap()
@@ -598,6 +659,17 @@ mod tests {
             (vec!["issues.repo=a/b"], "is not a kind of grant"),
             (vec!["Issues.=a/b"], "is not a kind of grant"),
             (vec!["Issues.repo.name=a/b"], "is not a kind of grant"),
+            // A comma is refused, with the two ways to say what was meant (ADR-0017).
+            (
+                vec!["Labels.label=bug,question"],
+                "repeat the flag, `--grant Labels.label=bug --grant Labels.label=question`",
+            ),
+            (
+                vec!["Labels.label=bug, question"],
+                "for one value with a comma in it, write it as a JSON string, \
+                 `--grant Labels.label=\"bug, question\"`",
+            ),
+            (vec!["Labels.label=\"bug"], "is not a JSON string"),
         ] {
             let err = Grants::parse(&specs).expect_err(specs[specs.len() - 1]);
             assert!(err.contains(says), "{specs:?}: {err}");

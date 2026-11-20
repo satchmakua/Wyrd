@@ -1045,13 +1045,237 @@ then Reeve itself; they add surface, so they start only after M13's number is in
   misled — the warrant holds, not the model; signed — approvals are a local file. The
   planner was measured on ten requests with one model; the red team runs on stand-ins.
 
-## Later phases (see foundational design §17 for the full table)
+- [x] **M18.5 — What the fourth measurement found, and the items Reeve filed (G1 a fifth
+  time).** The six issues Reeve opened on its own repository (`satchmakua/Wyrd` #1–#6),
+  in one change, so one measurement covers every change to what the compiler tells a
+  model. **`=>` is an arrow** ([ADR-0016](docs/adr/0016-fat-arrow-is-an-arrow.md)) where it
+  stands for Wyrd's own: a `match` or `handle` arm's, and a `fn` literal's before its
+  body. **Koka's handler** and **Rust's ranges** are read as the Wyrd they mean. **The
+  card** names every method a repair reaches for. **A comma in a narrowing's value** is
+  refused, with both repairs ([ADR-0017](docs/adr/0017-a-comma-in-a-narrowing.md)). **A
+  program's own exhausted budget** gets a repair.
+  **Test:** G1 measured again with the same model and settings, on the suite with a task
+  for each new reading: met; the fourth run's twelve cold first programs, given only this
+  toolchain's repairs, each reach their task's value; every new diagnostic carries a
+  repair that converges; a refusal by a budget the program set is repaired to one that
+  lets the run finish.
+  **How it is built:** the parser reads `=>` as an arm's arrow and as a literal's body
+  (`fn(x) => e` is `fn(x) { e }`) into the tree the Wyrd form makes, and reports nothing;
+  JavaScript's `x => …` is still a habit. `handle e with random { next_int(n) -> … }` is
+  read with each unqualified arm naming the effect, one `W0104` whose repair removes
+  `with random` and writes `random.` before each such arm, the program's text otherwise.
+  `a..b` and `a..=b` are read as `range(a, b)` and `range(a, b + 1)` (`1..=10` as
+  `range(1, 11)`), taking what stands on either side of them as Rust's do, one `W0104`
+  each; an open range is not read. The card lists what the habit tables and the type
+  repairs name, and `the_card_names_what_the_repairs_reach_for` fails when a table names
+  something it does not. A narrowing flag whose value holds a comma is refused when the
+  run is set up, naming the repeated flags and the JSON string that would each say what
+  was meant; `flag_value` writes a value so it reads back as itself, for refusals and
+  Reeve's warrants. A budget denial names the capability whose budget refused it; the
+  interpreter remembers where the program gave each budget (`metered(…)`'s argument),
+  and a refusal by one carries the edit raising it to the least that admits what was
+  refused — one more use, or what the call could take beyond what was left (`tokens:
+  190` → `203`, `usd: 0.0006` → `0.000601`) — keeping a computed budget computed
+  (`n + 36`). A budget the operator set still names its flag, and gets no edit.
+  WyrdBench: 82 tasks (four new — `koka-handler`, `inclusive-range`, `exclusive-range`,
+  `own-budget` — and `fat-arrow`, `arrow-literal`, `typed-arrow-literal` controls), 82
+  of 82 converge, 83 of 83 diagnostics carry a repair. 585 tests.
+  **Measured** (2026-11-20, `claude-opus-5-5`, $2.07;
+  [results](bench/results/README.md)): **G1 met** — cold, 82 of 82 WyrdBench tasks in
+  the first round; authoring 4 of 12 right as first written, where the fourth had 3 —
+  `safe-divide` and `shape-areas`, each wrong in the third and fourth runs only for
+  `=>` — 11 within three rounds, 12 within five; with the card, every task in the first
+  round. 199 requests; cold authoring took 23. Of 164 converged repairs, 156 are exactly
+  the compiler's own fix and the other eight, read by hand, are correct; with the card,
+  the four that wrote around what the card did not list now take the compiler's fix. The
+  journal is published as `bench/results/learnability-5.public.wyj` and replays exactly;
+  the fourth stops at event 84 with this toolchain, and the third at 78, at the cold
+  `fat-arrow` task. Reeve's ten published planner journals still replay.
+  **Found while measuring:** a typed `let` (`let mut best: Point = points[0];`) cascades —
+  whether a binding takes a declared type is a language decision, and until it is made
+  the annotation should be one diagnostic, not three.
 
-- **Phase 2 — Execution.** Cranelift native codegen, T1 Steps journal, durable
-  functions, actors + supervision, fiber mode, WebAssembly component target, `weftd`.
-  _(Also the decision point for §20.2.8 — whether to build the Weft kernel or ride an
-  existing durable runtime. Build Phase 1's services behind adapter-satisfiable
-  interfaces so this stays open.)_
+## Phase 2 — Execution
+
+Gate to exit (§17): *codegen baseline published; durable resumption across process
+kill.* Phase 2 delivers Cranelift native code, the T1 Steps journal, durable functions,
+actors and supervision, fiber mode, a WebAssembly component target, and `weftd`. It is
+also where §20.2.8 is decided — build the Weft kernel, or compile to WebAssembly
+components and ride an existing durable runtime — which the design says must not be
+defaulted past. So the order is: first what both branches need (native code that keeps
+the interpreter's semantics, M19–M20.6); then the decision, made by the person who owns
+the project with what those milestones found (M21); then the branch it picks (M22 on).
+
+- [x] **M19 — Native code for the integer core.** A new crate, `wyrd-native`, compiles a
+  module's integer core with Cranelift and runs it in-process: functions over `Int` and
+  `Bool` with no effects — `let`, `var`, assignment, arithmetic, comparisons, `&&`, `||`,
+  `!`, `if`, `while`, `break`, `continue`, `return`, and calls among themselves. `wyrd
+  build` says which functions compiled and why each other one did not; `wyrd run
+  --native` runs a compiled entry point, or refuses with the reason and the interpreter
+  as the repair (`W4001`). Compiled code keeps the interpreter's guarantees: checked
+  arithmetic (`W3006`, same message, same span), the depth limit (`W3009`), and a step
+  budget (`W3009`; a compiled step is a call or a turn of a loop). It performs no
+  effects, so it reaches nothing a grant governs.
+  **Test:** a corpus runs on the interpreter and as compiled code and gives the same value
+  or the same failure — code, message, and span — including overflow in each operator,
+  division by zero, the least `Int` divided by −1 and negated, recursion past the depth
+  limit, and short circuits that skip what would fail; a loop that never ends stops with
+  `W3009` both ways; every example compiles or says why, function by function; the
+  baseline is published.
+  **How it is built** ([ADR-0018](docs/adr/0018-native-code-for-the-integer-core.md)): a
+  type walk decides the core, to a fixpoint over calls; a lowering emits Cranelift IR
+  (0.136, the newest that builds on the pinned Rust 1.96) with every value a 64-bit
+  integer; each function takes a pointer to a `#[repr(C)]` frame it shares with the run
+  — why it stopped, where, how deep, the steps left, the depth allowed. The one `unsafe`
+  operation, calling the code address the JIT returns, is a single function in the one
+  crate that denies `unsafe` rather than forbidding it, with its obligations beside it.
+  **Shown:** `crates/wyrd-native/tests/differential.rs` (19 programs both ways, the step
+  budget, the report's reasons, every example), `crates/wyrd-cli/tests/native.rs` (both
+  faces through the binary, `--json` round-tripped), and
+  [`examples/native.wy`](examples/native.wy). 592 tests.
+  **Baseline** (2026-11-20, release build, the median of five interleaved rounds, the
+  same value both ways; `crates/wyrd-native/tests/baseline.rs`, run on demand):
+
+  | program | compile | compiled run | interpreted | interpreted / compiled |
+  |---|---|---|---|---|
+  | fib(27), by recursion | 0.91 ms | 2.11 ms | 578.59 ms | 274× |
+  | longest Collatz run below 100,000 | 0.74 ms | 19.32 ms | 6,916.92 ms | 358× |
+  | primes below 50,000, by trial division | 0.86 ms | 2.05 ms | 503.83 ms | 246× |
+
+  Compiled code here still checks every operation for overflow, every call for depth,
+  and every call and loop turn against the step budget. One machine, one sitting, whose
+  speed drifts between sittings: the ratios within the run are the claim, not the times.
+  **What it is not:** text, floats, lists, maps, records, enums, `match`, closures,
+  effects, capabilities, handlers, contracts, and entry points with arguments are left to
+  the interpreter; there is no ahead-of-time output, no linking, and no debugging
+  information; and the flagship on compiled code needs effects, which is M20.
+
+- [x] **M20 — Compiled code in a real run (tiered).** A program that reaches the world
+  runs with its integer core compiled: `wyrd run --compiled` keeps the interpreter as the
+  run and calls native code for each function in the core, so every effect, grant, and
+  interaction stays the interpreter's — the broker remains the one choke point (§9.4),
+  and compiled code holds no authority. A recording made either way replays either way
+  (`wyrd replay --compiled`), and `wyrd why` names the same code.
+  **Test:** a program that reads a file, prints, and writes a report does the same in the
+  world with its core compiled and without it; the two journals hold the same
+  interactions with the same provenance, `ran` included, which names the functions that
+  ran as native code; each recording replays the other way; `why` answers the same;
+  the differential corpus gives the same value or failure run tiered; an argument of
+  another kind than the one declared is interpreted, meeting the interpreter's error;
+  and the run's step budget holds inside compiled code.
+  **How it is built** ([ADR-0019](docs/adr/0019-tiered-runs.md)): `RunConfig::compile`
+  names a compile function, which the run's own thread calls; `call_named` hands a call
+  to the `Compiled` trait (in `wyrd-eval`, implemented by `wyrd-native`) when its
+  arguments are the kinds declared. Native code runs at the run's depth and spends the
+  run's steps; every compiled function sets its bit in a word the run hands it, and the
+  interpreter adds those to what the next interaction says ran. Every function has a
+  trampoline with one fixed signature, so the one `unsafe` call serves every caller.
+  **Shown:** `crates/wyrd-cli/tests/tiered.rs`, `crates/wyrd-native/tests/differential.rs`,
+  and [`examples/tiered.wy`](examples/tiered.wy): run interpreted, 20.8 s; with its core
+  compiled, 0.13 s — the same report, the same journal. 598 tests.
+  **Baseline** (2026-11-20, a later sitting than M19's, release build, median of five;
+  the last column is a whole interpreted run with its core compiled, compiling
+  included):
+
+  | program | compile | compiled run | interpreted | ratio | tiered run |
+  |---|---|---|---|---|---|
+  | fib(27), by recursion | 0.60 ms | 1.57 ms | 520.88 ms | 332× | 2.38 ms |
+  | longest Collatz run below 100,000 | 0.79 ms | 18.44 ms | 5,989.86 ms | 325× | 19.82 ms |
+  | primes below 50,000, by trial division | 0.58 ms | 1.76 ms | 432.06 ms | 245× | 2.71 ms |
+  **What it is not:** what compiles is still M19's core, so a function over text, lists,
+  records, or effects is interpreted (the G1 harness compiles none of its 30); tiered runs
+  are opt-in, because they count steps differently and `wyrd.run` serves a published
+  journal; a run that stops for its step budget replays to the same stop only the way it
+  ran; and the flagship on compiled code waits for M20.5.
+
+- [x] **M20.5 — The core grows: values beyond numbers.** A function outside the integer
+  core compiles when it performs no effects and uses only what compiled code now holds:
+  text, floats, lists, maps, records, enums, `Option` and `Result`, `match`, `for`, `?`,
+  and the prelude's pure methods and functions. Each value is a handle to the
+  interpreter's own value, and each operation is done by the interpreter's own code, so a
+  value comes out as the interpreter would have made it. A failure is handed back: the
+  interpreter runs the call again and reports what it meets in full, with its repair.
+  `wyrd run --compiled` and `wyrd replay --compiled` say how many native calls were made
+  and how many were handed back.
+  **Test:** the differential corpus, extended to every value kind, gives the same value or
+  failure three ways (interpreted, compiled, tiered); the flagship's routine runs with its
+  core compiled under its grants, recorded, replayed, and explained as the interpreted
+  run's is; the G1 harness's journal replays tiered with most of its functions compiled.
+  **How it is built** ([ADR-0020](docs/adr/0020-values-in-compiled-code.md)): each call
+  gets a heap of the interpreter's `Value`s, which compiled code holds by index. A runtime
+  of operations over that heap calls `wyrd_eval::pure` for each one: the interpreter's
+  operators, patterns, iteration, and prelude, exported for this. Marks per function and
+  per turn of a loop bound memory as the interpreter's is bounded. A gate on method calls
+  answers only what the interpreter would answer the same way, and never a call on a
+  capability or a principal: that goes back to the interpreter, and so to the broker.
+  **Shown:** `crates/wyrd-native/tests/values.rs` (17 programs three ways, 6 of them
+  failures with their repairs, and a principal held in compiled code);
+  `crates/wyrd-cli/tests/tiered.rs`, which covers:
+  - the flagship's routine: `assess` compiled, and the same journal events, provenance,
+    replay both ways, and `why`;
+  - the fifth G1 journal, replayed with 25 of the harness's 30 functions compiled: 589
+    interactions, 1,395 native calls, none handed back;
+  - a call on a capability that compiled code holds, refused by the broker as when
+    nothing is compiled.
+
+  And `crates/wyrd-eval/tests/authority_safety.rs` scans the native crate's sources as it
+  scans the interpreter's. 606 tests.
+  **Baseline** (2026-11-20, a later sitting than M20's, release build, median of five):
+
+  | program | compile | compiled run | interpreted | ratio | tiered run |
+  |---|---|---|---|---|---|
+  | fib(27), by recursion | 0.65 ms | 1.44 ms | 357.23 ms | 249× | 2.33 ms |
+  | longest Collatz run below 100,000 | 0.98 ms | 17.75 ms | 5,271.87 ms | 297× | 19.17 ms |
+  | primes below 50,000, by trial division | 0.86 ms | 1.74 ms | 389.75 ms | 224× | 2.72 ms |
+  | 100,000 lines of text, the longest found | 0.84 ms | 55.66 ms | 123.72 ms | 2.2× | 56.20 ms |
+  | 20,000 words counted in a map | 1.08 ms | 11.96 ms | 43.13 ms | 3.6× | 13.68 ms |
+  | a record moved 100,000 times | 1.06 ms | 36.60 ms | 122.60 ms | 3.3× | 37.77 ms |
+  | 50,000 numbers listed, sorted, and summed | 0.93 ms | 12.98 ms | 36.43 ms | 2.8× | 13.70 ms |
+  | 100,000 shapes matched by kind | 1.32 ms | 31.86 ms | 189.11 ms | 5.9× | 34.43 ms |
+
+  Compiling a value saves the walk of the tree and the lookup of names, not the work of
+  an operation, which is the interpreter's own either way. So the values buy 2.2 to 5.9
+  times, where the integer core's machine words buy 224 to 297 in the same sitting. Fast
+  code over values, on either branch of §20.2.8, needs representations of its own, which
+  means a second implementation of the operations held to the first.
+  **Found and fixed:** compiled code answered `to_str` on a capability or a principal
+  held in a list, and `to_str` given an argument it does not take. The interpreter
+  refuses both. Compiled code now hands back every method call the interpreter would not
+  answer the same way.
+  **What it is not:** function values, higher-order methods (`.map` and the like),
+  `handle`, named arguments, effects, and contracts stay with the interpreter. Calls from
+  compiled code back into interpreted functions, the second half of this milestone as
+  first written, are not built. Hand-back is sound only because compiled code performs
+  nothing, so those calls need failures reported by compiled code itself. They are M20.6.
+
+- [ ] **M20.6 — Compiled code that calls back into the interpreter.** A function no
+  longer has to be pure to compile. Each effect it performs, and each call of a function
+  compiled code cannot hold, is a call back into the interpreter, which makes it as it
+  makes any: through the broker, its handlers, and the journal. Once a call has called
+  back, hand-back is gone for it, because running it again would perform its effects
+  twice. From that point a failure is reported by compiled code itself, with the
+  interpreter's diagnostic and repair.
+  **Test:** the flagship's routine and the G1 harness run with every function that has no
+  `handle` compiled, and their journals match interpreted runs': the same events, with
+  provenance, `calls` and `ran` included. An arm that aborts unwinds through compiled
+  frames to its `handle`. A failure after a call back is reported once, with the
+  interpreter's diagnostic and repair, and nothing is performed twice.
+
+- [ ] **M21 — The decision of §20.2.8.** Build the Weft kernel, or ride an existing
+  durable runtime through WebAssembly components — decided by the project's owner, with
+  what M19–M20.6 found (what compiling costs and buys, and what compiled code needs
+  from a runtime), recorded as an ADR. Everything after this point depends on it.
+
+- [ ] **M22 — T1 Steps journal and durable functions.** `durable fn`: kill the process at
+  any point, start it again where the journal is, and the run replays its prefix from
+  the record and continues live (§13.5). The gate's second half.
+  **Test:** a durable run killed mid-step resumes from its journal to the same result,
+  repeatedly, at random kill points; T1's cost is measured against G4.
+
+- **Later in Phase 2:** actors and supervision (§13.6), fiber mode (§9.6), the
+  WebAssembly component target, and `weftd`, in the order M21 sets.
+
+## Later phases (see foundational design §17 for the full table)
 - **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total
   journal; policy engine; `audit`/`verify`/`why`/`replay` complete. (`why` ships at run
   level in M12, for the Phase 1 gate; which bytes flowed into an output needs Phase 4's

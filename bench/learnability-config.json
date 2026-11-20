@@ -6,12 +6,12 @@
   "max_tokens": 8000,
   "input_microdollars_per_token": 4,
   "output_microdollars_per_token": 20,
-  "budget_microdollars": 5000000,
+  "budget_microdollars": 4000000,
   "max_requests": 400,
   "rounds": 5,
   "conditions": ["cold", "card"],
   "kinds": ["repair", "author"],
   "tasks": "bench/learnability-tasks.json",
   "card": "bench/learnability-card.md",
-  "out": "bench/results/learnability-4"
+  "out": "bench/results/learnability-5"
 }

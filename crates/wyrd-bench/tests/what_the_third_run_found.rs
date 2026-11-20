@@ -2,9 +2,9 @@
 //! model wrote first for each authoring task, cold, as the run's journal
 //! (`bench/results/learnability-3.public.wyj`) records it. Applying this toolchain's own
 //! repairs, one a round — the checker's, then the runtime's — each reaches the value its
-//! task expects, and four are right as written: in the third measurement every one of
+//! task expects, and six are right as written: in the third measurement every one of
 //! the twelve was rejected, nine of them for a body written `= expr`, which is a body
-//! now (ADR-0014). This is what the toolchain does with those programs, not a
+//! since M17.5 (ADR-0014), and two for `=>`, an arrow since M18.5 (ADR-0016). This is what the toolchain does with those programs, not a
 //! measurement: a model that is told less, or more, writes something else.
 
 use wyrd_bench::{apply_repair, diagnose, run_main};
@@ -96,7 +96,7 @@ fn divide_twice(a: Int, b: Int, c: Int) -> Result {
 fn main() -> List {
     [divide_twice(100, 5, 2), divide_twice(1, 0, 3), divide_twice(8, 2, 0)]
 }"#,
-        &["W0104", "W0104"],
+        &[],
         r#"[Ok(10), Err("division by zero"), Err("division by zero")]"#,
     ),
     (
@@ -155,7 +155,7 @@ fn fixed() -> Int uses { random } {
 fn main() -> Int uses { random } {
     fixed()
 }",
-        &["W0104", "W0104"],
+        &["W0104"],
         r"12",
     ),
     (
@@ -190,7 +190,7 @@ fn inventory(items: Map) -> Str =
 fn main() -> Str {
     inventory(Map.from([["pears", 3], ["apples", 10], ["figs", 7]]))
 }"#,
-        &["W0219", "W0104", "W0213", "W0213", "W0211"],
+        &["W0219", "W0213", "W0213", "W0211"],
         r"apples x 10
 figs x 7
 pears x 3",
@@ -229,7 +229,7 @@ fn areas(shapes: List) -> List = shapes.map(area)
 fn main() -> List {
     areas([Shape.Circle(2), Shape.Square(3)])
 }",
-        &["W0104", "W0104"],
+        &[],
         r"[12, 9]",
     ),
     (
@@ -300,7 +300,7 @@ fn every_first_program_reaches_its_tasks_value_by_the_compilers_own_repairs() {
 }
 
 #[test]
-fn four_of_the_twelve_are_right_as_written() {
+fn six_of_the_twelve_are_right_as_written() {
     let right: Vec<&str> = FIRST_PROGRAMS
         .iter()
         .filter(|(_, source, _, expected)| {
@@ -308,9 +308,18 @@ fn four_of_the_twelve_are_right_as_written() {
         })
         .map(|(task, ..)| *task)
         .collect();
+    // Four with M17.5's toolchain; `safe-divide` and `shape-areas` were wrong only for
+    // `=>`, which is an arrow since M18.5 (ADR-0016).
     assert_eq!(
         right,
-        ["sum-of-squares", "freezing-sites", "collatz", "fizzbuzz"]
+        [
+            "sum-of-squares",
+            "safe-divide",
+            "freezing-sites",
+            "shape-areas",
+            "collatz",
+            "fizzbuzz"
+        ]
     );
     // Nine of the twelve wrote a body as `= expr`: a block that does not open with `{`.
     let expression_bodies: Vec<&str> = FIRST_PROGRAMS

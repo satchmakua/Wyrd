@@ -1,0 +1,62 @@
+// native: a program in Wyrd's integer core, which `wyrd build` compiles to native code
+// with Cranelift and `wyrd run --native` runs (§16.2, Phase 2). The same program runs
+// on the interpreter, with the same answer: integer arithmetic is checked both ways.
+//
+//     wyrd build examples/native.wy
+//     wyrd run --native examples/native.wy
+//     wyrd run examples/native.wy
+
+module native
+
+// The number of steps the Collatz sequence takes from `start` to 1.
+fn collatz(start: Int) -> Int {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    steps
+}
+
+// Whether `n` has no divisor but 1 and itself.
+fn prime(n: Int) -> Bool {
+    if n < 2 {
+        return false
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d += 1
+    }
+    true
+}
+
+fn fib(n: Int) -> Int {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+// The longest Collatz run below 10,000, the primes below 1,000, and fib(25), folded into
+// one number so a run can be checked at a glance.
+fn main() -> Int {
+    var longest = 0
+    var i = 1
+    while i < 10000 {
+        let steps = collatz(i)
+        if steps > longest {
+            longest = steps
+        }
+        i += 1
+    }
+    var primes = 0
+    var p = 0
+    while p < 1000 {
+        if prime(p) {
+            primes += 1
+        }
+        p += 1
+    }
+    longest * 1000000 + primes * 1000 + fib(25) % 1000
+}

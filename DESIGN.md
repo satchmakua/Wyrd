@@ -284,15 +284,19 @@ The load-bearing data structures, all rooted in content addressing:
 - **Other languages' habits** — data, like the prelude: a table of names other
   languages use for Wyrd's (`print` → `io.print`, `null` → `None`, `len(xs)` →
   `xs.len()`, `.length()` → `.len()`, `int_to_str(n)` → `n.to_str()`, `tail(xs)` →
-  `xs.skip(1)`) drives the resolver's repairs, and the parser reads `let mut`, `=>`,
-  `::`, map literals, `import`, `;`, `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)`
-  when assigned to), a literal written `fn(x) => expr` (keeping any types and row it
-  declares), `handle e with { … }`, and a `match` by list patterns (`[]`,
-  `[x, ..rest]`, or `Nil` and `Cons(x, rest)` where the module declares neither: the
-  `is_empty` and `len` tests they stand for, where the arms cover every length) as the
-  Wyrd form they mean (`W0104`), so each habit is one diagnostic with one exact repair
-  rather than a cascade. A body written `= expr` is not a habit but a body: the same
-  tree as `{ expr }`, which the formatter writes (ADR-0014). An operator with nothing
+  `xs.skip(1)`) drives the resolver's repairs, and the parser reads `let mut`, `::`,
+  map literals, `import`, `;`, `xs[i]` (`xs.get(i).unwrap()`, or `xs.set(i, v)` when
+  assigned to), Rust's ranges (`a..b` as `range(a, b)`, `a..=b` as `range(a, b + 1)`),
+  `handle e with { … }`, Koka's `handle e with random { next_int(n) -> … }` (each arm
+  naming its effect), and a `match` by list patterns (`[]`, `[x, ..rest]`, or `Nil` and
+  `Cons(x, rest)` where the module declares neither: the `is_empty` and `len` tests
+  they stand for, where the arms cover every length) as the Wyrd form they mean
+  (`W0104`), so each habit is one diagnostic with one exact repair rather than a
+  cascade. A body written `= expr` is not a habit but a body: the same tree as
+  `{ expr }`, which the formatter writes (ADR-0014). Nor is `=>` where it stands for
+  Wyrd's own arrow — a `match` or `handle` arm's, and a `fn` literal's before its body
+  (`fn(x) => x * 2`): one arrow, which the formatter writes `->` or as the block
+  (ADR-0016); JavaScript's `x => …`, which has no `fn`, is still a habit. An operator with nothing
   after it is reported once, with its removal as the repair, rather than taking the
   next item for its operand. A tree with only such habits in it is whole, so it is
   checked in the same pass: a model hears about `let mut` and a misnamed method in one

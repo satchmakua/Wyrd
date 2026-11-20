@@ -39,11 +39,13 @@ pub mod codes {
     /// An assignment whose left side is not a variable or a field of one.
     pub const INVALID_ASSIGN_TARGET: &str = "W0103";
     /// Another language's syntax for something Wyrd writes differently: `let mut`
-    /// (`var`), `=>` in an arm (`->`), `::` in a path (`.`), a map literal
-    /// (`Map.from`), `import` (`use`, or nothing for the prelude), a body written
-    /// `= expr` (a block), a `;` (nothing), `xs[i]` (`xs.get(i).unwrap()`, or `set` when
-    /// assigned to). The parser reads it as the Wyrd form, so it is reported once rather
-    /// than as a cascade, and the repair rewrites it.
+    /// (`var`), `::` in a path (`.`), a map literal (`Map.from`), `import` (`use`, or
+    /// nothing for the prelude), a `;` (nothing), `xs[i]` (`xs.get(i).unwrap()`, or
+    /// `set` when assigned to), `a..b` (`range(a, b)`), a Koka handler naming its effect
+    /// once (each arm naming it). The parser reads it as the Wyrd form, so it is
+    /// reported once rather than as a cascade, and the repair rewrites it. A body
+    /// written `= expr` (ADR-0014) and `=>` as an arrow (ADR-0016) were reported here
+    /// once, and are Wyrd now.
     pub const FOREIGN_SYNTAX: &str = "W0104";
 
     // --- Resolver & checker (W02xx) ---
@@ -189,6 +191,12 @@ pub mod codes {
     /// The run used its budget of evaluation steps, or nested deeper than its stack:
     /// a long run or a loop that never ends, which the budget alone cannot tell apart.
     pub const RUN_LIMIT: &str = "W3009";
+
+    // --- Native code (W4xxx) ---
+    /// `wyrd run --native` on an entry point that did not compile: outside the integer
+    /// core, or calling something that is (§16.2). The repair runs it on the
+    /// interpreter, which runs every program.
+    pub const NOT_COMPILED: &str = "W4001";
 }
 
 /// How serious a diagnostic is.

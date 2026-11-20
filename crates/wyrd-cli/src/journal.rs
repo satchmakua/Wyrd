@@ -642,6 +642,7 @@ pub fn replay_report(
     path: &str,
     bytes: &[u8],
     program: Option<(&str, &str)>,
+    compiled: bool,
     json: bool,
 ) -> (String, bool) {
     let journal = match open(bytes) {
@@ -693,6 +694,11 @@ pub fn replay_report(
     config.effect_bound = checked
         .effects_of(&entry)
         .map(|row| row.to_vec().into_iter().collect());
+    // Compiled code performs nothing a journal records, so a run replays whichever way
+    // its core runs (M20).
+    if compiled {
+        config.compile = Some(wyrd_native::tiered);
+    }
 
     let missing = wyrd_eval::ungranted(&parsed.module, &entry, &config.grants);
     let (outcome, divergence, answered) = if let Some(first) = missing.first() {
@@ -771,7 +777,21 @@ impl Replayed<'_> {
             "output": output,
             "value": value,
             "error": error,
+            "native": self.native().map(|(calls, handed_back)| {
+                json!({ "calls": calls, "handed_back": handed_back })
+            }),
         })
+    }
+
+    /// How the replay's calls of compiled code went, if any were made: how many the
+    /// compiled code finished, and how many it handed back to the interpreter.
+    fn native(&self) -> Option<(u64, u64)> {
+        match self.outcome {
+            Some(Ok(run)) if run.native.calls + run.native.handed_back > 0 => {
+                Some((run.native.calls, run.native.handed_back))
+            }
+            _ => None,
+        }
     }
 
     fn text(&self) -> String {
@@ -802,6 +822,14 @@ impl Replayed<'_> {
                     "replayed {}: the same {events}, output, and result as the recorded run",
                     self.path
                 );
+                if let Some((calls, handed_back)) = self.native() {
+                    let _ = writeln!(
+                        out,
+                        "  compiled code made {}, and handed {} back to the interpreter",
+                        plural(usize::try_from(calls).unwrap_or(usize::MAX), "call"),
+                        handed_back
+                    );
+                }
             }
             None => {
                 let _ = writeln!(

@@ -12,12 +12,14 @@ written yet is a hole: `fn name(a: Int) -> Int = ???`.
 variables.
 
 **Control flow.** `if c { a } else { b }` is an expression. `while c { … }`,
-`for x in xs { … }`, `break`, `continue`.
+`for x in xs { … }`, `break`, `continue`. `range(n)` counts from 0 to n − 1, and
+`range(a, b)` from a to b − 1: `for i in range(1, n + 1) { … }`.
 `match v { Some(x) -> a, None -> b, }` — arms use `->` and are separated by commas.
 
 **Values.** `Int`, `Float`, `Bool`, `Str`, `List` (`[1, 2]`), `Map`
 (`Map.new()`, `Map.from([["k", 1]])`), `Option` (`Some(x)`, `None`), `Result` (`Ok(x)`,
 `Err(why)`). `a ++ b` joins text, and renders any value on either side as text.
+`json.parse(text)` reads JSON, and `json.stringify(value)` writes it.
 Function literals: `fn(x) { x * 2 }`.
 
 **Records and enums.**
@@ -28,12 +30,15 @@ Function literals: `fn(x) { x * 2 }`.
 **Errors.** `expr?` returns early with the `Err` (or `None`) and otherwise gives the
 value inside.
 
-**Methods.** Text: `len`, `split`, `trim`, `lines`, `words`, `contains`, `starts_with`,
-`find`, `slice`, `upper`, `lower`, `replace`, `to_int`. Lists: `len`, `get`, `first`,
-`last`, `map`, `filter`, `sorted`, `sorted_by`, `join`, `contains`, `sum`, and, on a
-`var`, `push`. Maps: `get`, `get_or`, `contains`, `keys`, `values`, and, on a `var`,
-`set`. Option and Result: `unwrap`, `unwrap_or`, `is_some`, `is_ok`. Numbers: `abs`,
-`min`, `max`.
+**Methods.** Any value: `to_str`. Text: `len`, `is_empty`, `split`, `trim`, `lines`,
+`words`, `contains`, `starts_with`, `ends_with`, `find`, `slice`, `upper`, `lower`,
+`replace`, `to_int`, `to_float`. Lists: `len`, `is_empty`, `get`, `first`, `last`,
+`index_of`, `skip`, `take`, `map`, `filter`, `sorted`, `sorted_by`, `reversed`, `join`,
+`contains`, `sum`, `min`, `max`, and, on a `var`, `push`, `pop`, `set`, `remove`. Maps:
+`len`, `is_empty`, `get`, `get_or`, `contains`, `keys`, `values`, `entries`, and, on a
+`var`, `set`, `remove`. Option and Result: `unwrap`, `unwrap_or`, `is_some`, `is_none`,
+`is_ok`, `is_err`. Numbers: `abs`, `min`, `max`, `to_float`, and, on a `Float`, `floor`,
+`ceil`, `round`, `sqrt`.
 
 **Effects.** A function that prints (`io.print(text)`), draws randomness
 (`random.next_int(n)`, 0 to n − 1), or reads the clock (`clock.now()`) says so in its

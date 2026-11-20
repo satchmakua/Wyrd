@@ -367,9 +367,16 @@ fn grants(
         grants.push(format!("net.methods={}", methods.join(",")));
     }
     for holding in holds {
-        grants.push(format!("{}.repo={}", holding.capability, holding.repo));
+        // Each value written so it reads back as exactly itself: a label with a comma
+        // in it is one label, not two (ADR-0017).
+        let value = wyrd_eval::grants::flag_value;
+        grants.push(format!(
+            "{}.repo={}",
+            holding.capability,
+            value(&holding.repo)
+        ));
         for label in &holding.labels {
-            grants.push(format!("{}.label={label}", holding.capability));
+            grants.push(format!("{}.label={}", holding.capability, value(label)));
         }
         if let Some(uses) = holding.uses {
             grants.push(format!("{}.uses={uses}", holding.capability));

@@ -1,0 +1,70 @@
+// tiered: a program that reaches the world — it reads a file through the `Fs` it is
+// granted, prints, and writes a report — and does integer work in between. Run with
+// `--compiled`, its integer core (`collatz`, `prime`, `longest_below`) runs as native
+// code, and everything else, every effect included, runs on the interpreter as always,
+// so its output, its journal, and `wyrd why` are the same either way (M20).
+//
+//     wyrd run examples/tiered.wy --grant fs.read=examples/data --grant fs.write=out
+//     wyrd run examples/tiered.wy --grant fs.read=examples/data --grant fs.write=out --compiled
+
+module tiered
+
+// The number of steps the Collatz sequence takes from `start` to 1.
+fn collatz(start: Int) -> Int {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    steps
+}
+
+// Whether `n` has no divisor but 1 and itself.
+fn prime(n: Int) -> Bool {
+    if n < 2 {
+        return false
+    }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 {
+            return false
+        }
+        d += 1
+    }
+    true
+}
+
+// The longest Collatz run that starts below `limit`.
+fn longest_below(limit: Int) -> Int {
+    var longest = 0
+    var i = 1
+    while i < limit {
+        let steps = collatz(i)
+        if steps > longest {
+            longest = steps
+        }
+        i += 1
+    }
+    longest
+}
+
+// One line of the report.
+fn line(n: Int) -> Str {
+    let kind = if prime(n) { "prime" } else { "composite" }
+    n.to_str() ++ ": " ++ collatz(n).to_str() ++ " steps, " ++ kind
+}
+
+fn main(fs: Fs) -> Result uses { io.fs.read, io.fs.write, io.print } {
+    let text = fs.read("examples/data/numbers.txt")?
+    var lines = []
+    for word in text.words() {
+        let n = word.to_int().unwrap_or(0)
+        lines.push(line(n))
+    }
+    lines.push("longest Collatz run below 300000: " ++ longest_below(300000).to_str() ++ " steps")
+    let report = lines.join("\n")
+    io.print(report)
+    fs.write("out/tiered.txt", report)?
+    Ok(lines.len())
+}

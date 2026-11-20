@@ -69,6 +69,7 @@ fn ended(calls: u64) -> Run {
         value: wyrd_eval::Value::Unit,
         output: Vec::new(),
         performances: calls,
+        native: wyrd_eval::NativeStats::default(),
     }
 }
 

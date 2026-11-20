@@ -119,8 +119,8 @@ sites below.*
 **Why.** The crates a run is made of — `wyrd-eval`, `wyrd-check`, `wyrd-syntax`,
 `wyrd-store` — name nothing in the standard library that reaches a file, the network,
 the environment, a process, or a clock, and depend on no crate that could. `unsafe` is
-forbidden across the workspace, so there is no foreign call to reach through. What is
-left is the host, and the interpreter calls an interacting method in six places:
+forbidden in each of them, so there is no foreign call to reach through. What is left is
+the host, and the interpreter calls an interacting method in six places:
 
 | site | interaction | what precedes it |
 |---|---|---|
@@ -533,7 +533,25 @@ authority came from anywhere but arguments.
   and then used. The program has no operation that makes a link or moves a directory,
   so it cannot change where a path leads in between. Another process could, and that
   race is not defended against.
-- **No foreign code.** There is no FFI, and `unsafe` is forbidden in every crate.
+- **No foreign code.** There is no FFI, and `unsafe` is forbidden in every crate a run
+  is made of. One crate allows it, in two functions: `wyrd-native` (M19,
+  [ADR-0018](adr/0018-native-code-for-the-integer-core.md)) calls compiled code
+  (`crates/wyrd-native/src/lib.rs::call`), and its runtime reads the frame that code
+  passes it, to find the call's heap (`crates/wyrd-native/src/general.rs::parts`). That
+  code performs no effects and touches only a frame of its own and, for a function over
+  values beyond numbers (M20.5, [ADR-0020](adr/0020-values-in-compiled-code.md)), a heap
+  of the interpreter's own values, on which it does only the interpreter's pure
+  operations (`crates/wyrd-eval/src/pure.rs`). It can hold a capability or a principal,
+  since a pure function may pass one along, but it answers no call on one: each is handed
+  back, and the interpreter makes it as this document describes
+  (`crates/wyrd-native/src/general.rs::answers`). Its sources are held to what the
+  interpreter's are: nothing that reaches the world, and no capability or principal made
+  (`crates/wyrd-eval/tests/authority_safety.rs::compiled_code_has_no_way_to_the_world_and_makes_no_authority`).
+  So it reaches nothing this theorem governs. A tiered run (M20,
+  [ADR-0019](adr/0019-tiered-runs.md)) is still the interpreter's: it calls that code for
+  the functions that compiled, and every interaction it makes is made as this document
+  describes, so the theorem holds for it as stated. Compiled code that performs effects
+  itself would need the statement extended; there is none.
 - **One thread.** The interpreter evaluates one thing at a time, so "at that moment" in
   the theorem is well defined.
 - **The implementation language.** Rust's memory safety, and the compiler.

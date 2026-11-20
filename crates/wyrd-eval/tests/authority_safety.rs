@@ -1014,25 +1014,45 @@ fn sources(crate_name: &str) -> Vec<(String, String)> {
     found
 }
 
+/// What in the standard library reaches a file, the network, the environment, a process,
+/// or a clock.
+const REACHES: &[&str] = &[
+    "std::fs",
+    "std::net",
+    "std::env",
+    "std::process",
+    "std::io",
+    "std::time",
+    "std::os",
+    "SystemTime",
+    "Instant::",
+    "TcpStream",
+    "UdpSocket",
+    "File::",
+];
+
+/// Hold every line of `file` outside comments to naming nothing that reaches the world.
+fn reaching(file: &str, text: &str) {
+    for (number, line) in text.lines().enumerate() {
+        let code = line.trim_start();
+        if code.starts_with("//") {
+            continue;
+        }
+        for reach in REACHES {
+            assert!(
+                !code.contains(reach),
+                "{file}:{}: `{reach}` reaches the world from a crate that must not",
+                number + 1
+            );
+        }
+    }
+}
+
 #[test]
 fn the_interpreter_has_no_way_to_the_world_but_the_host() {
     // No ambient authority, structurally: the crates a run is made of name nothing in
     // the standard library that reaches a file, the network, the environment, a
     // process, or a clock, and depend on nothing that could.
-    const REACHES: &[&str] = &[
-        "std::fs",
-        "std::net",
-        "std::env",
-        "std::process",
-        "std::io",
-        "std::time",
-        "std::os",
-        "SystemTime",
-        "Instant::",
-        "TcpStream",
-        "UdpSocket",
-        "File::",
-    ];
     const DEPENDENCIES: &[&str] = &[
         "wyrd-store",
         "wyrd-syntax",
@@ -1044,19 +1064,7 @@ fn the_interpreter_has_no_way_to_the_world_but_the_host() {
     ];
     for crate_name in ["wyrd-eval", "wyrd-check", "wyrd-syntax", "wyrd-store"] {
         for (file, text) in sources(crate_name) {
-            for (number, line) in text.lines().enumerate() {
-                let code = line.trim_start();
-                if code.starts_with("//") {
-                    continue;
-                }
-                for reach in REACHES {
-                    assert!(
-                        !code.contains(reach),
-                        "{file}:{}: `{reach}` reaches the world from a crate that must not",
-                        number + 1
-                    );
-                }
-            }
+            reaching(&file, &text);
         }
         let manifest = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1077,6 +1085,22 @@ fn the_interpreter_has_no_way_to_the_world_but_the_host() {
                 "{crate_name} depends on `{name}`, which is not known to reach nothing"
             );
         }
+    }
+}
+
+#[test]
+fn compiled_code_has_no_way_to_the_world_and_makes_no_authority() {
+    // Compiled code (M19–M20.5) runs inside a run, so its crate is held to what the
+    // interpreter is: its sources name nothing that reaches the world, and make no
+    // capability and no principal — it holds only those it is handed. Its dependencies
+    // are Cranelift's, which allocate the memory the code runs from; this does not vouch
+    // for them.
+    for (file, text) in sources("wyrd-native") {
+        reaching(&file, &text);
+        assert!(
+            !text.contains("Value::Capability {\n") && !text.contains("Value::Principal {\n"),
+            "{file} constructs authority"
+        );
     }
 }
 

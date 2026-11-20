@@ -668,6 +668,7 @@ fn a_tool_call_is_recorded_and_answered_on_replay_without_running() {
         value: Value::Unit,
         output: Vec::new(),
         performances: 2,
+        native: wyrd_eval::NativeStats::default(),
     });
     recorder.finish(&ended).expect("finish");
     assert_eq!(ran, 1, "the tool ran once, when it was recorded");

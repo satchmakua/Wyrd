@@ -50,6 +50,7 @@ tmp/
 !bench/results/learnability-2.public.wyj
 !bench/results/learnability-3.public.wyj
 !bench/results/learnability-4.public.wyj
+!bench/results/learnability-5.public.wyj
 # ...and Reeve's published planner journals, redacted the same way (crates/reeve/results)
 !crates/reeve/results/**/*.public.wyj
 

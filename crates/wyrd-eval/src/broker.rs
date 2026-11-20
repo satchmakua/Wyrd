@@ -191,8 +191,12 @@ pub enum Denial {
     /// The capability was made read-only.
     ReadOnly { name: String, path: String },
     /// The capability's budget is exhausted. `granted` says whether the budget is one
-    /// the operator set.
-    BudgetExhausted { name: String, granted: bool },
+    /// the operator set; `at` is the capability on the chain whose budget it is.
+    BudgetExhausted {
+        name: String,
+        granted: bool,
+        at: CapId,
+    },
     /// The capability does not declare this operation.
     UnknownOperation { name: String, operation: String },
     /// The model is outside what the capability may call. `granted` says whether the
@@ -205,13 +209,14 @@ pub enum Denial {
     },
     /// A budget of tokens or of money does not cover the most this call could take.
     /// `needs` and `left` are tokens, or nanodollars. `granted` says whether the budget
-    /// is one the operator set.
+    /// is one the operator set; `at` is the capability on the chain whose budget it is.
     OverBudget {
         name: String,
         money: bool,
         needs: u64,
         left: u64,
         granted: bool,
+        at: CapId,
     },
     /// The capability has a budget of money, and the operator gave no price for the
     /// model, so what a call could cost cannot be known.
@@ -438,7 +443,10 @@ impl Denial {
                 granted: true,
                 ..
             } => match given.as_ref() {
-                Given::Value(Exact::Str(text)) => Some(format!("--grant {name}.{parameter}={text}")),
+                Given::Value(Exact::Str(text)) => Some(format!(
+                    "--grant {name}.{parameter}={}",
+                    crate::grants::flag_value(text)
+                )),
                 Given::Value(other) => Some(format!("--grant {name}.{parameter}={other}")),
                 Given::Other(_) | Given::Nothing => None,
             },
@@ -446,6 +454,7 @@ impl Denial {
             Denial::BudgetExhausted {
                 name,
                 granted: true,
+                ..
             } => Some(match name.as_str() {
                 "Net" => "--grant net.requests=<a larger budget>".to_string(),
                 "Model" => "--grant model.calls=<a larger budget>".to_string(),
@@ -532,6 +541,7 @@ impl std::fmt::Display for Denial {
             Denial::BudgetExhausted {
                 name,
                 granted: true,
+                ..
             } => write!(f, "this run's budget for `{name}` is exhausted"),
             Denial::BudgetExhausted { name, .. } => {
                 write!(f, "capability `{name}` has exhausted its budget")
@@ -654,6 +664,7 @@ impl Denial {
                 needs,
                 left,
                 granted,
+                ..
             } => format!(
                 "{} has {left} tokens left of its budget, and this call could take {needs}: \
                  its prompt at a token a byte, and the most its answer may be",
@@ -1082,7 +1093,7 @@ impl Broker {
         tokens: u64,
         cost: Option<u64>,
     ) -> Result<(), Denial> {
-        for (_, cap) in self.chain(id) {
+        for (at, cap) in self.chain(id) {
             if let Some(left) = cap.tokens {
                 if tokens > left {
                     return Err(Denial::OverBudget {
@@ -1091,6 +1102,7 @@ impl Broker {
                         needs: tokens,
                         left,
                         granted: cap.granted,
+                        at,
                     });
                 }
             }
@@ -1108,6 +1120,7 @@ impl Broker {
                         needs: cost,
                         left,
                         granted: cap.granted,
+                        at,
                     });
                 }
             }
@@ -1319,6 +1332,7 @@ impl Broker {
             return Err(Denial::BudgetExhausted {
                 name: self.caps[*spent].name.clone(),
                 granted: self.caps[*spent].granted,
+                at: *spent,
             });
         }
         for id in metered {
@@ -1333,6 +1347,28 @@ impl Broker {
     pub fn remaining(&self, id: CapId) -> Option<u64> {
         self.caps.get(id).and_then(|c| c.remaining)
     }
+
+    /// The budgets a capability was metered with, whichever it has: uses, tokens, and
+    /// money in nanodollars. A refusal by one of them is answered with the least it
+    /// would have had to be.
+    #[must_use]
+    pub fn metered_with(&self, id: CapId) -> Budgets {
+        self.caps
+            .get(id)
+            .map_or_else(Budgets::default, |cap| Budgets {
+                uses: cap.budget,
+                tokens: cap.spend.0,
+                nanodollars: cap.spend.1,
+            })
+    }
+}
+
+/// The budgets one capability was metered with: whichever were set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Budgets {
+    pub uses: Option<u64>,
+    pub tokens: Option<u64>,
+    pub nanodollars: Option<u64>,
 }
 
 /// The host of a URL or bare host name, for a capability a module declares, whose
@@ -1938,6 +1974,7 @@ mod tests {
                 needs: 401,
                 left: 400,
                 granted: false,
+                at: step,
             })
         );
         assert_eq!(
@@ -1948,6 +1985,7 @@ mod tests {
                 needs: 50_001,
                 left: 50_000,
                 granted: false,
+                at: task,
             })
         );
         // Money with no price to count it in: refused, with the flag that gives one.
@@ -1981,6 +2019,7 @@ mod tests {
                 needs: 701,
                 left: 700,
                 granted: false,
+                at: task,
             })
         );
         // A service that reports more than there was leaves nothing, not a debt.
@@ -1996,6 +2035,7 @@ mod tests {
             Err(Denial::BudgetExhausted {
                 name: "Model".to_string(),
                 granted: false,
+                at: step,
             })
         );
     }

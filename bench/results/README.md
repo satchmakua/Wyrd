@@ -2,15 +2,20 @@
 
 G1 (§18) asks that at least 80% of WyrdBench tasks reach a program that checks within
 five rounds of the compiler's diagnostics, with nothing else to go on. It has been
-measured four times by [`bench/learnability.wy`](../learnability.wy), with
+measured five times by [`bench/learnability.wy`](../learnability.wy), with
 `claude-opus-5-5` at effort `medium`, cold and with a one-page
 [card](../learnability-card.md): as M13 left the toolchain, after M13.5 repaired what the
-first run found, after M13.6 added static types and repaired what the second found, and
-after M17.5 made a body written `= expr` a body and repaired what the third found.
-**G1 is met in all four.**
+first run found, after M13.6 added static types and repaired what the second found,
+after M17.5 made a body written `= expr` a body and repaired what the third found, and
+after M18.5 made `=>` an arrow and repaired what the fourth found. **G1 is met in all
+five.**
 
 | condition · tasks | first round | within 3 | within 5 |
 |---|---|---|---|
+| **fifth (M18.5)** · cold · WyrdBench (82) | 82 | 82 | **82** |
+| fifth · cold · authoring (12) | **4** | 11 | **12** |
+| fifth · card · WyrdBench (82) | 82 | 82 | 82 |
+| fifth · card · authoring (12) | 12 | 12 | 12 |
 | **fourth (M17.5)** · cold · WyrdBench (78) | 78 | 78 | **78** |
 | fourth · cold · authoring (12) | **3** | 11 | **12** |
 | fourth · card · WyrdBench (78) | 78 | 78 | 78 |
@@ -34,6 +39,110 @@ repair converged when it checked. In the third, 52 of the 69 also state what `ma
 returns, and converge only when it does. An authoring task is a module with holes to fill
 from a specification, and has always converged only when `main` returns the expected
 value.
+
+## The fifth measurement (M18.5)
+
+Measured on 2026-11-20 (UTC). The harness's report is
+[`learnability-5.md`](learnability-5.md), every trial in
+[`learnability-5.json`](learnability-5.json). The suite is
+[`learnability-tasks.json`](../learnability-tasks.json) as of M18.5, 94 tasks (BLAKE3
+`9c41b7a6…a147`); the card is changed (`9165fe43…0856`, below), and the model's settings
+are not. The run took 199 requests in 11.0 minutes: 227,648 input and 58,117 output
+tokens, $2.07. Every request was answered the first time, and none reached the output
+limit. A three-task calibration before it cost $0.05; it stopped itself after three
+requests, as it should, when the next could have passed the $0.20 it was given. The
+run's own budget was set to $4.00, where the four before had $5.00, so that it and the
+work after it fit what was approved; it spent about half.
+
+### First programs right as they were written
+
+Four of the twelve authoring tasks were right in the first round, cold:
+`sum-of-squares`, `safe-divide`, `shape-areas`, and `collatz`. `safe-divide` wrote its
+`match` arms with `=>`, and `shape-areas` a literal `fn(shape) => match shape { … }` with
+`=>` arms, both now Wyrd ([ADR-0016](../../docs/adr/0016-fat-arrow-is-an-arrow.md)):
+each took two rounds in the third and fourth measurements, for nothing else.
+
+| task | first | second | third | fourth | fifth |
+|---|---|---|---|---|---|
+| `sum-of-squares` | 2 | 2 | 2 | 1 | **1** |
+| `word-counts` | never | 4 | 3 | 4 | 4 |
+| `safe-divide` | 3 | 2 | 2 | 2 | **1** |
+| `first-negative` | 4 | 4 | 2 | 2 | 2 |
+| `countdown` | 5 | 2 | 2 | 2 | 2 |
+| `fixed-dice` | 2 | 2 | 2 | 2 | 2 |
+| `freezing-sites` | 1 | 2 | 2 | 1 | 2 |
+| `inventory` | never | 4 | 3 | 3 | 3 |
+| `farthest-point` | 3 | 2 | 2 | 2 | 2 |
+| `shape-areas` | 3 | 2 | 2 | 2 | **1** |
+| `collatz` | 2 | 2 | 2 | 1 | **1** |
+| `fizzbuzz` | 3 | 2 | 2 | 3 | 2 |
+| requests · spent | 38 · $0.59 | 30 · $0.47 | 26 · $0.40 | 25 · $0.40 | 23 · $0.35 |
+
+- **What the free prediction said, and what happened.** Before anything was spent, the
+  fourth measurement's twelve first programs were run through this toolchain with only
+  its own repairs: five were right as written, and all twelve reach their value
+  (`crates/wyrd-bench/tests/what_the_fourth_run_found.rs` holds it; the third
+  measurement's, six of twelve). The model, asked again, wrote different programs: four
+  were right. `freezing-sites`, right in the fourth, this time matched its list with
+  `[]` and `[first, ..rest]`, which is repaired, in one round, to the tests it stands for.
+- **One run each.** A task's round moving by one is within what another run could show.
+  The claim the transcripts support is the first-round one for `safe-divide` and
+  `shape-areas`: the programs were right because `=>` is an arrow.
+- **`word-counts` took four rounds again**, and not from a cascade: each answer brought
+  a new habit — `split_whitespace`, `Map.empty()`, a Rust closure, and an `insert` on a
+  parameter, then a `fold`, then a map's `insert` — and each was answered with its repair.
+- **WyrdBench**, cold and with the card: all 82 in the first round. Four tasks are new,
+  one for each reading or repair this change added (`koka-handler`, `inclusive-range`,
+  `exclusive-range`, `own-budget`), and three are controls now (`fat-arrow`,
+  `arrow-literal`, `typed-arrow-literal`); both conditions left all five controls alone.
+
+### What changed between the fourth and the fifth
+
+- **The language** (ADR-0016): `=>` is an arrow where it stands for Wyrd's own — a `match`
+  or `handle` arm's, and a `fn` literal's before its body.
+- **The toolchain**, for what the fourth run found and the items filed after it: Koka's
+  `handle e with random { next_int(n) -> … }` is read as the handler it means, with one
+  diagnostic whose repair names `random` in each arm; Rust's `a..b` and `a..=b` are read
+  as `range(a, b)` and `range(a, b + 1)`, with one diagnostic each; and a refusal by a
+  budget the program set itself carries the edit that raises it to the least that
+  admits what was refused (`own-budget`).
+- **The card** lists every method and function a repair reaches for — `to_str`,
+  `is_empty`, `ends_with`, `to_float`, `index_of`, `skip`, `take`, `reversed`, `pop`,
+  `remove`, a map's `len` and `entries`, `is_none`, `is_err`, `floor`, `ceil`, `round`,
+  `sqrt`, `range`, `json.parse` — where it listed fewer, and a test holds it to the repair
+  tables (`the_card_names_what_the_repairs_reach_for`).
+- **The suite:** 82 repair tasks, where there were 78. The authoring tasks, the harness,
+  and the model's settings are unchanged; the configuration names this report and the
+  lower budget.
+
+### Every converged repair, audited
+
+Of the 164 converged repair trials, 156 are exactly the program the compiler's own
+repairs make, in canonical form. The other eight, read by hand, are all correct: both
+definitions of `duplicate-definition` kept under two names, as the prompt asks (twice);
+`shout`'s row declared as well as `each`'s; `uses { io.net }` written out on `send`; a
+`struct SiteId` supplied for the type `missing-close-brace` names; a hole for
+`summarize` declared with its types; `return 0` for the stray `break`; and the fold's
+loop without the block around it. All but one of the eight were written with the card.
+With the card, the four that
+the fourth measurement's audit found writing around what the card did not list —
+`counts().keys().len()`, `"n = " ++ n`, `is_some()` negated, a loop for `xs.skip(1)` —
+now take the compiler's fix: the card names what the repair names.
+
+### What is still found
+
+- **A typed `let`**, `let mut best: Point = points[0];`, cascades (`farthest-point`, cold,
+  round 1): Wyrd's `let` takes no type, and the parser expects `=` where the `:` is —
+  three times in that program, each a `W0100` and a `W0101`. Whether a binding should
+  take a declared type, which the checker could then hold it to, is a question for the
+  language, as `= expr` and `=>` were; until it is decided, the repair should drop the
+  annotation in one diagnostic rather than cascade.
+- **List patterns and habits**, each repaired in one round: `freezing-sites` and
+  `first-negative` matched lists by pattern, `fixed-dice` wrote OCaml's `with {`,
+  `fizzbuzz` joined text with `+`, and `countdown` ended statements with `;`.
+
+Each changes what the compiler tells a model, so each waits for the next change to the
+diagnostics and a measurement with it.
 
 ## The fourth measurement (M17.5)
 
@@ -267,33 +376,35 @@ published beside it. They are for the next change to the diagnostics, measured a
 
 ## Check it
 
-[`learnability-4.public.wyj`](learnability-4.public.wyj) is the fourth run's journal.
+[`learnability-5.public.wyj`](learnability-5.public.wyj) is the fifth run's journal.
 With the toolchain in this repository, the one that recorded it, replaying it reproduces
 the report exactly — every request, every answer, every check — with no key, no network,
 and no cost:
 
 ```bash
-wyrd journal verify bench/results/learnability-4.public.wyj
-wyrd replay bench/results/learnability-4.public.wyj
+wyrd journal verify bench/results/learnability-5.public.wyj
+wyrd replay bench/results/learnability-5.public.wyj
 ```
 
-It is derived from the recording, as the first three are: `wyrd journal redact` left out
+It is derived from the recording, as the first four are: `wyrd journal redact` left out
 the two response headers in which the model service names the account that made each
-request (`anthropic-organization-id`, `anthropic-workspace-id`), 386 in all, and linked the
+request (`anthropic-organization-id`, `anthropic-workspace-id`), 398 in all, and linked the
 chain again. The recording's head is
-`50e174cf15acede36ee0fe952af719078a80bc2208c13593bed8d35aff7d7ec9`; the copy's is
-`8debc0aacb72ad47b63c8126ef810d1fe9720f15311092402f3eb6e4526278f2`. No key is in either.
+`782436d5718b8b4b8ceaab13a617cb60f7b214b169c16be4e99e2852fb1a599a`; the copy's is
+`3e0cc53b17f0ddebd4206faa4caf9ec02ca1c5d50fbc634cc70d2b42e45dc350`. No key is in either.
 
 **A journal replays with the toolchain that recorded it.** Replay runs the harness again,
 and what `wyrd.check` and `wyrd.run` answer is part of what the harness asks the model.
 Each earlier journal replayed exactly when it was published:
 [`learnability.public.wyj`](learnability.public.wyj),
-[`learnability-2.public.wyj`](learnability-2.public.wyj), and
-[`learnability-3.public.wyj`](learnability-3.public.wyj). With the M17.5 toolchain the
-third stops at event 123, the request for the cold `expression-body` task, whose
-diagnostics are now an empty list; the first two stop at event 13, where the M13.6
-toolchain changed the repair for an undefined `g`. To replay any of them, use the
-revision of this repository that published it (the third's head is
+[`learnability-2.public.wyj`](learnability-2.public.wyj),
+[`learnability-3.public.wyj`](learnability-3.public.wyj), and
+[`learnability-4.public.wyj`](learnability-4.public.wyj). With the M18.5 toolchain the
+fourth stops at event 84 and the third at event 78, each the request for the cold
+`fat-arrow` task, whose diagnostics are now an empty list; the first two stop at event
+13, where the M13.6 toolchain changed the repair for an undefined `g`. To replay any of
+them, use the revision of this repository that published it (the fourth's head is
+`8debc0aacb72ad47b63c8126ef810d1fe9720f15311092402f3eb6e4526278f2`, the third's
 `b137575e904c90a6249e65070295f5d83a314355f6df0d3a704a493ed719265e`). A journal does not
 yet name the toolchain that wrote it.
 
@@ -307,7 +418,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-4.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-5.wyj
 ```
 
 ## The second measurement (M13.5)

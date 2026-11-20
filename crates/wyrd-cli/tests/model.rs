@@ -575,6 +575,15 @@ fn a_call_that_could_pass_its_budget_of_tokens_is_refused_before_it_is_made() {
         text.contains("models: 2 calls, 24 input and 10 output tokens; no price was given"),
         "{text}"
     );
+    // The budget is the program's own, so the refusal says what to raise it to: the
+    // least that covers the call refused, 190 + (169 - 156).
+    assert!(
+        text.contains(
+            "  repair: raise the budget this program set from 190 tokens to 203 tokens, the \
+             least that covers this call"
+        ),
+        "{text}"
+    );
     assert_eq!(service.asked().len(), 2, "the third call was never made");
 
     // The refusal is on the record, and replays as a refusal, asking no one.
