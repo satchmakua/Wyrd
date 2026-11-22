@@ -245,7 +245,8 @@ fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
 /// `fn name(params) -> Ret` — the signature head, no clauses, no body.
 fn fn_sig_head(sig: &FnSig) -> String {
     let params: Vec<_> = sig.params.iter().map(format_param).collect();
-    let mut s = format!("fn {}({})", sig.name.text, params.join(", "));
+    let durable = if sig.durable { "durable " } else { "" };
+    let mut s = format!("{durable}fn {}({})", sig.name.text, params.join(", "));
     if let Some(ret) = &sig.ret {
         let _ = write!(s, " -> {}", format_type(ret));
     }

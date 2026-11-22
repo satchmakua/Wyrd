@@ -5,20 +5,22 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use wyrd_eval::{
     Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
 };
 
-use crate::chain::{blob_hash, Writer};
-use crate::encode::{Answer, Call, Payloads};
+use crate::chain::{blob_hash, Journal, Writer};
+use crate::encode::{Answer, Call, HashOnly, Payloads};
 use crate::{
-    Clock, CredentialNote, Definition, End, EnvVar, Event, Header, PrincipalRecord, ProcessNote,
-    Program, Record,
+    Clock, CredentialNote, Definition, End, EnvVar, Event, Header, Intent, PrincipalRecord,
+    ProcessNote, Program, Record, Resumed,
 };
 
 /// What a recording's header says: the program and what it runs under. The caller
 /// knows these; the recorder writes them down.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recording {
     /// The toolchain version.
     pub wyrd: String,
@@ -44,10 +46,12 @@ pub struct Recording {
     pub credentials: Vec<CredentialNote>,
     /// For a process recorded through a session: which SDK, and its ceiling.
     pub process: Option<ProcessNote>,
+    /// A durable run (M22): each act is written down as intended before it is made.
+    pub durable: bool,
 }
 
 /// What a finished recording holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordSummary {
     pub records: usize,
     pub events: usize,
@@ -61,6 +65,38 @@ pub struct RecordSummary {
     pub journal_us: u64,
 }
 
+/// What a recorder times its run by: a monotonic clock, read in microseconds from an
+/// origin of its own. A recorder in this process reads [`Instant`]; one inside a
+/// WebAssembly component, which has no clock of its own, reads the one its host lends
+/// it (M23). The program never sees either: the times are the journal's.
+pub trait Stopwatch: Send + std::fmt::Debug {
+    /// Microseconds since this stopwatch's origin.
+    fn now_us(&mut self) -> u64;
+}
+
+/// This process's monotonic clock, from when the stopwatch was made.
+#[derive(Debug)]
+pub struct Monotonic(Instant);
+
+impl Monotonic {
+    #[must_use]
+    pub fn new() -> Self {
+        Monotonic(Instant::now())
+    }
+}
+
+impl Default for Monotonic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Stopwatch for Monotonic {
+    fn now_us(&mut self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+}
+
 /// A host that records: every call goes to `inner`, and every call and answer is
 /// written to the journal as it happens.
 #[derive(Debug)]
@@ -68,12 +104,19 @@ pub struct Recorder<H: Host, W: Write> {
     inner: H,
     writer: Writer<W>,
     provenance: Provenance,
-    started: Instant,
+    /// What the run is timed by, and its reading when the run began.
+    watch: Box<dyn Stopwatch>,
+    started: u64,
+    /// For a resumed run: how long before `started` the run began, so its events' times
+    /// go on from the stopped run's.
+    offset_us: u64,
     events: usize,
     /// The time spent writing the journal so far: its own cost, not the calls'.
     writing: Duration,
     /// Why the journal can no longer be written, once it cannot.
     failure: Option<String>,
+    /// A durable run's: each act is written down as intended before it is made.
+    durable: bool,
 }
 
 /// Payloads written to the journal as they are met. A write that fails is kept, to
@@ -102,12 +145,32 @@ impl<H: Host, W: Write> Recorder<H, W> {
     ///
     /// Returns the error from writing them.
     pub fn start(inner: H, out: W, recording: Recording) -> io::Result<Self> {
-        Self::begin(inner, out, recording, false)
+        Self::begin(inner, out, recording, false, Box::new(Monotonic::new()))
+    }
+
+    /// Begin a journal on `out`, timing the run by `watch` (M23).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing the header and the blobs it refers to.
+    pub fn start_with(
+        inner: H,
+        out: W,
+        recording: Recording,
+        watch: Box<dyn Stopwatch>,
+    ) -> io::Result<Self> {
+        Self::begin(inner, out, recording, false, watch)
     }
 
     /// Begin a journal that says whether it is a preview's.
-    pub(crate) fn begin(inner: H, out: W, recording: Recording, preview: bool) -> io::Result<Self> {
-        let began = Instant::now();
+    pub(crate) fn begin(
+        inner: H,
+        out: W,
+        recording: Recording,
+        preview: bool,
+        mut watch: Box<dyn Stopwatch>,
+    ) -> io::Result<Self> {
+        let began = watch.now_us();
         let mut writer = Writer::new(out)?;
         let source = writer.blob(&recording.source, false)?;
         let mut env = Vec::with_capacity(recording.env.len());
@@ -138,16 +201,109 @@ impl<H: Host, W: Write> Recorder<H, W> {
             redacted: None,
             process: recording.process,
             preview,
+            durable: recording.durable,
         })))?;
         writer.flush()?;
+        let started = watch.now_us();
         Ok(Recorder {
             inner,
             writer,
             provenance: Provenance::default(),
-            started: Instant::now(),
+            watch,
+            started,
+            offset_us: 0,
             events: 0,
-            writing: began.elapsed(),
+            writing: Duration::from_micros(started.saturating_sub(began)),
             failure: None,
+            durable: recording.durable,
+        })
+    }
+
+    /// Go on with the journal of a durable run that stopped (M22): what comes next is
+    /// written after its last record, and numbered on from its events. Nothing is
+    /// written until there is something to write; where the run was resumed is written
+    /// by [`Recorder::resumed`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal's head is not a link.
+    pub fn resume(inner: H, out: W, journal: &Journal, at_ms: i64) -> io::Result<Self> {
+        let mut watch: Box<dyn Stopwatch> = Box::new(Monotonic::new());
+        let began = watch.now_us();
+        let writer = Writer::continuing(out, journal)?;
+        let since_ms = at_ms.saturating_sub(journal.header.recorded_at_ms);
+        Ok(Recorder {
+            inner,
+            writer,
+            provenance: Provenance::default(),
+            started: watch.now_us(),
+            offset_us: u64::try_from(since_ms).unwrap_or(0).saturating_mul(1000),
+            events: journal.events.len(),
+            writing: Duration::from_micros(watch.now_us().saturating_sub(began)),
+            watch,
+            failure: None,
+            durable: true,
+        })
+    }
+
+    /// Write down where a resumed run went on from, when, and by which toolchain.
+    pub(crate) fn resumed(&mut self, resumed: Resumed) {
+        if self.failure.is_some() {
+            return;
+        }
+        let began = self.watch.now_us();
+        let written = self
+            .writer
+            .write(&Record::Resumed(resumed))
+            .and_then(|()| self.writer.flush());
+        let spent = self.since(began);
+        self.writing += spent;
+        if let Err(error) = written {
+            self.failure = Some(format!("its journal could not be written: {error}"));
+        }
+    }
+
+    /// Give back the host this wraps, writing no end: the run is left to be resumed again.
+    pub(crate) fn abandon(self) -> H {
+        self.inner
+    }
+
+    /// How long it has been since `began`, a reading of the run's stopwatch.
+    fn since(&mut self, began: u64) -> Duration {
+        Duration::from_micros(self.watch.now_us().saturating_sub(began))
+    }
+
+    /// How long the run has taken, from its start, in microseconds.
+    fn elapsed_us(&mut self) -> u64 {
+        let now = self.watch.now_us().saturating_sub(self.started);
+        self.offset_us.saturating_add(now)
+    }
+
+    /// In a durable run, before an act: write the act down as intended, and see it
+    /// reach the disk, so a run that stops while it is in flight says so (M22). A run
+    /// whose journal cannot take the intent does not make the act.
+    fn intend(&mut self, call: &Call) -> Result<(), String> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        if !self.durable {
+            return Ok(());
+        }
+        let began = self.watch.now_us();
+        let written = self
+            .writer
+            .write(&Record::Intent(Intent {
+                index: self.events,
+                op: call.op().to_string(),
+                args: call.args(&mut HashOnly),
+            }))
+            .and_then(|()| self.writer.flush());
+        let spent = self.since(began);
+        self.writing += spent;
+        written.map_err(|error| {
+            let failure = format!("its journal could not be written: {error}");
+            self.failure = Some(failure.clone());
+            failure
         })
     }
 
@@ -161,8 +317,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
         if self.failure.is_some() {
             return;
         }
-        let began = Instant::now();
-        let at_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let began = self.watch.now_us();
+        let at_us = self.elapsed_us();
         let mut stored = Stored {
             writer: &mut self.writer,
             error: None,
@@ -192,7 +348,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
                 self.failure = Some(format!("its journal could not be written: {error}"));
             }
         }
-        self.writing += began.elapsed();
+        let spent = self.since(began);
+        self.writing += spent;
     }
 
     /// Write how the run finished, and give back the host it wrapped.
@@ -221,10 +378,10 @@ impl<H: Host, W: Write> Recorder<H, W> {
                 None,
             ),
         };
-        let began = Instant::now();
+        let began = self.watch.now_us();
         let lines = serde_json::to_string(output).map_err(io::Error::other)?;
         let output = self.writer.blob(&lines, false)?;
-        let duration_us = u64::try_from(self.started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let duration_us = self.elapsed_us();
         self.writer.write(&Record::End(End {
             events: self.events,
             status: status.to_string(),
@@ -241,7 +398,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
             },
         }))?;
         self.writer.flush()?;
-        self.writing += began.elapsed();
+        let spent = self.since(began);
+        self.writing += spent;
         let summary = RecordSummary {
             records: self.writer.records(),
             events: self.events,
@@ -273,8 +431,10 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     }
 
     fn fs_write(&mut self, real: &Path, text: &str) -> Result<(), String> {
+        let call = Call::Write(real, text);
+        self.intend(&call)?;
         let answer = self.inner.fs_write(real, text);
-        self.note(&Call::Write(real, text), &Answer::Done(&answer));
+        self.note(&call, &Answer::Done(&answer));
         answer
     }
 
@@ -291,8 +451,13 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     }
 
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
+        let call = Call::Http(request);
+        // A GET observes; every other kind of request acts, and is intended first.
+        if request.method != "GET" {
+            self.intend(&call)?;
+        }
         let answer = self.inner.http(request);
-        self.note(&Call::Http(request), &Answer::Response(&answer));
+        self.note(&call, &Answer::Response(&answer));
         answer
     }
 

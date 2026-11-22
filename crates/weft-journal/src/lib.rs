@@ -52,6 +52,17 @@
 //!   effect performances. A journal without one is the record of a run that stopped
 //!   before it could finish recording, and is verifiable as far as it goes.
 //!
+//! A *durable* run's journal (M22, §13.5: `wyrd run --durable`) has two more, and its
+//! header says it is durable:
+//!
+//! - `intent` — before each act (a write, a request other than GET): the act about to
+//!   be made, by the event it will be, written and synced before the act is made. The
+//!   event that follows is that act, made. So a run that stops while an act is in
+//!   flight leaves an intent with no event after it, and says which act is in doubt.
+//! - `resumed` — where a run that had stopped was resumed (`wyrd durable resume`):
+//!   the events before it were answered from this journal, and those after it were made
+//!   live, by the toolchain it names, at the time it names.
+//!
 //! # What this does and does not promise
 //!
 //! A hash chain gives tamper *evidence*, not tamper *resistance* (§13.4): anyone who can
@@ -72,14 +83,16 @@ mod preview;
 mod record;
 mod redact;
 mod replay;
+mod resume;
 
-pub use chain::{read, Broken, Journal, Writer, MAGIC};
+pub use chain::{read, read_tail, Broken, Journal, Writer, MAGIC, NO_HEADER};
 pub use encode::{describe, describe_provenance, is_act, shown};
 pub use execute::{Execute, Executed};
 pub use preview::{Preview, ASSUMED_STATUS};
-pub use record::{RecordSummary, Recorder, Recording};
+pub use record::{Monotonic, RecordSummary, Recorder, Recording, Stopwatch};
 pub use redact::{redact, Redacted};
 pub use replay::{run_config, Divergence, Replay};
+pub use resume::{Resume, Resumption};
 
 use serde::{Deserialize, Serialize};
 use wyrd_eval::Provenance;
@@ -92,7 +105,40 @@ pub enum Record {
     /// Boxed: the header is far larger than the records that follow it.
     Run(Box<Header>),
     Event(Event),
+    /// In a durable journal: an act about to be made.
+    Intent(Intent),
+    /// In a durable journal: where a run that had stopped was resumed.
+    Resumed(Resumed),
     End(End),
+}
+
+/// In a durable journal, an act about to be made: written down, and synced, before the
+/// act is made, so a run that stops while it is in flight says which act that was
+/// (M22). The event that follows it is the act, made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Intent {
+    /// The event it will be.
+    pub index: usize,
+    pub op: String,
+    /// Its arguments, payloads by hash: what the event's arguments will be.
+    pub args: serde_json::Value,
+}
+
+/// In a durable journal, where a run that had stopped was resumed: the events before it
+/// were answered from the journal, and those after it made live (M22).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resumed {
+    /// The first event made after it.
+    pub at_event: usize,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: i64,
+    /// The toolchain that resumed it.
+    pub wyrd: String,
+    /// The act that was in flight when the run stopped, if one was, which the resumed
+    /// run made again: a write, which is the same made twice, or a request the
+    /// operator said to send again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<String>,
 }
 
 /// A payload, by the BLAKE3 hash of its text.
@@ -145,6 +191,11 @@ pub struct Header {
     /// and not performed (see [`Preview`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
+    /// Set on the journal of a durable run, and absent elsewhere: each act was written
+    /// down as intended before it was made, every record was synced as it was written,
+    /// and the run can be resumed from its journal after it stops (M22, §13.5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub durable: bool,
 }
 
 /// A process recorded through an SDK, and what its journal can and cannot vouch for.

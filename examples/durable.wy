@@ -1,0 +1,40 @@
+// durable: a run that can be killed and resumed (M22, §13.5). For each number in
+// examples/data/numbers.txt it writes a file to out/ and waits a second. Kill it partway
+// through, then resume it from its journal: what it already did is answered from the
+// journal, every act is made once, and it goes on where it stopped, on the code it
+// started with, whatever this file says by then.
+//
+//     wyrd run examples/durable.wy --grant fs.read=examples/data --grant fs.write=out --real-clock --durable run.wyj
+//     wyrd durable resume run.wyj
+//     wyrd journal show run.wyj
+//     wyrd replay run.wyj
+//
+// Without `--durable`, `wyrd run` refuses it (W5001): a `durable fn` runs durably or not
+// at all.
+
+module resumable
+
+// The number of steps the Collatz sequence takes from `start` to 1.
+fn collatz(start: Int) -> Int {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    steps
+}
+
+durable fn main(fs: Fs) -> Result uses { io.fs.read, io.fs.write, io.print, clock } {
+    let text = fs.read("examples/data/numbers.txt")?
+    var written = 0
+    for word in text.words() {
+        let n = word.to_int().unwrap_or(0)
+        let path = "out/collatz-" ++ n ++ ".txt"
+        fs.write(path, n.to_str() ++ ": " ++ collatz(n).to_str() ++ " steps")?
+        io.print("wrote " ++ path)
+        written += 1
+        clock.sleep(1000)
+    }
+    Ok(written)
+}

@@ -921,3 +921,45 @@ fn a_list_match_with_no_certain_rewrite_is_reported_without_one() {
         assert!(!parsed.is_whole(), "the checker does not judge it");
     }
 }
+
+#[test]
+fn a_durable_function_is_its_own_definition_and_durable_marks_nothing_else() {
+    // `durable fn` (§13.5): parsed, written back the same way, and hashed apart from the
+    // same function without it, since how a run is journaled is part of the definition.
+    let src = "module m\ndurable fn main() -> Int uses { io.print } {\n    1\n}\n";
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Item::Fn { sig, .. } = &parsed.module.items[0] else {
+        panic!("a function");
+    };
+    assert!(sig.durable);
+    let formatted = wyrd_syntax::format_module(&parsed.module);
+    assert!(
+        formatted.contains("durable fn main() -> Int"),
+        "{formatted}"
+    );
+    assert_eq!(
+        wyrd_syntax::format_module(&parse(&formatted).module),
+        formatted,
+        "the canonical form is a fixed point"
+    );
+    let plain = parse("module m\nfn main() -> Int uses { io.print } {\n    1\n}\n");
+    assert_ne!(
+        wyrd_syntax::definition_hash(&parsed.module.items[0]),
+        wyrd_syntax::definition_hash(&plain.module.items[0])
+    );
+    // Before anything but `fn` it is reported, its removal the repair, and what follows
+    // is still read.
+    let misplaced = parse("module m\ndurable struct P { x: Int }\nfn main() -> Int { 1 }\n");
+    let first = misplaced.diagnostics.first().expect("a diagnostic");
+    assert_eq!(first.code, codes::EXPECTED);
+    assert!(first
+        .repair
+        .as_ref()
+        .is_some_and(|repair| repair.replacement.is_empty()));
+    assert_eq!(
+        misplaced.module.items.len(),
+        2,
+        "the struct and the function"
+    );
+}

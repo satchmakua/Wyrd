@@ -4,11 +4,15 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
 
-use crate::encode::event_blobs;
-use crate::{Blob, End, Event, Header, Record};
+use crate::encode::{event_blobs, is_act};
+use crate::{Blob, End, Event, Header, Intent, Record, Resumed};
 
 /// The first line of every journal: the format and its version (§19.1).
 pub const MAGIC: &str = "wyrd.journal.v0";
+
+/// Why a journal with no header is broken: its run stopped before it began (M22: a
+/// durable run killed this early did nothing, and has nothing to resume).
+pub const NO_HEADER: &str = "the journal ends before its header";
 
 /// The link before the first record.
 fn genesis() -> blake3::Hash {
@@ -103,6 +107,23 @@ impl<W: Write> Writer<W> {
         Ok(hash)
     }
 
+    /// Go on writing `journal` after its last record (M22): the next record links to
+    /// its head, is counted after its records, and no blob it holds is written again.
+    /// `out` is where it was read from, positioned after the last record kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the journal's head is not a link.
+    pub fn continuing(out: W, journal: &Journal) -> io::Result<Self> {
+        let prev = blake3::Hash::from_hex(&journal.head).map_err(io::Error::other)?;
+        Ok(Writer {
+            out,
+            prev,
+            records: journal.records,
+            blobs: journal.blobs.keys().cloned().collect(),
+        })
+    }
+
     /// How many records have been written.
     #[must_use]
     pub fn records(&self) -> usize {
@@ -127,6 +148,11 @@ pub struct Journal {
     pub records: usize,
     /// The last record's link.
     pub head: String,
+    /// In a durable journal that stops while an act was in flight: the act, intended and
+    /// never recorded as made. Whether it reached the world is not known.
+    pub in_doubt: Option<Intent>,
+    /// In a durable journal: each place the run was resumed, in order.
+    pub resumptions: Vec<Resumed>,
 }
 
 impl Journal {
@@ -186,6 +212,22 @@ impl fmt::Display for Broken {
             )
         }
     }
+}
+
+/// Read what a stopped run left of its journal (M22): every record up to the last whole
+/// one. A line the run was writing when it stopped, cut off before its end, is not a
+/// record and is left out. The length given back is that of the text kept, where a
+/// resumed run goes on writing.
+///
+/// # Errors
+///
+/// As [`read`], for the text kept.
+pub fn read_tail(text: &str) -> Result<(Journal, usize), Broken> {
+    let kept = match text.rfind('\n') {
+        Some(end) if end + 1 < text.len() => &text[..=end],
+        _ => text,
+    };
+    read(kept).map(|journal| (journal, kept.len()))
 }
 
 /// Read a journal, checking every link, every blob against its hash, and that every
@@ -250,6 +292,9 @@ struct Builder {
     end: Option<End>,
     blobs: HashMap<String, Blob>,
     records: usize,
+    /// An act intended and not yet recorded as made.
+    pending: Option<Intent>,
+    resumptions: Vec<Resumed>,
 }
 
 impl Builder {
@@ -275,20 +320,9 @@ impl Builder {
                 self.refers(record, &refers)?;
                 self.header = Some(*header);
             }
-            Record::Event(event) => {
-                if self.header.is_none() {
-                    return Err(broken("is an event before the header".to_string()));
-                }
-                if event.index != self.events.len() {
-                    return Err(broken(format!(
-                        "is event {}, where event {} belongs",
-                        event.index,
-                        self.events.len()
-                    )));
-                }
-                self.refers(record, &event_blobs(&event))?;
-                self.events.push(event);
-            }
+            Record::Event(event) => self.event(record, event)?,
+            Record::Intent(intent) => self.intent(record, intent)?,
+            Record::Resumed(resumed) => self.resumed(record, resumed)?,
             Record::End(end) => {
                 if self.header.is_none() {
                     return Err(broken("is the end of a run with no header".to_string()));
@@ -300,11 +334,98 @@ impl Builder {
                         self.events.len()
                     )));
                 }
+                if self.pending.is_some() {
+                    return Err(broken(
+                        "ends the run while an act it intended was never made".to_string(),
+                    ));
+                }
                 self.refers(record, std::slice::from_ref(&end.output))?;
                 self.end = Some(end);
             }
         }
         self.records = record;
+        Ok(())
+    }
+
+    /// Whether the journal is a durable run's, as its header says.
+    fn durable(&self) -> bool {
+        self.header.as_ref().is_some_and(|header| header.durable)
+    }
+
+    fn event(&mut self, record: usize, event: Event) -> Result<(), Broken> {
+        let broken = |reason: String| Broken { record, reason };
+        if self.header.is_none() {
+            return Err(broken("is an event before the header".to_string()));
+        }
+        if event.index != self.events.len() {
+            return Err(broken(format!(
+                "is event {}, where event {} belongs",
+                event.index,
+                self.events.len()
+            )));
+        }
+        self.refers(record, &event_blobs(&event))?;
+        let durable = self.durable();
+        match self.pending.take() {
+            Some(intent) if intent.op != event.op || intent.args != event.args => {
+                return Err(broken(format!(
+                    "is not the act intended before it: `{}` was intended",
+                    intent.op
+                )));
+            }
+            None if durable && is_act(&event) => {
+                return Err(broken(
+                    "is an act a durable run made with no intent written before it".to_string(),
+                ));
+            }
+            _ => {}
+        }
+        self.events.push(event);
+        Ok(())
+    }
+
+    /// An act a durable run is about to make (M22).
+    fn intent(&mut self, record: usize, intent: Intent) -> Result<(), Broken> {
+        let broken = |reason: String| Broken { record, reason };
+        if !self.durable() {
+            return Err(broken(
+                "is an intent, which only a durable run's journal holds".to_string(),
+            ));
+        }
+        if self.pending.is_some() {
+            return Err(broken(
+                "intends an act before the one intended before it was made".to_string(),
+            ));
+        }
+        if intent.index != self.events.len() {
+            return Err(broken(format!(
+                "intends event {}, where event {} is next",
+                intent.index,
+                self.events.len()
+            )));
+        }
+        self.pending = Some(intent);
+        Ok(())
+    }
+
+    /// Where a durable run was resumed (M22).
+    fn resumed(&mut self, record: usize, resumed: Resumed) -> Result<(), Broken> {
+        let broken = |reason: String| Broken { record, reason };
+        if !self.durable() {
+            return Err(broken(
+                "resumes a run whose journal is not a durable run's".to_string(),
+            ));
+        }
+        if resumed.at_event != self.events.len() {
+            return Err(broken(format!(
+                "resumes at event {}, where event {} is next",
+                resumed.at_event,
+                self.events.len()
+            )));
+        }
+        // What was in doubt is settled by what the resumed run went on to do.
+        self.pending = None;
+        self.resumptions.push(resumed);
         Ok(())
     }
 
@@ -325,7 +446,7 @@ impl Builder {
         let Some(header) = self.header else {
             return Err(Broken {
                 record: self.records + 1,
-                reason: "the journal ends before its header".to_string(),
+                reason: NO_HEADER.to_string(),
             });
         };
         Ok(Journal {
@@ -335,6 +456,8 @@ impl Builder {
             blobs: self.blobs,
             records: self.records,
             head,
+            in_doubt: self.pending,
+            resumptions: self.resumptions,
         })
     }
 }

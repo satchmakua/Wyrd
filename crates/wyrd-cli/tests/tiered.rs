@@ -118,13 +118,12 @@ fn a_compiled_run_does_in_the_world_what_an_interpreted_one_does() {
     // The same lines printed, and the same result; the compiled run says how much of
     // it was compiled.
     let (a, b) = (stdout(&interpreted), stdout(&compiled));
-    // `line` makes text, so it runs as compiled code since M20.5; the eight native calls
-    // are the interpreter's calls of `line` and `longest_below` — what those call, they
-    // call as compiled code.
+    // Every function compiles since M20.6: `main` is the one native call, and its three
+    // effects — the read, the print, the write — it asks the run for.
     assert!(
         b.contains(
-            "main -> Ok(8)  (3 effect performances, seed 0, compiled: 4 of 5 functions, \
-             8 native calls)"
+            "main -> Ok(8)  (3 effect performances, seed 0, compiled: 5 of 5 functions, \
+             1 native call, 3 calls back)"
         ),
         "{b}"
     );
@@ -197,10 +196,11 @@ fn why_names_the_same_code_either_way() {
 
 #[test]
 fn the_flagships_routine_runs_the_same_with_its_core_compiled() {
-    // The flagship (M14.5) as its revision left it: `assess` judges the readings and is
-    // pure, so it runs as compiled code; the two functions that reach the world are
-    // interpreted. What the run writes, its interactions with their provenance, each
-    // recording's replay the other way, and the causal answer for its output are the same.
+    // The flagship (M14.5) as its revision left it, every function compiled (M20.6):
+    // `assess` judges the readings itself, and `fetch_obs` and `main` ask the run for
+    // their reads, their write, and the function literal `fetch_obs` maps with. What the
+    // run writes, its interactions with their provenance, each recording's replay the
+    // other way, and the causal answer for its output are the same.
     let flagship = repo().join("examples/flagship");
     let dir = std::env::temp_dir().join(format!("wyrd-tiered-flagship-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -233,7 +233,7 @@ fn the_flagships_routine_runs_the_same_with_its_core_compiled() {
         .filter(|f| f["native"] == true)
         .map(|f| f["name"].as_str().unwrap())
         .collect();
-    assert_eq!(native, ["assess"], "{built}");
+    assert_eq!(native, ["fetch_obs", "assess", "main"], "{built}");
 
     let run = |journal: &str, compiled: bool| -> String {
         let mut args = vec![
@@ -278,18 +278,19 @@ fn the_flagships_routine_runs_the_same_with_its_core_compiled() {
 }
 
 #[test]
-fn the_fifth_g1_journal_replays_with_most_of_its_harness_compiled() {
-    // The harness's pure functions run as compiled code, and are called: the replay makes
-    // the recorded run's interactions, prints its output, and ends with its result. A
-    // change to diagnostics stops this journal replaying, and comes with a new measurement
-    // (bench/results/README.md); this then names the new measurement's journal.
+fn the_fifth_g1_journal_replays_with_its_whole_harness_compiled() {
+    // Every one of the harness's thirty functions runs as compiled code (M20.6), asking
+    // the run for its effects: the replay makes the recorded run's interactions, prints
+    // its output, and ends with its result. A change to diagnostics stops this journal
+    // replaying, and comes with a new measurement (bench/results/README.md); this then
+    // names the new measurement's journal.
     let repo = repo();
     let built: Value =
         serde_json::from_slice(&wyrd(&repo, &["--json", "build", "bench/learnability.wy"]).stdout)
             .unwrap();
     let functions = built["functions"].as_array().unwrap().len();
-    let compiled = usize::try_from(built["compiled"].as_u64().unwrap()).unwrap();
-    assert!(compiled * 2 > functions, "most functions compile: {built}");
+    assert_eq!(functions, 30, "{built}");
+    assert_eq!(built["compiled"], 30, "every function compiles: {built}");
     let out = wyrd(
         &repo,
         &[
@@ -306,6 +307,12 @@ fn the_fifth_g1_journal_replays_with_most_of_its_harness_compiled() {
         replayed["native"]["calls"]
             .as_u64()
             .is_some_and(|calls| calls > 0),
+        "{replayed}"
+    );
+    assert!(
+        replayed["native"]["called_back"]
+            .as_u64()
+            .is_some_and(|asked| asked > 0),
         "{replayed}"
     );
     assert_eq!(replayed["native"]["handed_back"], 0, "{replayed}");
@@ -339,6 +346,59 @@ fn a_compiled_run_keeps_the_runs_budget_of_steps() {
             .is_some_and(|e| e.contains("whole budget of 100000 steps in compiled code")),
         "{failed}"
     );
+}
+
+#[test]
+fn a_write_before_a_failure_in_compiled_code_is_made_once() {
+    // `save` asks the run for the write; then `main` unwraps a number that is not there,
+    // and hands its call back. Running it again answers the write from the record, so
+    // the journal holds one write — the same journal an interpreted run makes,
+    // provenance and all — and the failure is the interpreter's.
+    let dir = sandbox("once");
+    std::fs::write(
+        dir.join("once.wy"),
+        r#"module m
+fn save(fs: Fs, name: Str, text: Str) -> Result uses { io.fs.write } {
+    fs.write("out/" ++ name, text)
+}
+fn main(fs: Fs) -> Int uses { io.fs.write } {
+    save(fs, "first.txt", "one")
+    "two".to_int().unwrap()
+}
+"#,
+    )
+    .unwrap();
+    let record = |journal: &str, compiled: bool| -> Value {
+        let mut args = vec![
+            "--json",
+            "run",
+            "once.wy",
+            "--grant",
+            "fs.write=out",
+            "--record",
+            journal,
+        ];
+        if compiled {
+            args.push("--compiled");
+        }
+        let mut report: Value = serde_json::from_slice(&wyrd(&dir, &args).stdout).unwrap();
+        // How much compiled, and the journal's own name, head, and times, are all that
+        // differ; the journals' events are compared below.
+        let facts = report.as_object_mut().unwrap();
+        facts.remove("compiled");
+        facts.remove("journal");
+        report
+    };
+    let interpreted = record("interpreted.wyj", false);
+    assert_eq!(interpreted["code"], "W3000", "{interpreted}");
+    assert_eq!(record("compiled.wyj", true), interpreted);
+    let (a, b) = (
+        interactions(&dir.join("interpreted.wyj")),
+        interactions(&dir.join("compiled.wyj")),
+    );
+    assert_eq!(a, b);
+    let writes = b.iter().filter(|event| event["op"] == "fs.write").count();
+    assert_eq!(writes, 1, "{b:#?}");
 }
 
 #[test]

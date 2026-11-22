@@ -191,6 +191,12 @@ pub struct FnSig {
     pub requires: Vec<Expr>,
     /// `ensures` postconditions (§6.4). Empty when absent.
     pub ensures: Vec<Expr>,
+    /// `durable fn` (§13.5): a run that reaches it is durable — journaled as it goes, so
+    /// it can be resumed where it stopped. A runtime service's mark (§8.3, Stratum 2),
+    /// not a construct of the kernel: it changes how a run is recorded, not what it
+    /// computes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub durable: bool,
     pub span: Span,
 }
 

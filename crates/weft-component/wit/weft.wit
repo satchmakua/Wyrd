@@ -1,0 +1,95 @@
+/// Weft's run as a WebAssembly component (M23): the parser, the checker, the
+/// interpreter with its broker, and the journal, built together. A run made inside it
+/// reaches nothing but what this world imports, and what it imports is what a run
+/// reaches anywhere: the `Host` trait (`wyrd_eval::Host`, §9.4), and the sink its
+/// journal is written to.
+package weft:run@0.1.0;
+
+/// The world outside a run. Every interaction a Wyrd program has with anything outside
+/// it is one of these, and each was checked by the component's broker before it was
+/// asked. A path is a host's path, written as that host writes it.
+interface host {
+    /// One HTTP request, to be made as written: no redirects followed.
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<string>,
+    }
+
+    /// One HTTP response, whatever its status.
+    record http-response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: string,
+    }
+
+    /// What the operator says a model costs: nanodollars a token.
+    record price {
+        input: u64,
+        output: u64,
+    }
+
+    /// One call to a model: text in, text out, and no tools.
+    record model-call {
+        provider: string,
+        model: string,
+        endpoint: string,
+        system: option<string>,
+        prompt: string,
+        max-tokens: u64,
+        price: option<price>,
+    }
+
+    /// A model's answer, and what the service says the call used.
+    record model-answer {
+        text: string,
+        input-tokens: u64,
+        output-tokens: u64,
+        stop: string,
+    }
+
+    /// Where a path points as written: absolute, `.` and `..` removed from the text,
+    /// nothing on the filesystem consulted.
+    fs-locate: func(path: string) -> string;
+    /// The real location a path names, links and `..` resolved.
+    fs-resolve: func(path: string) -> result<string, string>;
+    /// The text of a file, at a real location.
+    fs-read: func(real: string) -> result<string, string>;
+    /// Write a file, at a real location.
+    fs-write: func(real: string, text: string) -> result<_, string>;
+    /// The names in a directory, sorted, each directory's ending in `/`.
+    fs-list: func(real: string) -> result<list<string>, string>;
+    /// Whether a file or directory is there.
+    fs-exists: func(real: string) -> bool;
+    /// Make one HTTP request.
+    http: func(request: http-request) -> result<http-response, string>;
+    /// Ask a model one thing.
+    model: func(call: model-call) -> result<model-answer, string>;
+    /// The real value of an environment variable, if it is set.
+    env: func(name: string) -> option<string>;
+    /// The real time, in milliseconds since the Unix epoch.
+    now-ms: func() -> s64;
+    /// Wait this many milliseconds of real time.
+    sleep-ms: func(ms: u64);
+}
+
+/// Where a recorded run's journal goes, and the clock its recorder times interactions
+/// by. Neither is authority: the bytes are the record the component writes, and the
+/// clock is never seen by the program.
+interface journal {
+    /// Append bytes to the journal.
+    write: func(bytes: list<u8>) -> result<_, string>;
+    /// Hand what was appended to the operating system, or to the disk for a durable run.
+    flush: func() -> result<_, string>;
+    /// Microseconds on a monotonic clock, from an origin of the host's.
+    elapsed-us: func() -> u64;
+}
+
+world weft {
+    import host;
+    import journal;
+
+    /// Make a run. The request and the answer are JSON: `weft.run.v0`.
+    export run: func(request: string) -> string;
+}

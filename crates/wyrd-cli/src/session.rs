@@ -109,6 +109,7 @@ pub fn session_command<R: BufRead, W: Write>(
     let (program_path, source) = program(args)?;
     let file = std::fs::File::create(path).with_context(|| format!("creating {path}"))?;
     let recording = Recording {
+        durable: false,
         wyrd: VERSION.to_string(),
         recorded_at_ms: SystemTime::now()
             .duration_since(UNIX_EPOCH)

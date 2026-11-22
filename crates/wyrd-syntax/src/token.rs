@@ -4,14 +4,14 @@
 //! foundational design §9.9 — because models transfer best onto mainstream syntax.
 //! The novelty budget is spent on semantics, not on the grammar.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// A half-open byte range `[start, end)` into the source string.
 ///
 /// Byte offsets (not line/column) are the primitive, because diagnostics reference
 /// spans "by hash and offset" (§6.3); [`Span::locate`] derives a human line/column
 /// only when rendering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
     pub start: u32,
     pub end: u32,

@@ -237,8 +237,14 @@ written and the location it really resolves to. A request goes where its URL say
 chain. A path outside every granted directory on its face is refused there, and the
 filesystem is not asked about it. Only then is the path resolved, and the real location
 is authorized again, so a `..` or a symbolic link that leads out is refused for where
-it leads (`crates/wyrd-eval/src/lib.rs::fs_op`). The host is handed the resolved
-location, not the text. For a request, the URL is parsed strictly, and one that could be
+it leads (`crates/wyrd-eval/src/lib.rs::fs_op`). Whether a location is beneath a
+granted one is compared a component at a time, in the host's path syntax
+(`crates/wyrd-eval/src/broker.rs::beneath`). Built for anything but Windows, a path
+written the Windows way is read by Windows rules (`crates/wyrd-eval/src/winpath.rs::beneath`).
+Those rules are held to the standard library's own on Windows
+(`crates/wyrd-eval/src/winpath.rs::every_comparison_agrees_with_the_standard_library_on_windows`),
+so a run inside the WebAssembly component (M23) is confined as a run here is. The host is
+handed the resolved location, not the text. For a request, the URL is parsed strictly, and one that could be
 read two ways is an error rather than a request
 (`crates/wyrd-eval/src/url.rs::Url`); the host and port authorized are the ones
 requested; a program cannot set `Host` or the headers that frame a request; and each
@@ -261,9 +267,10 @@ nothing.
 and, against a real filesystem and a real socket,
 `crates/weft-host/tests/http.rs::put_patch_and_delete_are_sent_as_what_they_are`,
 `crates/wyrd-cli/tests/narrowing.rs::patch_and_delete_reach_a_server_only_when_they_were_granted`,
-`crates/wyrd-cli/tests/authority.rs::reading_outside_the_granted_root_is_denied_directly_through_dotdot_and_through_a_link`
-and
-`crates/wyrd-cli/tests/authority.rs::a_redirect_to_a_host_that_was_not_granted_is_refused`.
+`crates/wyrd-cli/tests/authority.rs::reading_outside_the_granted_root_is_denied_directly_through_dotdot_and_through_a_link`,
+`crates/wyrd-cli/tests/authority.rs::a_redirect_to_a_host_that_was_not_granted_is_refused`
+and, inside the component,
+`crates/wyrd-cli/tests/component.rs::what_the_broker_inside_refuses_it_refuses_as_the_broker_here_does`.
 
 ### L6. The runtime's hold on the entry row
 
@@ -529,6 +536,16 @@ authority came from anywhere but arguments.
   the price the operator stated: an account of the run, not the provider's bill. A call
   that fails or times out is charged a use and no tokens, whatever the service made of
   it.
+- **Inside the WebAssembly component (M23), the outside is the host.** A run made
+  inside `weft-component` is the same interpreter, broker, and recorder, and its world
+  is what the component imports: exactly the `Host` trait's calls and the journal's sink
+  and clock
+  (`crates/weft-wasmtime/tests/component.rs::the_component_imports_the_world_a_run_reaches_and_nothing_else`).
+  The crates it is built from name nothing that reaches the world but the `Write` a
+  journal is written to
+  (`crates/wyrd-eval/tests/authority_safety.rs::the_component_is_built_from_crates_that_reach_nothing_but_its_imports`).
+  Wasmtime and `weft-wasmtime` are assumed as the host is: trusted to keep the
+  component's memory its own and to do what each import asks, and no more.
 - **Nothing else moves the filesystem under the run.** A path is resolved, authorized,
   and then used. The program has no operation that makes a link or moves a directory,
   so it cannot change where a path leads in between. Another process could, and that
@@ -550,8 +567,16 @@ authority came from anywhere but arguments.
   So it reaches nothing this theorem governs. A tiered run (M20,
   [ADR-0019](adr/0019-tiered-runs.md)) is still the interpreter's: it calls that code for
   the functions that compiled, and every interaction it makes is made as this document
-  describes, so the theorem holds for it as stated. Compiled code that performs effects
-  itself would need the statement extended; there is none.
+  describes, so the theorem holds for it as stated. What compiled code does not do itself
+  — an effect, an operation on a capability or a principal — it asks the run for (M20.6,
+  [ADR-0021](adr/0021-compiled-code-asks-the-run.md)): the interpreter evaluates that
+  expression of the module, as it would have, with the scope and the call chain compiled
+  code is in, so each such interaction is the interpreter's too, made through the broker
+  in the order of checks above. Compiled code that performs effects itself would need the
+  statement extended; there is none. The WebAssembly component (M23,
+  [ADR-0024](adr/0024-the-webassembly-component-target.md)) denies `unsafe`, and allows
+  it only in the module holding the bindings wit-bindgen generates for its imports and
+  its export: the canonical ABI's glue, which is wit-bindgen's.
 - **One thread.** The interpreter evaluates one thing at a time, so "at that moment" in
   the theorem is well defined.
 - **The implementation language.** Rust's memory safety, and the compiler.

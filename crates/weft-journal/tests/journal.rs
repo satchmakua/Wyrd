@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use weft_journal::{
-    describe, is_act, read, redact, run_config, shown, Clock, Definition, Divergence, Execute,
-    Executed, Journal, Preview, Recorder, Recording, Redaction, Replay,
+    describe, is_act, read, read_tail, redact, run_config, shown, Clock, Definition, Divergence,
+    Event, Execute, Executed, Journal, Preview, Record, Recorder, Recording, Redaction, Replay,
+    Resume, Resumed, Writer,
 };
 use wyrd_eval::{
     run_in_world, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Run, RunConfig,
@@ -178,6 +179,7 @@ fn recording(src: &str) -> Recording {
 fn recording_under(src: &str, grants: &[&str]) -> Recording {
     let parsed = parse(src);
     Recording {
+        durable: false,
         wyrd: "test".to_string(),
         recorded_at_ms: 0,
         program_path: "report.wy".to_string(),
@@ -1136,4 +1138,243 @@ fn only_a_preview_that_finished_can_be_executed() {
         .err()
         .expect("it did not finish");
     assert!(refused.contains("did not finish"), "{refused}");
+}
+
+// --- Durable journals (M22) -----------------------------------------------------------
+
+/// `PROGRAM`, recorded durably in a standard world: the journal's text.
+fn record_durably() -> String {
+    let parsed = parse(PROGRAM);
+    let run_config = config(
+        PROGRAM,
+        RunConfig {
+            grants: Grants::parse(GRANTS).unwrap(),
+            env: BTreeMap::from([("TOKEN".to_string(), None)]),
+            ..RunConfig::default()
+        },
+    );
+    let mut world = FakeWorld::standard();
+    let mut out = Vec::new();
+    let mut recording = recording(PROGRAM);
+    recording.durable = true;
+    let mut recorder = Recorder::start(&mut world, &mut out, recording).expect("start");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
+    outcome.as_ref().expect("it runs");
+    recorder.finish(&outcome).expect("finish");
+    String::from_utf8(out).expect("a journal is text")
+}
+
+/// A journal's records, as they were written.
+fn written(text: &str) -> Vec<Record> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, record)| serde_json::from_str(record).expect("a record"))
+        .collect()
+}
+
+/// A journal of `records`, linked into a chain of its own.
+fn chained(records: &[Record]) -> String {
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out).expect("a journal");
+    for record in records {
+        writer.write(record).expect("written");
+    }
+    writer.flush().expect("flushed");
+    drop(writer);
+    String::from_utf8(out).expect("a journal is text")
+}
+
+/// Lines, each ended as a journal ends them.
+fn text_of(lines: &[&str]) -> String {
+    lines.iter().flat_map(|line| [*line, "\n"]).collect()
+}
+
+/// Events, without the times that differ from run to run.
+fn untimed(events: Vec<Event>) -> Vec<Event> {
+    events
+        .into_iter()
+        .map(|mut event| {
+            event.at_us = 0;
+            event
+        })
+        .collect()
+}
+
+#[test]
+fn a_durable_journal_writes_each_act_down_before_it_is_made() {
+    let text = record_durably();
+    let journal = read(&text).expect("intact");
+    assert!(journal.header.durable);
+    let records = written(&text);
+    let mut acts = 0;
+    for (at, record) in records.iter().enumerate() {
+        let Record::Event(event) = record else {
+            continue;
+        };
+        if !is_act(event) {
+            continue;
+        }
+        acts += 1;
+        // The record before an act's event, past the payloads it refers to, is its intent.
+        let before = records[..at]
+            .iter()
+            .rev()
+            .find(|record| !matches!(record, Record::Blob(_)));
+        let Some(Record::Intent(intent)) = before else {
+            panic!("event {} has no intent before it", event.index);
+        };
+        assert_eq!(
+            (intent.index, &intent.op, &intent.args),
+            (event.index, &event.op, &event.args)
+        );
+    }
+    assert_eq!(acts, 1, "the report's write");
+    // What a plain recording records, a durable one records too.
+    let (plain, _) = record(PROGRAM, &mut FakeWorld::standard());
+    assert_eq!(
+        untimed(journal.events),
+        untimed(read(&plain).unwrap().events)
+    );
+}
+
+#[test]
+fn a_line_cut_off_as_it_was_written_is_left_out() {
+    let text = record_durably();
+    let lines: Vec<&str> = text.lines().collect();
+    let keep = lines.len() - 3;
+    let kept = text_of(&lines[..keep]);
+    let torn = format!("{kept}{}", &lines[keep][..20]);
+    assert!(read(&torn).is_err(), "a cut-off line is not a record");
+    let (journal, length) = read_tail(&torn).expect("every whole record");
+    assert_eq!(length, kept.len());
+    assert_eq!(journal.records, keep - 1);
+    assert!(journal.end.is_none());
+    // A journal whose last line is whole is kept whole.
+    let (whole, length) = read_tail(&text).expect("intact");
+    assert_eq!(length, text.len());
+    assert!(whole.end.is_some());
+}
+
+#[test]
+fn an_act_intended_and_not_recorded_as_made_is_in_doubt() {
+    let text = record_durably();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.contains("\"kind\":\"intent\""))
+        .expect("an intent");
+    let cut = text_of(&lines[..=at]);
+    let journal = read(&cut).expect("intact as far as it goes");
+    let intent = journal.in_doubt.as_ref().expect("an act in doubt");
+    assert_eq!(intent.index, journal.events.len());
+    assert_eq!(intent.op, "fs.write");
+}
+
+#[test]
+fn intents_belong_to_durable_journals_and_each_act_to_its_intent() {
+    let records = written(&record_durably());
+    // In a journal that is not durable, an intent is out of place.
+    let mut plain = records.clone();
+    for record in &mut plain {
+        if let Record::Run(header) = record {
+            header.durable = false;
+        }
+    }
+    let broken = read(&chained(&plain)).expect_err("an intent in a recording");
+    assert!(broken.reason.contains("only a durable run"), "{broken}");
+    // An act a durable run made with no intent before it.
+    let unintended: Vec<Record> = records
+        .iter()
+        .filter(|record| !matches!(record, Record::Intent(_)))
+        .cloned()
+        .collect();
+    let broken = read(&chained(&unintended)).expect_err("an act with no intent");
+    assert!(
+        broken.reason.contains("no intent written before it"),
+        "{broken}"
+    );
+    // An event that is not the act intended before it.
+    let mut other = records.clone();
+    if let Some(Record::Intent(intent)) = other
+        .iter_mut()
+        .find(|record| matches!(record, Record::Intent(_)))
+    {
+        intent.op = "fs.read".to_string();
+    }
+    let broken = read(&chained(&other)).expect_err("another act");
+    assert!(broken.reason.contains("not the act intended"), "{broken}");
+    // A resumption settles what was in doubt; one at the wrong place is broken.
+    let at = records
+        .iter()
+        .position(|record| matches!(record, Record::Intent(_)))
+        .unwrap();
+    let index = records[..at]
+        .iter()
+        .filter(|record| matches!(record, Record::Event(_)))
+        .count();
+    let resumed = |at_event| {
+        Record::Resumed(Resumed {
+            at_event,
+            at_ms: 0,
+            wyrd: "test".to_string(),
+            again: None,
+        })
+    };
+    let mut settled = records[..=at].to_vec();
+    settled.push(resumed(index));
+    let journal = read(&chained(&settled)).expect("a resumption after an act in doubt");
+    assert!(journal.in_doubt.is_none());
+    assert_eq!(journal.resumptions.len(), 1);
+    let mut misplaced = records[..=at].to_vec();
+    misplaced.push(resumed(index + 1));
+    let broken = read(&chained(&misplaced)).expect_err("resumed at the wrong event");
+    assert!(broken.reason.contains("resumes at event"), "{broken}");
+}
+
+#[test]
+fn a_journal_cut_after_any_record_resumes_to_the_whole_runs_events() {
+    // In-process, through `Resume`: every cut of the durable journal, resumed in a
+    // standard world, ends with exactly the events the whole run recorded.
+    let whole = record_durably();
+    let want = untimed(read(&whole).unwrap().events);
+    let lines: Vec<&str> = whole.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("\"kind\":\"run\""))
+        .unwrap();
+    for k in header + 1..lines.len() {
+        let cut = text_of(&lines[..k]);
+        let (journal, kept) = read_tail(&cut).expect("as far as it goes");
+        let mut out = cut.clone().into_bytes();
+        out.truncate(kept);
+        let mut world = FakeWorld::standard();
+        let recorder = Recorder::resume(&mut world, &mut out, &journal, 0).expect("resume");
+        let resumed = Resumed {
+            at_event: journal.events.len(),
+            at_ms: 0,
+            wyrd: "test".to_string(),
+            again: None,
+        };
+        let mut host = Resume::new(&journal, recorder, resumed);
+        let parsed = parse(PROGRAM);
+        let run_config = config(PROGRAM, run_config(&journal).unwrap());
+        let outcome = run_in_world(&parsed.module, "main", run_config, &mut host);
+        let (_, resumption) = host.finish(&outcome).expect("finished");
+        assert!(
+            resumption.parted.is_none(),
+            "cut after line {k}: {resumption:?}"
+        );
+        let resumed = read(&String::from_utf8(out).unwrap()).expect("intact");
+        assert_eq!(untimed(resumed.events), want, "cut after line {k}");
+        assert!(resumed.end.is_some(), "cut after line {k}");
+        // What the record answered was not done again: the report was written once in
+        // all, by the cut-off run if its write was recorded, or by the resumed run.
+        let recorded_write = journal.events.iter().any(|event| event.op == "fs.write");
+        assert_eq!(
+            world.wrote.len(),
+            usize::from(!recorded_write),
+            "cut after line {k}"
+        );
+    }
 }

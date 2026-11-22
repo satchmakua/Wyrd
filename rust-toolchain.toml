@@ -3,3 +3,6 @@
 [toolchain]
 channel = "1.96"
 components = ["rustfmt", "clippy"]
+# The pure crates also build as a WebAssembly component (M23): no WASI, so the
+# component's imports are only the ones Weft declares.
+targets = ["wasm32-unknown-unknown"]

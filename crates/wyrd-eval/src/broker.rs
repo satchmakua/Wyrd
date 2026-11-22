@@ -866,6 +866,24 @@ pub struct Broker {
     caps: Vec<CapState>,
 }
 
+/// Whether `place` is `root` or beneath it, compared a component at a time.
+///
+/// A path's syntax is its host's. Built for Windows, this is the platform's own
+/// comparison. Built for anything else, a path written the Windows way is read by
+/// Windows rules ([`crate::winpath`]), so a WebAssembly component run by a host on
+/// Windows confines a program as a build for Windows does (M23). Every path compared
+/// here is one a host answered, and a host that is not Windows never answers one
+/// written that way.
+fn beneath(place: &Path, root: &Path) -> bool {
+    #[cfg(not(windows))]
+    if let (Some(place), Some(root)) = (place.to_str(), root.to_str()) {
+        if crate::winpath::written(place) || crate::winpath::written(root) {
+            return crate::winpath::beneath(place, root);
+        }
+    }
+    place.starts_with(root)
+}
+
 /// A real path in the form people write, without the `\\?\` prefix Windows gives a
 /// resolved one.
 fn display_path(real: &Path) -> String {
@@ -1209,7 +1227,7 @@ impl Broker {
                     };
                     let admitted = roots.iter().any(|root| {
                         let within = if lexical { &root.lexical } else { &root.real };
-                        place.starts_with(within) && if write { root.write } else { root.read }
+                        beneath(place, within) && if write { root.write } else { root.read }
                     });
                     if !admitted {
                         return Some(Denial::PathNotAllowed {
@@ -1294,9 +1312,7 @@ impl Broker {
     pub fn reaches(&self, id: CapId, place: &Path) -> bool {
         !self.is_revoked(id)
             && self.chain(id).all(|(_, cap)| match &cap.limit {
-                Some(Limit::Roots(roots)) => {
-                    roots.iter().any(|root| place.starts_with(&root.lexical))
-                }
+                Some(Limit::Roots(roots)) => roots.iter().any(|root| beneath(place, &root.lexical)),
                 _ => true,
             })
     }

@@ -17,29 +17,41 @@
 //! starts and gives back only its result when it returns; each turn of a loop truncates
 //! what the turn before allocated. A mutable local owns its own slot, which assignment
 //! copies into, so state carried across turns lives below the loop's mark.
+//!
+//! What compiled code does not do itself, it asks the run for (M20.6): an effect, an
+//! operation on a capability or a principal, a call of a function that did not compile
+//! or of a function value, a function literal, a method that takes a function. The
+//! runtime hands the run the expression, by where it is, with every local in scope, the
+//! compiled functions on the way to it, and the ones that ran since it last asked; the
+//! interpreter evaluates the expression there exactly as it would have, and its value
+//! comes back as a handle. An expression asked for writes no local and does not leave
+//! itself, so nothing compiled code holds changes behind it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cranelift_codegen::ir::{condcodes::IntCC, types, BlockArg, FuncRef, InstBuilder};
 use cranelift_module::Module as _;
 use wyrd_check::prelude;
-use wyrd_eval::{pure, value, Value};
+use wyrd_eval::{pure, value, Answer, Back, Site, Value};
 use wyrd_syntax::ast::{
-    Arg, Arm, AssignOp, BinOp, Block, Expr, FnSig, Ident, Item, Module, Pattern, Stmt, UnOp,
+    Arg, Arm, AssignOp, BinOp, Block, Expr, FnSig, Ident, Item, Module, Param, Pattern, Stmt, Type,
+    UnOp,
 };
 use wyrd_syntax::Span;
 
-use crate::{Frame, IrValue, Local, Lower, Mode, INTERPRET};
+use crate::{Frame, IrValue, Local, Lower, Mode, INTERPRET, LEFT};
 
 // --- What the module declares ---------------------------------------------------------
 
 /// The declarations compiled code needs: each enum's variants and their payload
-/// arity, each struct's fields in order, and every function's name.
+/// arity, each struct's fields in order, every function's name, and the capabilities
+/// the module declares.
 pub(crate) struct Program<'a> {
     pub(crate) enums: HashMap<&'a str, Vec<(&'a str, usize)>>,
     pub(crate) structs: HashMap<&'a str, Vec<&'a str>>,
     pub(crate) functions: HashSet<&'a str>,
+    pub(crate) capabilities: HashSet<&'a str>,
 }
 
 impl<'a> Program<'a> {
@@ -48,6 +60,7 @@ impl<'a> Program<'a> {
             enums: HashMap::new(),
             structs: HashMap::new(),
             functions: HashSet::new(),
+            capabilities: HashSet::new(),
         };
         for item in &module.items {
             match item {
@@ -65,6 +78,9 @@ impl<'a> Program<'a> {
                 Item::Fn { sig, .. } => {
                     program.functions.insert(sig.name.text.as_str());
                 }
+                Item::Capability { name, .. } => {
+                    program.capabilities.insert(name.text.as_str());
+                }
                 _ => {}
             }
         }
@@ -75,7 +91,8 @@ impl<'a> Program<'a> {
 // --- What compiled code refers to by number -------------------------------------------
 
 /// The constants, names, variants, record shapes, and patterns compiled code refers to
-/// by number, made when the module is compiled and shared by every call.
+/// by number, made when the module is compiled and shared by every call; the expressions
+/// it asks the run for; and the compiled functions, in the order of their bits.
 #[derive(Debug, Default)]
 pub(crate) struct Tables {
     pub(crate) consts: Vec<Value>,
@@ -83,6 +100,18 @@ pub(crate) struct Tables {
     pub(crate) variants: Vec<(String, String)>,
     pub(crate) records: Vec<RecordShape>,
     pub(crate) patterns: Vec<Pattern>,
+    pub(crate) sites: Vec<SiteShape>,
+    pub(crate) functions: Vec<String>,
+    /// How many words the bits of the functions that ran take.
+    pub(crate) words: usize,
+}
+
+/// An expression compiled code asks the run for: where it is, and the locals in scope
+/// there, in the order compiled code gives their values.
+#[derive(Debug)]
+pub(crate) struct SiteShape {
+    pub(crate) at: Span,
+    names: Vec<String>,
 }
 
 /// A record literal's shape: the struct, the fields it declares in order, and the
@@ -127,6 +156,11 @@ impl Tables {
         self.patterns.push(pattern.clone());
         index_of(self.patterns.len() - 1)
     }
+
+    fn site(&mut self, at: Span, names: Vec<String>) -> i64 {
+        self.sites.push(SiteShape { at, names });
+        index_of(self.sites.len() - 1)
+    }
 }
 
 /// The binary operators, by the number compiled code carries for each.
@@ -154,21 +188,29 @@ fn binary_number(op: BinOp) -> i64 {
 // --- The heap a call owns -------------------------------------------------------------
 
 /// The values one call of compiled code holds, by handle; the arguments being gathered
-/// for the next operation; and what the last pattern bound.
-pub(crate) struct Heap {
+/// for the next operation; what the last pattern bound; the run to ask for what compiled
+/// code does not do itself (M20.6); the compiled functions the call is in, outermost
+/// first; and the steps it had when it was called or last asked.
+pub(crate) struct Heap<'b> {
     values: Vec<Value>,
     args: Vec<Value>,
     bound: Vec<Value>,
     tables: Arc<Tables>,
+    back: &'b mut dyn Back,
+    calls: Vec<usize>,
+    pub(crate) budget: u64,
 }
 
-impl Heap {
-    pub(crate) fn new(tables: Arc<Tables>) -> Self {
+impl<'b> Heap<'b> {
+    pub(crate) fn new(tables: Arc<Tables>, back: &'b mut dyn Back, budget: u64) -> Self {
         Heap {
             values: Vec::new(),
             args: Vec::new(),
             bound: Vec::new(),
             tables,
+            back,
+            calls: Vec::new(),
+            budget,
         }
     }
 
@@ -193,29 +235,37 @@ impl Heap {
     }
 }
 
-/// The frame and the heap behind a pointer compiled code passed to the runtime.
+/// The frame, the heap, and the words of the functions that ran, behind a pointer
+/// compiled code passed to the runtime.
 #[allow(unsafe_code)]
-fn parts<'a>(frame: *mut Frame) -> Option<(&'a mut Frame, &'a mut Heap)> {
+fn parts<'a>(frame: *mut Frame) -> Option<(&'a mut Frame, &'a mut Heap<'a>, &'a mut [u64])> {
     // SAFETY: compiled code calls the runtime only with the frame pointer it was handed,
     // which points at the `Frame` that `invoke` made and keeps for the whole call. The
-    // frame's `heap` is the address of the `Heap` that `invoke` made beside it and keeps
-    // as long, or 0, which `as_mut` turns into `None`. Compiled code is paused while a
-    // runtime function runs, on the same thread, and nothing else touches either object
-    // until the call returns; the references made here do not outlive the runtime
-    // function that asked for them; and the frame and the heap are separate objects, so
-    // the two references never alias.
+    // frame's `heap` is the address of the `Heap` that `invoke` was given and that its
+    // caller keeps as long, or 0, which `as_mut` turns into `None`; that heap holds the
+    // run it asks for (`back`) for as long as it lives, and nothing here outlives it. The
+    // frame's `ran` is the address of the words `invoke` allocated — as many as the
+    // tables count, one bit for every compiled function — and keeps until the call
+    // returns. Compiled code is paused while a runtime function runs, on the same thread,
+    // and touches none of these until it returns; the references made here do not
+    // outlive the runtime function that asked for them, and while one is held across a
+    // call back into the run, compiled code the run calls meanwhile has a frame, a heap,
+    // and words of its own. The frame, the heap, and the words are separate objects, so
+    // the three references never alias.
     unsafe {
         let frame = frame.as_mut()?;
-        let heap = (frame.heap as *mut Heap).as_mut()?;
-        Some((frame, heap))
+        let heap = (frame.heap as *mut Heap<'a>).as_mut()?;
+        let words = heap.tables.words;
+        let ran = std::slice::from_raw_parts_mut(frame.ran as *mut u64, words);
+        Some((frame, heap, ran))
     }
 }
 
 /// Run an operation on the call's heap. `None` from it marks the frame for the
 /// interpreter, and gives 0; compiled code checks the frame after every operation that
 /// can fail.
-fn run(frame: *mut Frame, operation: impl FnOnce(&mut Heap) -> Option<i64>) -> i64 {
-    let Some((frame, heap)) = parts(frame) else {
+fn run(frame: *mut Frame, operation: impl FnOnce(&mut Heap<'_>) -> Option<i64>) -> i64 {
+    let Some((frame, heap, _)) = parts(frame) else {
         return 0;
     };
     if let Some(value) = operation(heap) {
@@ -527,6 +577,15 @@ extern "C" fn rt_mark(frame: *mut Frame) -> i64 {
     run(frame, |heap| Some(index_of(heap.values.len())))
 }
 
+/// A function in the general mode begins: it is on the call chain, and the heap is
+/// marked where it stood.
+extern "C" fn rt_enter(frame: *mut Frame, function: i64) -> i64 {
+    run(frame, |heap| {
+        heap.calls.push(usize::try_from(function).ok()?);
+        Some(index_of(heap.values.len()))
+    })
+}
+
 extern "C" fn rt_truncate(frame: *mut Frame, mark: i64) -> i64 {
     run(frame, |heap| {
         heap.values.truncate(usize::try_from(mark).ok()?);
@@ -545,8 +604,73 @@ extern "C" fn rt_return(frame: *mut Frame, mark: i64, handle: i64) -> i64 {
             heap.values.get(at)?.clone()
         };
         heap.values.truncate(mark);
+        heap.calls.pop();
         Some(heap.push(value))
     })
+}
+
+/// An expression compiled code does not evaluate itself, asked of the run (M20.6). The
+/// values of the locals in scope were gathered as its arguments; the run is told, too,
+/// the compiled functions on the way to it, the ones that ran since compiled code last
+/// asked, how deep it is, and the steps it spent. What the run answers comes back as a
+/// handle; a run that left the expression, or that is not there to ask, stops the call.
+extern "C" fn rt_back(frame: *mut Frame, site: i64, count: i64) -> i64 {
+    let Some((frame, heap, ran)) = parts(frame) else {
+        return 0;
+    };
+    let tables = Arc::clone(&heap.tables);
+    let asked = usize::try_from(site)
+        .ok()
+        .and_then(|at| tables.sites.get(at));
+    let (Some(asked), Some(values)) = (asked, heap.take_args(count)) else {
+        if frame.failure == 0 {
+            frame.failure = INTERPRET;
+        }
+        return 0;
+    };
+    let since = tables
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| {
+            ran.get(bit / 64)
+                .is_some_and(|word| word & (1 << (bit % 64)) != 0)
+        })
+        .map(|(_, name)| name.as_str())
+        .collect();
+    ran.fill(0);
+    let left = u64::try_from(frame.steps.max(0)).unwrap_or(0);
+    let site = Site {
+        at: asked.at,
+        scope: asked.names.iter().cloned().zip(values).collect(),
+        calls: heap
+            .calls
+            .iter()
+            .filter_map(|&function| tables.functions.get(function).map(String::as_str))
+            .collect(),
+        ran: since,
+        depth: u64::try_from(frame.depth).unwrap_or(0),
+        steps: heap.budget.saturating_sub(left),
+    };
+    match heap.back.interpret(site) {
+        Answer::Value(value, steps) => {
+            heap.budget = crate::held(steps);
+            frame.steps = i64::try_from(heap.budget).unwrap_or(i64::MAX);
+            heap.push(value)
+        }
+        Answer::Left => {
+            if frame.failure == 0 {
+                frame.failure = LEFT;
+            }
+            0
+        }
+        Answer::HandBack => {
+            if frame.failure == 0 {
+                frame.failure = INTERPRET;
+            }
+            0
+        }
+    }
 }
 
 /// No arm of a `match` applied: the interpreter reports it.
@@ -587,8 +711,10 @@ pub(crate) fn runtime() -> Vec<(&'static str, *const u8, usize)> {
         ("rt_match", rt_match as *const u8, 2),
         ("rt_bound", rt_bound as *const u8, 1),
         ("rt_mark", rt_mark as *const u8, 0),
+        ("rt_enter", rt_enter as *const u8, 1),
         ("rt_truncate", rt_truncate as *const u8, 1),
         ("rt_return", rt_return as *const u8, 2),
+        ("rt_back", rt_back as *const u8, 2),
         ("rt_no_match", rt_no_match as *const u8, 0),
     ]
 }
@@ -612,41 +738,213 @@ fn pure_binding(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
 }
 
+/// How a local is held: whether it is a `var`, and whether it is declared authority —
+/// a capability or a principal — whose operations are the run's alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) mutable: bool,
+    pub(crate) authority: bool,
+}
+
+/// Whether a parameter is declared authority: a capability, the prelude's or one the
+/// module declares, or a principal.
+pub(crate) fn authority(param: &Param, program: &Program) -> bool {
+    let Some(mut ty) = param.ty.as_ref() else {
+        return false;
+    };
+    while let Type::Ref { inner, .. } = ty {
+        ty = inner;
+    }
+    let Type::Named { path, .. } = ty else {
+        return false;
+    };
+    let name = path.dotted();
+    name == "Principal"
+        || program.capabilities.contains(name.as_str())
+        || prelude::capability(&name).is_some()
+}
+
+/// Whether compiled code asks the run to evaluate a call rather than making it itself
+/// (M20.6): an effect; an operation of authority, or one no value has; a method that
+/// takes a function; a call of a function value, of a module function that is not
+/// compiled, or with named arguments. The interpreter evaluates each as it would there.
+pub(crate) fn asked(
+    callee: &Expr,
+    args: &[Arg],
+    held: &dyn Fn(&str) -> Option<Held>,
+    compiled: &dyn Fn(&str) -> bool,
+    program: &Program,
+) -> bool {
+    if args.iter().any(|arg| arg.name.is_some()) {
+        return true;
+    }
+    match callee {
+        Expr::Name { ident, .. } => {
+            let name = ident.text.as_str();
+            held(name).is_some() || (program.functions.contains(name) && !compiled(name))
+        }
+        Expr::Field { base, field, .. } => {
+            if let Expr::Name { ident, .. } = base.as_ref() {
+                match held(&ident.text) {
+                    // An enum's variant, or a prelude function, compiled code makes;
+                    // anything else on a bare name — an effect, chiefly — the run does.
+                    None => {
+                        let path = format!("{}.{}", ident.text, field.text);
+                        return !program.enums.contains_key(ident.text.as_str())
+                            && prelude::function(&path).is_none();
+                    }
+                    Some(held) if held.authority => return true,
+                    Some(_) => {}
+                }
+            }
+            let method = field.text.as_str();
+            pure::is_higher_order(method) || !prelude::METHODS.iter().any(|m| m.name == method)
+        }
+        _ => true,
+    }
+}
+
+/// Whether the run can evaluate `expr` for compiled code, in a scope of the locals there:
+/// nothing in it writes a local or leaves the expression — no assignment, no mutating
+/// method on a name, no `return`, `?`, `break`, or `continue` — outside the function
+/// literals in it, whose bodies are their own (M20.6).
+fn interpretable(expr: &Expr) -> Result<(), String> {
+    match expr {
+        Expr::Closure { .. } => Ok(()),
+        Expr::Return { .. } => Err(leaves("`return`")),
+        Expr::Try { .. } => Err(leaves("`?`")),
+        Expr::Break { .. } | Expr::Continue { .. } => Err(leaves("`break` or `continue`")),
+        Expr::Call { callee, args, .. } => {
+            if let Expr::Field { base, field, .. } = callee.as_ref() {
+                if prelude::is_mutating_method(&field.text)
+                    && matches!(base.as_ref(), Expr::Name { .. })
+                {
+                    return Err(leaves(&format!("`.{}`", field.text)));
+                }
+            }
+            interpretable(callee)?;
+            args.iter().try_for_each(|arg| interpretable(&arg.value))
+        }
+        Expr::If {
+            cond,
+            then_block,
+            else_branch,
+            ..
+        } => {
+            interpretable(cond)?;
+            interpretable_block(then_block)?;
+            if let Some(branch) = else_branch {
+                interpretable(branch)?;
+            }
+            Ok(())
+        }
+        Expr::Block { block, .. } => interpretable_block(block),
+        Expr::While { cond, body, .. } => {
+            interpretable(cond)?;
+            interpretable_block(body)
+        }
+        Expr::For { iter, body, .. } => {
+            interpretable(iter)?;
+            interpretable_block(body)
+        }
+        Expr::As {
+            principal, body, ..
+        } => {
+            interpretable(principal)?;
+            interpretable_block(body)
+        }
+        other => {
+            let mut found = Ok(());
+            other.for_each_child(&mut |child| {
+                if found.is_ok() {
+                    found = interpretable(child);
+                }
+            });
+            found
+        }
+    }
+}
+
+fn interpretable_block(block: &Block) -> Result<(), String> {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Assign { .. } => return Err(leaves("an assignment")),
+            Stmt::Let { value, .. } => interpretable(value)?,
+            Stmt::Expr { expr, .. } => interpretable(expr)?,
+        }
+    }
+    if let Some(tail) = &block.tail {
+        interpretable(tail)?;
+    }
+    Ok(())
+}
+
+/// Why an expression with `what` in it is not one compiled code can ask the run for.
+fn leaves(what: &str) -> String {
+    format!("it has {what} in an expression it would ask the run for, which compiled code does not do yet")
+}
+
+/// What compiling a body in the general mode found: how many expressions it asks the run
+/// for, and the compiled functions it calls itself.
+pub(crate) struct Checked {
+    pub(crate) asks: usize,
+    pub(crate) calls: HashSet<String>,
+}
+
 /// Whether a body compiles in the general mode, given the functions that compile.
 pub(crate) fn check(
     sig: &FnSig,
     body: &Block,
     program: &Program,
     compiled: &HashSet<&str>,
-) -> Result<(), String> {
+) -> Result<Checked, String> {
+    let params = sig
+        .params
+        .iter()
+        .map(|p| {
+            let held = Held {
+                mutable: p.mutable,
+                authority: authority(p, program),
+            };
+            (p.name.text.clone(), held)
+        })
+        .collect();
     let mut check = Check {
         program,
         compiled,
-        scopes: vec![sig
-            .params
-            .iter()
-            .map(|p| (p.name.text.clone(), p.mutable))
-            .collect()],
+        scopes: vec![params],
         loops: 0,
+        asks: 0,
+        calls: HashSet::new(),
     };
-    check.block(body)
+    check.block(body)?;
+    Ok(Checked {
+        asks: check.asks,
+        calls: check.calls,
+    })
 }
 
 struct Check<'p> {
     program: &'p Program<'p>,
     compiled: &'p HashSet<&'p str>,
-    scopes: Vec<HashMap<String, bool>>,
+    scopes: Vec<HashMap<String, Held>>,
     loops: usize,
+    asks: usize,
+    calls: HashSet<String>,
 }
 
 impl Check<'_> {
-    fn local(&self, name: &str) -> Option<bool> {
+    fn local(&self, name: &str) -> Option<Held> {
         self.scopes.iter().rev().find_map(|s| s.get(name).copied())
     }
 
     fn bind(&mut self, name: &str, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), mutable);
+            let held = Held {
+                mutable,
+                authority: false,
+            };
+            scope.insert(name.to_string(), held);
         }
     }
 
@@ -683,7 +981,7 @@ impl Check<'_> {
                     },
                     _ => return Err("it assigns to what is not a variable".to_string()),
                 };
-                if self.local(&base.text) != Some(true) {
+                if !self.local(&base.text).is_some_and(|held| held.mutable) {
                     return Err(format!("`{}` is not a `var`", base.text));
                 }
                 self.expr(value)
@@ -707,12 +1005,24 @@ impl Check<'_> {
     }
 
     fn args(&mut self, args: &[Arg]) -> Result<(), String> {
-        if args.iter().any(|a| a.name.is_some()) {
-            return Err("it names an argument, which is not compiled yet".to_string());
-        }
-        for arg in args {
-            self.expr(&arg.value)?;
-        }
+        args.iter().try_for_each(|arg| self.expr(&arg.value))
+    }
+
+    /// Whether compiled code asks the run for this call.
+    fn asks(&self, callee: &Expr, args: &[Arg]) -> bool {
+        asked(
+            callee,
+            args,
+            &|name| self.local(name),
+            &|name| self.compiled.contains(name),
+            self.program,
+        )
+    }
+
+    /// An expression compiled code asks the run for: one the run can evaluate there.
+    fn ask(&mut self, expr: &Expr) -> Result<(), String> {
+        interpretable(expr)?;
+        self.asks += 1;
         Ok(())
     }
 
@@ -722,17 +1032,26 @@ impl Check<'_> {
                 .map(|_| ())
                 .map_err(|_| "a literal it holds is not a value".to_string()),
             Expr::Name { ident, .. } => {
-                if self.local(&ident.text).is_some() || ident.text == "None" {
+                let name = ident.text.as_str();
+                if self.local(name).is_some()
+                    || name == "None"
+                    || self.program.functions.contains(name)
+                {
                     Ok(())
                 } else {
                     Err(format!(
-                        "it uses `{}` as a value, which is not compiled yet",
-                        ident.text
+                        "it uses `{name}` as a value, which is not compiled yet"
                     ))
                 }
             }
             Expr::Field { base, field, .. } => self.field(base, field),
-            Expr::Call { callee, args, .. } => self.call(callee, args),
+            Expr::Call { callee, args, .. } => {
+                if self.asks(callee, args) {
+                    return self.ask(expr);
+                }
+                self.call(callee, args)
+            }
+            Expr::Closure { .. } => self.ask(expr),
             Expr::Unary { op, expr, .. } => match op {
                 UnOp::Neg | UnOp::Not => self.expr(expr),
                 _ => Err("it takes a reference, which is not compiled yet".to_string()),
@@ -782,8 +1101,11 @@ impl Check<'_> {
             } => {
                 self.expr(iter)?;
                 self.loops += 1;
-                self.scopes
-                    .push(HashMap::from([(var.text.clone(), *mutable)]));
+                let held = Held {
+                    mutable: *mutable,
+                    authority: false,
+                };
+                self.scopes.push(HashMap::from([(var.text.clone(), held)]));
                 let inside = self.block(body);
                 self.scopes.pop();
                 self.loops -= 1;
@@ -822,8 +1144,12 @@ impl Check<'_> {
         for arm in arms {
             let mut names = Vec::new();
             bindings(&arm.pattern, &mut names);
+            let bound = Held {
+                mutable: false,
+                authority: false,
+            };
             self.scopes
-                .push(names.into_iter().map(|n| (n, false)).collect());
+                .push(names.into_iter().map(|n| (n, bound)).collect());
             let body = self.expr(&arm.body);
             self.scopes.pop();
             body?;
@@ -831,17 +1157,14 @@ impl Check<'_> {
         Ok(())
     }
 
+    /// A call compiled code makes itself: of a compiled function, a prelude function, a
+    /// variant, or a method of a value.
     fn call(&mut self, callee: &Expr, args: &[Arg]) -> Result<(), String> {
         match callee {
-            Expr::Name { ident, .. } if self.local(&ident.text).is_some() => {
-                Err("it calls a function value, which is not compiled yet".to_string())
-            }
             Expr::Name { ident, .. } => {
                 let name = ident.text.as_str();
                 if self.program.functions.contains(name) {
-                    if !self.compiled.contains(name) {
-                        return Err(format!("it calls `{name}`, which is not compiled"));
-                    }
+                    self.calls.insert(name.to_string());
                 } else if matches!(name, "Some" | "Ok" | "Err") {
                     if args.len() != 1 {
                         return Err(format!("its `{name}` is not given one value"));
@@ -863,25 +1186,14 @@ impl Check<'_> {
                 }
                 if let Expr::Name { ident, .. } = base.as_ref() {
                     if self.local(&ident.text).is_none() {
-                        let path = format!("{}.{}", ident.text, field.text);
-                        if prelude::function(&path).is_some() {
-                            return self.args(args);
-                        }
-                        return Err(format!(
-                            "it calls `{path}`, which performs an effect or is not compiled yet"
-                        ));
+                        // A prelude function: everything else on a bare name is asked for.
+                        return self.args(args);
                     }
-                }
-                if pure::is_higher_order(&field.text) {
-                    return Err(format!(
-                        "it calls `.{}`, which takes a function",
-                        field.text
-                    ));
                 }
                 if prelude::is_mutating_method(&field.text) {
                     let owned = matches!(
                         base.as_ref(),
-                        Expr::Name { ident, .. } if self.local(&ident.text) == Some(true)
+                        Expr::Name { ident, .. } if self.local(&ident.text).is_some_and(|held| held.mutable)
                     );
                     if !owned {
                         return Err(format!("it calls `.{}` on what is not a `var`", field.text));
@@ -937,7 +1249,8 @@ impl Lower<'_, '_> {
     /// A function in the general mode: its values are handles.
     pub(crate) fn general_function(&mut self, sig: &FnSig, body: &Block, bit: usize) {
         let given = self.enter(bit);
-        let mark = self.rt("rt_mark", &[]);
+        let function = self.number(index_of(bit));
+        let mark = self.rt("rt_enter", &[function]);
         self.mark = Some(mark);
         let mut scope = HashMap::new();
         for (param, value) in sig.params.iter().zip(&given[1..]) {
@@ -953,6 +1266,7 @@ impl Lower<'_, '_> {
                 Local {
                     var,
                     mutable: param.mutable,
+                    authority: authority(param, self.program),
                 },
             );
         }
@@ -980,8 +1294,44 @@ impl Lower<'_, '_> {
         let var = self.b.declare_var(types::I64);
         self.b.def_var(var, handle);
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), Local { var, mutable });
+            let local = Local {
+                var,
+                mutable,
+                authority: false,
+            };
+            scope.insert(name.to_string(), local);
         }
+    }
+
+    /// Whether compiled code asks the run for this call.
+    fn asks(&self, callee: &Expr, args: &[Arg]) -> bool {
+        let held = |name: &str| {
+            self.local_of(name).map(|local| Held {
+                mutable: local.mutable,
+                authority: local.authority,
+            })
+        };
+        let compiled = |name: &str| self.modes.contains_key(name);
+        asked(callee, args, &held, &compiled, self.program)
+    }
+
+    /// Ask the run to evaluate the expression at `at`, where compiled code is (M20.6):
+    /// every local in scope is given, the innermost of each name.
+    fn ask(&mut self, at: Span) -> IrValue {
+        let mut visible: BTreeMap<String, Local> = BTreeMap::new();
+        for scope in &self.scopes {
+            for (name, local) in scope {
+                visible.insert(name.clone(), *local);
+            }
+        }
+        for local in visible.values() {
+            let handle = self.b.use_var(local.var);
+            self.rt_checked("rt_arg", &[handle]);
+        }
+        let count = self.number(index_of(visible.len()));
+        let site = self.table().site(at, visible.into_keys().collect());
+        let site = self.number(site);
+        self.rt_checked("rt_back", &[site, count])
     }
 
     fn gblock(&mut self, block: &Block) -> IrValue {
@@ -1103,7 +1453,11 @@ impl Lower<'_, '_> {
             }
             Expr::Name { ident, .. } => match self.local_of(&ident.text) {
                 Some(local) => self.b.use_var(local.var),
-                None => self.constant(Value::none()),
+                None if ident.text == "None" => self.constant(Value::none()),
+                // A function of the module, named bare, is a function value.
+                None => self.constant(Value::Fn {
+                    name: ident.text.clone(),
+                }),
             },
             Expr::Field { base, field, .. } => {
                 if let Some(owner) = self.enum_named(base) {
@@ -1114,7 +1468,13 @@ impl Lower<'_, '_> {
                 let name = self.number(name);
                 self.rt_checked("rt_field", &[handle, name])
             }
-            Expr::Call { callee, args, span } => self.gcall(callee, args, *span),
+            Expr::Call { callee, args, span } => {
+                if self.asks(callee, args) {
+                    return self.ask(*span);
+                }
+                self.gcall(callee, args, *span)
+            }
+            Expr::Closure { span, .. } => self.ask(*span),
             Expr::Unary { op, expr, .. } => {
                 let handle = self.gexpr(expr);
                 let op = self.number(i64::from(*op != UnOp::Neg));

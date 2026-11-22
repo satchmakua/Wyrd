@@ -80,13 +80,13 @@ impl ModelUse {
 }
 
 /// A host that counts the model calls passing through it and changes nothing.
-pub(crate) struct Counted<'h> {
-    host: &'h mut (dyn Host + Send),
+pub(crate) struct Counted<H> {
+    host: H,
     pub(crate) models: ModelUse,
 }
 
-impl<'h> Counted<'h> {
-    pub(crate) fn new(host: &'h mut (dyn Host + Send)) -> Self {
+impl<H> Counted<H> {
+    pub(crate) fn new(host: H) -> Self {
         Counted {
             host,
             models: ModelUse::default(),
@@ -94,7 +94,7 @@ impl<'h> Counted<'h> {
     }
 }
 
-impl Host for Counted<'_> {
+impl<H: Host> Host for Counted<H> {
     fn fs_locate(&mut self, path: &str) -> PathBuf {
         self.host.fs_locate(path)
     }

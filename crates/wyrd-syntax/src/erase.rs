@@ -175,6 +175,7 @@ impl Eraser {
             uses_span: sig.uses_span,
             requires,
             ensures,
+            durable: sig.durable,
             span: sig.span,
         }
     }

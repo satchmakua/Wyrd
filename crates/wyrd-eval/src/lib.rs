@@ -28,14 +28,19 @@ mod extract;
 pub mod grants;
 pub mod host;
 mod ops;
+pub mod outcome;
 pub mod pure;
 mod repair;
 mod stdlib;
 mod toolchain;
 pub mod url;
 pub mod value;
+// Read only where the platform's own paths are not Windows's (M23), and by its test.
+#[cfg_attr(windows, allow(dead_code))]
+mod winpath;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use wyrd_store::ContentHash;
@@ -51,12 +56,15 @@ use wyrd_syntax::ast::{
 use wyrd_syntax::Span;
 
 pub use broker::{Broker, CapId, Denial};
-pub use compiled::{Compile, Compiled, NativeCall, NativeLimits, NativeOutcome};
+pub use compiled::{
+    Alone, Answer, Back, Compile, Compiled, NativeCall, NativeLimits, NativeOutcome, Site,
+};
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
 pub use host::{
     dollars, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, NoWorld, Price, Provenance,
 };
+pub use outcome::{Failure, Finished, NarrowsNothing, Outcome};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
@@ -176,10 +184,13 @@ pub struct Run {
 /// How a run's calls of compiled code went: how many the compiled code finished, and how
 /// many it handed back to the interpreter — an argument it does not take, or a failure the
 /// interpreter reports in full.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeStats {
     pub calls: u64,
     pub handed_back: u64,
+    /// How many times compiled code asked the run to evaluate an expression for it
+    /// (M20.6).
+    pub called_back: u64,
 }
 
 /// Run `entry` in `module` with no world behind it: the program can compute, print,
@@ -223,7 +234,13 @@ pub fn run_in_world(
             .saturating_mul(STACK_PER_CALL)
             .clamp(MIN_STACK, MAX_STACK)
     });
+    // WebAssembly has no threads (M23): a component runs the interpreter on the thread
+    // that called it, and the stack it was built with is the one `stack` names.
+    #[cfg(target_family = "wasm")]
+    return run_here(module, entry, config, stack, host);
+    #[cfg(not(target_family = "wasm"))]
     let internal = |message: String| RuntimeError::new(EvalError::Other(message), module.span);
+    #[cfg(not(target_family = "wasm"))]
     std::thread::scope(|scope| {
         let handle = std::thread::Builder::new()
             .name("wyrd-eval".into())
@@ -248,12 +265,12 @@ fn run_here(
     let mut interp = Interpreter::new(module, config, host);
     interp.stack_budget = stack.saturating_sub(STACK_MARGIN);
     if let Some(compile) = compile {
-        interp.compiled = Some(compile(module).map_err(|why| {
+        interp.compiled = Some(Rc::from(compile(module).map_err(|why| {
             RuntimeError::new(
                 EvalError::Other(format!("compiling the module's core failed: {why}")),
                 module.span,
             )
-        })?);
+        })?));
     }
     let outcome = interp
         .root_grants(entry)
@@ -367,9 +384,22 @@ struct Interpreter<'a> {
     /// Where the program set each budget it metered a capability with, by the
     /// capability metered: a refusal by one names the edit that raises it (§6.3).
     meter_sites: HashMap<usize, MeterSites<'a>>,
-    /// The module's core, compiled, when the run was asked to compile it (M20).
-    compiled: Option<Box<dyn Compiled>>,
+    /// The module's functions, compiled, when the run was asked to compile them (M20).
+    /// Shared, so compiled code holding it can ask the run for what it does not do.
+    compiled: Option<Rc<dyn Compiled>>,
     native_stats: NativeStats,
+    /// For each call of compiled code in progress, innermost last: what each expression
+    /// it asked the run for came to, in order (M20.6). A call handed back runs again with
+    /// these as the answers, so nothing it asked for happens twice.
+    asked: Vec<Vec<(Span, Value)>>,
+    /// The answers a call handed back is running again with, while any are left.
+    replaying: Option<VecDeque<(Span, Value)>>,
+    /// Where evaluation went when it left an expression compiled code asked for: the run
+    /// goes on with it once the compiled code has unwound.
+    left: Option<Flow>,
+    /// The expressions compiled code may ask the run for — every call and function
+    /// literal in a body — by where they are.
+    sites: HashMap<(u32, u32), &'a Expr>,
     /// Who is acting: the run's principal at the bottom, each enclosing `as` block's
     /// above it, the innermost on top (§9.5).
     acting: Vec<Principal>,
@@ -444,6 +474,18 @@ impl<'a> Interpreter<'a> {
                 structs.insert(record.name, fields);
             }
         }
+        let mut sites = HashMap::new();
+        if config.compile.is_some() {
+            for item in &module.items {
+                if let Item::Fn {
+                    body: FnBody::Block { block },
+                    ..
+                } = item
+                {
+                    block.for_each_expr(&mut |expr| index_sites(expr, &mut sites));
+                }
+            }
+        }
         Self {
             fns,
             enums,
@@ -464,6 +506,10 @@ impl<'a> Interpreter<'a> {
             meter_sites: HashMap::new(),
             compiled: None,
             native_stats: NativeStats::default(),
+            asked: Vec::new(),
+            replaying: None,
+            left: None,
+            sites,
             acting: vec![config.principal.clone()],
             revoked: HashSet::new(),
             rng: SplitMix64::new(config.seed),
@@ -555,10 +601,14 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
+        let replaying = self.replaying.is_some();
         if let Some(outcome) = self.native_call(name, &args) {
             self.depth -= 1;
             return outcome;
         }
+        // A call compiled code handed back after asking the run for something runs again
+        // here, answered from the record of what it asked (M20.6).
+        let again = !replaying && self.replaying.is_some();
         // A function body sees its parameters and the globals, never the caller's
         // locals: swap in a fresh environment for the duration of the call.
         let frame: Scope = sig
@@ -568,7 +618,10 @@ impl<'a> Interpreter<'a> {
             .zip(args)
             .collect();
         let name: Arc<str> = Arc::from(name);
-        self.ran.insert(Arc::clone(&name));
+        // What runs again was said to have run the first time.
+        if self.replaying.is_none() {
+            self.ran.insert(Arc::clone(&name));
+        }
         self.calls.push(name);
         let saved_env = std::mem::replace(&mut self.env, vec![frame]);
         let saved_resumes = std::mem::take(&mut self.resume_stack);
@@ -577,6 +630,12 @@ impl<'a> Interpreter<'a> {
         self.env = saved_env;
         self.calls.pop();
         self.depth -= 1;
+        if again && self.replaying.take().is_some() {
+            return Err(other(
+                "running a call again asked for less than its compiled code did",
+                span,
+            ));
+        }
         match result {
             Ok(value) | Err(Flow::Return(value)) => Ok(value),
             Err(Flow::Break | Flow::Continue) => Err(other(
@@ -595,18 +654,24 @@ impl<'a> Interpreter<'a> {
     /// the host, and nothing happens twice. Its steps are charged to the run's budget,
     /// and the functions it ran are added to what the next interaction says ran.
     fn native_call(&mut self, name: &str, args: &[Value]) -> Option<Flowing> {
-        let call = {
-            let compiled = self.compiled.as_ref()?;
-            if !compiled.has(name) {
-                return None;
-            }
-            let limits = NativeLimits {
-                depth: u64::try_from(self.depth).unwrap_or(u64::MAX),
-                depth_limit: u64::try_from(self.config.depth_limit).unwrap_or(u64::MAX),
-                steps: self.config.step_limit.saturating_sub(self.steps),
-            };
-            compiled.call(name, args, limits)
+        // While a call handed back runs again, what its compiled code asked for is
+        // answered from the record, so nothing runs as compiled code until those answers
+        // are spent.
+        if self.replaying.is_some() {
+            return None;
+        }
+        let compiled = Rc::clone(self.compiled.as_ref()?);
+        if !compiled.has(name) {
+            return None;
+        }
+        let limits = NativeLimits {
+            depth: u64::try_from(self.depth).unwrap_or(u64::MAX),
+            depth_limit: u64::try_from(self.config.depth_limit).unwrap_or(u64::MAX),
+            steps: self.config.step_limit.saturating_sub(self.steps),
         };
+        self.asked.push(Vec::new());
+        let call = compiled.call(name, args, limits, self);
+        let asked = self.asked.pop().unwrap_or_default();
         self.steps = self.steps.saturating_add(call.steps);
         for ran in call.ran {
             self.ran.insert(Arc::from(ran));
@@ -624,9 +689,54 @@ impl<'a> Interpreter<'a> {
                 at,
             ))),
             NativeOutcome::Failed(error, at) => Some(Err(fail(error, at))),
+            // Where evaluation went from inside an expression compiled code asked for:
+            // the run goes on with it, as it would have from the interpreted call.
+            NativeOutcome::Left => Some(Err(self.left.take().unwrap_or_else(|| {
+                other(
+                    "compiled code left a call, and nothing said where to",
+                    Span::new(0, 0),
+                )
+            }))),
             // The interpreter runs it, and meets what the compiled code met, reported in
-            // full: compiled functions perform no effects, so nothing happens twice.
-            NativeOutcome::Interpret => None,
+            // full. What the compiled code asked the run for is answered from the record
+            // of what it was told, so nothing happens twice.
+            NativeOutcome::Interpret => {
+                if !asked.is_empty() {
+                    self.replaying = Some(asked.into());
+                }
+                None
+            }
+        }
+    }
+
+    /// What compiled code was told when it asked for `expr`, while a call it handed back
+    /// runs again with those answers (M20.6): the expression is not evaluated a second
+    /// time, so nothing it did happens twice.
+    fn answered(&mut self, expr: &Expr) -> Result<Option<Value>, Flow> {
+        let (Expr::Call { span, .. } | Expr::Closure { span, .. }) = expr else {
+            return Ok(None);
+        };
+        if !self
+            .compiled
+            .as_ref()
+            .is_some_and(|compiled| compiled.asks(*span))
+        {
+            return Ok(None);
+        }
+        let Some(answers) = self.replaying.as_mut() else {
+            return Ok(None);
+        };
+        match answers.pop_front() {
+            Some((at, value)) if at == *span => {
+                if answers.is_empty() {
+                    self.replaying = None;
+                }
+                Ok(Some(value))
+            }
+            _ => Err(other(
+                "running a call again parted from what its compiled code asked for",
+                *span,
+            )),
         }
     }
 
@@ -697,7 +807,9 @@ impl<'a> Interpreter<'a> {
             .zip(args)
             .collect();
         if let Some((owner, label)) = self.closure_owners.get(def).cloned() {
-            self.ran.insert(owner);
+            if self.replaying.is_none() {
+                self.ran.insert(owner);
+            }
             self.calls.push(label);
         }
         let saved_env = std::mem::replace(&mut self.env, vec![closed_over, frame]);
@@ -2692,6 +2804,11 @@ impl<'a> Interpreter<'a> {
 
     fn eval(&mut self, expr: &'a Expr) -> Flowing {
         self.tick(expr.span())?;
+        if self.replaying.is_some() {
+            if let Some(value) = self.answered(expr)? {
+                return Ok(value);
+            }
+        }
         match expr {
             Expr::Lit { value, span } => ops::literal(value).map_err(|e| fail(e, *span)),
             Expr::Name { ident, span } => self.eval_name(&ident.text, *span),
@@ -2983,6 +3100,67 @@ impl<'a> Interpreter<'a> {
 
 /// The variable an assignment writes and the field path beneath it: `x.a.b` is
 /// `x` with `[a, b]`.
+/// What compiled code asks the run (M20.6): the interpreter evaluates an expression of
+/// the module where compiled code is — its locals in scope, on its call chain, at its
+/// depth — exactly as it would have there, and says what it came to.
+impl Back for Interpreter<'_> {
+    fn interpret(&mut self, site: Site<'_>) -> Answer {
+        self.native_stats.called_back += 1;
+        self.steps = self.steps.saturating_add(site.steps);
+        for name in site.ran {
+            self.ran.insert(Arc::from(name));
+        }
+        let Some(&expr) = self.sites.get(&(site.at.start, site.at.end)) else {
+            self.left = Some(other(
+                "compiled code asked for an expression the module does not have",
+                site.at,
+            ));
+            return Answer::Left;
+        };
+        let depth = usize::try_from(site.depth).unwrap_or(usize::MAX);
+        let depth = std::mem::replace(&mut self.depth, depth);
+        let calls = self.calls.len();
+        self.calls
+            .extend(site.calls.iter().map(|name| Arc::<str>::from(*name)));
+        let scope: Scope = site.scope.into_iter().collect();
+        let env = std::mem::replace(&mut self.env, vec![scope]);
+        let resumes = std::mem::take(&mut self.resume_stack);
+        let result = self.eval(expr);
+        self.resume_stack = resumes;
+        self.env = env;
+        self.calls.truncate(calls);
+        self.depth = depth;
+        match result {
+            Ok(value) => {
+                if let Some(asked) = self.asked.last_mut() {
+                    asked.push((site.at, value.clone()));
+                }
+                Answer::Value(value, self.config.step_limit.saturating_sub(self.steps))
+            }
+            Err(flow @ (Flow::Fail(_) | Flow::Abort { .. })) => {
+                self.left = Some(flow);
+                Answer::Left
+            }
+            Err(_) => {
+                self.left = Some(other(
+                    "control flow left an expression compiled code asked the run for",
+                    site.at,
+                ));
+                Answer::Left
+            }
+        }
+    }
+}
+
+/// Every call and function literal in `expr`, by where it is: the expressions compiled
+/// code may ask a run to evaluate (M20.6).
+fn index_sites<'a>(expr: &'a Expr, sites: &mut HashMap<(u32, u32), &'a Expr>) {
+    if let Expr::Call { span, .. } | Expr::Closure { span, .. } = expr {
+        sites.insert((span.start, span.end), expr);
+    }
+    expr.for_each_child(&mut |child| index_sites(child, sites));
+}
+
 fn place_path<'e>(target: &'e Expr, fields: &mut Vec<&'e str>) -> Option<&'e str> {
     match target {
         Expr::Name { ident, .. } => Some(&ident.text),

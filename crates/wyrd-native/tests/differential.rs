@@ -274,8 +274,10 @@ fn main() -> Int {
 
 #[test]
 fn what_compiles_and_why_the_rest_does_not() {
-    // Text, lists, and calls among them compile in the general mode (M20.5); effects,
-    // function values, and holes do not, each with its reason.
+    // Text, lists, and calls among them compile in the general mode (M20.5); so do
+    // effects and function literals, which compiled code asks the run for (M20.6). A
+    // handler, an expression to ask for that would leave itself, and a hole do not, each
+    // with its reason.
     let src = "module m
 fn greet(name: Str) -> Str { \"hi \" ++ name }
 fn shout() -> Int uses { io.print } { io.print(\"!\")
@@ -284,40 +286,53 @@ fn count(xs: List) -> Int { xs.len() }
 fn helper(n: Int) -> Int { count([n]) }
 fn doubled(xs: List) -> List { xs.map(fn(x) { x * 2 }) }
 fn uses_doubled(xs: List) -> Int { doubled(xs).len() }
+fn half(n: Int) -> Result { if n % 2 == 0 { Ok(n / 2) } else { Err(\"odd\") } }
+fn noisy(n: Int) -> Result uses { io.print } {
+    io.print(half(n)?)
+    Ok(n)
+}
+fn guarded() -> Int uses { io.print } {
+    handle shout() { io.print(line) -> resume(()) }
+}
 fn pending(n: Int) -> Int = ???
 fn twice(n: Int) -> Int { n * 2 }
 fn main() -> Int { twice(21) }";
     let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
     let native = compile(&parsed.module).expect("the machine can be targeted");
-    let report: Vec<(&str, bool, Option<&str>)> = native
+    let report: Vec<(&str, bool, usize, Option<&str>)> = native
         .report()
         .iter()
-        .map(|f| (f.name.as_str(), f.native, f.why_not.as_deref()))
+        .map(|f| (f.name.as_str(), f.native, f.asks, f.why_not.as_deref()))
         .collect();
     assert_eq!(
         report,
         [
-            ("greet", true, None),
+            ("greet", true, 0, None),
+            ("shout", true, 1, None),
+            ("count", true, 0, None),
+            ("helper", true, 0, None),
+            ("doubled", true, 1, None),
+            ("uses_doubled", true, 0, None),
+            ("half", true, 0, None),
             (
-                "shout",
+                "noisy",
                 false,
-                Some("it performs effects, and compiled code performs none yet")
-            ),
-            ("count", true, None),
-            ("helper", true, None),
-            (
-                "doubled",
-                false,
-                Some("it calls `.map`, which takes a function")
+                0,
+                Some(
+                    "it has `?` in an expression it would ask the run for, which compiled \
+                     code does not do yet"
+                )
             ),
             (
-                "uses_doubled",
+                "guarded",
                 false,
-                Some("it calls `doubled`, which is not compiled")
+                0,
+                Some("it uses a handler, which is not compiled yet")
             ),
-            ("pending", false, Some("it has no body yet")),
-            ("twice", true, None),
-            ("main", true, None),
+            ("pending", false, 0, Some("it has no body yet")),
+            ("twice", true, 0, None),
+            ("main", true, 0, None),
         ]
     );
     assert!(native.holds_values("greet") && !native.holds_values("twice"));
@@ -327,6 +342,13 @@ fn main() -> Int { twice(21) }";
             .map(|run| run.value.to_string()),
         Ok("42".to_string())
     );
+    // Compiled code alone has no run to ask: a function that asks, or calls one that
+    // does, runs as compiled code only inside a run.
+    assert!(native
+        .why_not("shout")
+        .is_some_and(|why| why.contains("--compiled")));
+    assert!(native.why_not("uses_doubled").is_some());
+    assert_eq!(native.why_not("main"), None);
 }
 
 #[test]

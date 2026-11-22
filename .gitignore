@@ -53,6 +53,8 @@ tmp/
 !bench/results/learnability-5.public.wyj
 # ...and Reeve's published planner journals, redacted the same way (crates/reeve/results)
 !crates/reeve/results/**/*.public.wyj
+# ...and the journal the Golem experiment's agent recorded, which holds no secret
+!experiments/golem/results/*.wyj
 
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json
@@ -64,3 +66,9 @@ __pycache__/
 # Reeve's working directory (`reeve --dir`, by default .reeve): its journals hold what a
 # repository's API answered, and stay where they were made
 .reeve/
+
+# The Golem experiment (experiments/golem): its build output, and the guides Golem's CLI
+# writes beside an application on every build, which are Golem's and not this project's
+/experiments/golem/target/
+/experiments/golem/golem-temp/
+/experiments/golem/.agents/

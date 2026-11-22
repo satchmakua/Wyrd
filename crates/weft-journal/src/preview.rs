@@ -47,7 +47,13 @@ impl<H: Host, W: Write> Preview<H, W> {
     /// Returns the error from writing its header.
     pub fn start(inner: H, out: W, recording: Recording) -> io::Result<Self> {
         Ok(Preview {
-            recorder: Recorder::begin(inner, out, recording, true)?,
+            recorder: Recorder::begin(
+                inner,
+                out,
+                recording,
+                true,
+                Box::new(crate::record::Monotonic::new()),
+            )?,
             written: BTreeMap::new(),
             acts: 0,
         })

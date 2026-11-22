@@ -14,8 +14,8 @@ use std::io::{self, Write};
 use serde_json::Value;
 
 use crate::chain::{Journal, Writer};
-use crate::encode::event_blobs;
-use crate::{Record, Redaction};
+use crate::encode::{event_blobs, is_act};
+use crate::{Intent, Record, Redaction};
 
 /// What a redaction wrote.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,14 +68,32 @@ pub fn redact<W: Write>(journal: &Journal, drop: &[String], out: W) -> io::Resul
     writer.write(&Record::Run(Box::new(header)))?;
 
     let (mut responses, mut headers) = (0, 0);
+    // A durable journal keeps its intents and resumptions where they were (M22).
+    let resumed_at = |at: usize| journal.resumptions.iter().filter(move |r| r.at_event == at);
     for event in &journal.events {
+        for resumed in resumed_at(event.index) {
+            writer.write(&Record::Resumed(resumed.clone()))?;
+        }
         let mut event = event.clone();
+        if journal.header.durable && is_act(&event) {
+            writer.write(&Record::Intent(Intent {
+                index: event.index,
+                op: event.op.clone(),
+                args: event.args.clone(),
+            }))?;
+        }
         if let Some(left_out) = without_headers(&mut writer, journal, &mut event, &dropped)? {
             responses += 1;
             headers += left_out;
         }
         copy_blobs(&mut writer, journal, &event_blobs(&event))?;
         writer.write(&Record::Event(event))?;
+    }
+    for resumed in resumed_at(journal.events.len()) {
+        writer.write(&Record::Resumed(resumed.clone()))?;
+    }
+    if let Some(intent) = &journal.in_doubt {
+        writer.write(&Record::Intent(intent.clone()))?;
     }
     if let Some(end) = &journal.end {
         copy_blobs(&mut writer, journal, std::slice::from_ref(&end.output))?;

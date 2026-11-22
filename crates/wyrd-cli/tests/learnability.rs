@@ -277,7 +277,13 @@ fn scripts() -> Vec<(String, Script)> {
 }
 
 fn measure(dir: &Path, model: &Model, key: &str) -> Output {
-    wyrd(dir)
+    measuring(dir, model, key, false)
+}
+
+/// [`measure`], with the harness's functions compiled or not.
+fn measuring(dir: &Path, model: &Model, key: &str, compiled: bool) -> Output {
+    let mut command = wyrd(dir);
+    command
         .env("TEST_MODEL_KEY", key)
         .args([
             "run",
@@ -301,9 +307,11 @@ fn measure(dir: &Path, model: &Model, key: &str) -> Output {
             "LEARN_CONFIG=bench/config.json",
             "--record",
             "bench/results/run.wyj",
-        ])
-        .output()
-        .expect("the binary runs")
+        ]);
+    if compiled {
+        command.arg("--compiled");
+    }
+    command.output().expect("the binary runs")
 }
 
 fn report(dir: &Path) -> Value {
@@ -625,6 +633,57 @@ fn every_way_a_round_can_go() {
         stdout(&replayed).contains("the same"),
         "{}",
         stdout(&replayed)
+    );
+}
+
+#[test]
+fn the_harness_makes_the_same_interactions_with_every_function_compiled() {
+    // M20.6: the harness's thirty functions all run as compiled code, asking the run for
+    // their effects. The run makes the same interactions, in the same order, from the
+    // same call chains, with the same definitions run before each (§13.4) — `calls` and
+    // `ran`, which a replay does not compare — and writes the same report. What the
+    // real clock answered is all that may differ.
+    let measured = |name: &str, compiled: bool| -> (Vec<Value>, Value) {
+        let dir = sandbox(name);
+        let model = serve(scripts());
+        project(&dir, &model, 19_500_000, 5);
+        let out = measuring(&dir, &model, KEY, compiled);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+        // Each run has a stand-in of its own, at an address of its own.
+        let journal = fs::read_to_string(dir.join("bench/results/run.wyj"))
+            .unwrap()
+            .replace(&model.authority, "stand-in");
+        let interactions = journal
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter_map(|(_, record)| serde_json::from_str::<Value>(record).ok())
+            .filter(|record| record["kind"] == "event")
+            .map(|event| json!({ "op": event["op"], "provenance": event["provenance"] }))
+            .collect();
+        let mut report = report(&dir);
+        let facts = report.as_object_mut().unwrap();
+        for timed in ["started_at_ms", "finished_at_ms", "measured_on"] {
+            facts.remove(timed);
+        }
+        (interactions, report)
+    };
+    let (interpreted, interpreted_report) = measured("learnability-interpreted", false);
+    let (compiled, compiled_report) = measured("learnability-compiled", true);
+    assert!(interpreted.len() > 20, "{interpreted:#?}");
+    if let Some(at) = compiled.iter().zip(&interpreted).position(|(a, b)| a != b) {
+        panic!(
+            "interaction {at} differs\n  compiled:    {}\n  interpreted: {}",
+            compiled[at], interpreted[at]
+        );
+    }
+    assert_eq!(compiled.len(), interpreted.len());
+    assert_eq!(compiled_report, interpreted_report);
+    // The definitions a model request is made after include the compiled ones.
+    assert!(
+        interpreted.iter().any(|event| event["provenance"]["calls"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().any(|c| c == "ask"))),
+        "{interpreted:#?}"
     );
 }
 

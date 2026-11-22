@@ -1,0 +1,32 @@
+[package]
+name = "weft-wasmtime"
+description = "Runs Weft's component under Wasmtime: a Wyrd run made inside WebAssembly, every interaction answered by the host outside it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+wyrd-eval.workspace = true
+wyrd-check.workspace = true
+serde.workspace = true
+weft-journal.workspace = true
+weft-component.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+# Wasmtime 49 is the newest that builds on the pinned Rust 1.96, and it compiles with
+# the Cranelift 0.136 that wyrd-native already uses. Only what running a component
+# needs, and compiling in parallel: no WASI, no async, no cache, no profiling.
+wasmtime = { version = "49.0.7", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+# The core module the guest crate builds becomes a component here; 0.258 is the
+# encoding Wasmtime 49 and wit-bindgen 0.61 share.
+wit-component = "0.258.3"
+
+[dev-dependencies]
+weft-host.workspace = true
+wyrd-syntax.workspace = true
+
+[lints]
+workspace = true

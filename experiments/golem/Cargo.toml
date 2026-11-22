@@ -1,0 +1,40 @@
+# Weft's run as a Golem agent: an experiment (ROADMAP, "Later in Phase 2", item 1). The
+# parser, checker, interpreter with its broker, and journal are linked into an agent that
+# Golem runs durably, and the run's `Host` is answered with the WASI calls Golem records.
+# See README.md for what it shows. A workspace of its own: Golem builds it, for
+# wasm32-wasip2, with its own toolchain conventions and its fork of wit-bindgen.
+[package]
+name = "weft_agent"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+golem-rust = { version = "3.0.3", features = ["export_golem_agentic"] }
+log = { version = "0.4.29", features = ["kv"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+weft-component = { path = "../../crates/weft-component" }
+weft-journal = { path = "../../crates/weft-journal" }
+wyrd-eval = { path = "../../crates/wyrd-eval" }
+
+# The interpreter is built optimized even in a debug build, as it is in Weft's own
+# workspace: its native frame size bounds how deeply a program can recurse.
+[profile.dev.package.wyrd-eval]
+opt-level = 2
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "symbols"
+
+# Golem's fork of wit-bindgen, as its Rust template uses: golem-rust 3.0.3 is built with
+# it.
+[patch.crates-io]
+wit-bindgen = { git = "https://github.com/golemcloud/wit-bindgen", branch = "wit-bindgen-golem-1.6", version = "=0.59.0" }

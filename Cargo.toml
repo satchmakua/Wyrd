@@ -19,6 +19,8 @@ members = [
     "crates/wyrd-native",   # native code: the integer core compiled with Cranelift
     "crates/weft-host",     # the real world behind a run: confined files, HTTP, env, clock
     "crates/weft-journal",  # the journal: record a run, verify it, replay it offline
+    "crates/weft-component", # the pure crates as a WebAssembly component (built for wasm32)
+    "crates/weft-wasmtime", # runs that component under Wasmtime
     "crates/libweft",       # Weft embedded in a process: a brokered, journaled session (direct mode)
     "crates/wyrd-bench",    # WyrdBench: the learnability harness (§7.1)
     "crates/wyrd-cli",      # the `wyrd` binary — the toolchain, agent-first
@@ -56,6 +58,8 @@ wyrd-native = { path = "crates/wyrd-native" }
 wyrd-bench = { path = "crates/wyrd-bench" }
 weft-host = { path = "crates/weft-host" }
 weft-journal = { path = "crates/weft-journal" }
+weft-component = { path = "crates/weft-component" }
+weft-wasmtime = { path = "crates/weft-wasmtime" }
 wyrd-cli = { path = "crates/wyrd-cli" }
 
 # Lints applied across the workspace. `wyrd fmt` is identity on canonical code
@@ -81,3 +85,37 @@ strip = true
 # builds — which is where most programs are actually run during development.
 [profile.dev.package.wyrd-eval]
 opt-level = 2
+
+# `wyrd run --component` compiles Weft's component before every run (M23), and an
+# unoptimized compiler takes seconds where an optimized one takes a fraction of one,
+# so the crates that compile it are built optimized even in dev and test builds.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2
+[profile.dev.package.wasmparser]
+opt-level = 2
+[profile.dev.package.wasm-encoder]
+opt-level = 2
+[profile.dev.package.wit-parser]
+opt-level = 2
+[profile.dev.package.wit-component]
+opt-level = 2
+[profile.dev.package.wasmtime]
+opt-level = 2
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
+# The component keeps the section that names its WIT world: stripping symbols from a
+# WebAssembly module can drop it, and the module could then not become a component.
+# Debug information is all it sheds.
+[profile.release.package.weft-component]
+strip = "debuginfo"

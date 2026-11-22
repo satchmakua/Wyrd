@@ -473,6 +473,7 @@ impl Parser<'_> {
                 | TokenKind::Trait
                 | TokenKind::Capability
                 | TokenKind::Fn
+                | TokenKind::Durable
                 | TokenKind::Pub
         )
     }
@@ -486,8 +487,35 @@ impl Parser<'_> {
             TokenKind::Trait => Some(self.trait_item()),
             TokenKind::Capability => Some(self.capability_item()),
             TokenKind::Fn => Some(self.fn_item()),
+            TokenKind::Durable => self.durable_item(),
             _ => None,
         }
+    }
+
+    /// `durable fn …` (§13.5): a function a run reaches only when it is durable.
+    /// `durable` marks nothing else, so before anything but `fn` it is reported, with
+    /// its removal as the repair, and what follows is read as if it were not there.
+    fn durable_item(&mut self) -> Option<Item> {
+        let start = self.cur_span();
+        self.bump(); // `durable`
+        if !self.at(&TokenKind::Fn) {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    codes::EXPECTED,
+                    "expected `fn`: `durable` marks a function, and is written before its \
+                     `fn`",
+                    start,
+                )
+                .with_repair("remove `durable`", start, ""),
+            );
+            return self.item();
+        }
+        let mut item = self.fn_item();
+        if let Item::Fn { sig, span, .. } = &mut item {
+            sig.durable = true;
+            *span = join(start, *span);
+        }
+        Some(item)
     }
 
     fn use_item(&mut self) -> Item {
@@ -637,7 +665,9 @@ impl Parser<'_> {
         } else if self.at(&TokenKind::Eq) {
             self.bump();
             // A `fn` that starts a line is the next item, not a literal for a body.
-            let next_item = self.at(&TokenKind::Fn) && self.at_line_start();
+            let next_item = self.at_line_start()
+                && (self.at(&TokenKind::Fn)
+                    || (self.at(&TokenKind::Durable) && matches!(self.peek2(), TokenKind::Fn)));
             if !self.at(&TokenKind::Hole) && self.starts_expr() && !next_item {
                 self.expression_body()
             } else {
@@ -744,6 +774,7 @@ impl Parser<'_> {
             uses_span,
             requires,
             ensures,
+            durable: false,
             span: join(start, self.prev_span()),
         }
     }
@@ -1173,6 +1204,7 @@ impl Parser<'_> {
         match self.peek() {
             TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket | TokenKind::Comma => true,
             TokenKind::Fn => self.at_line_start() && matches!(self.peek2(), TokenKind::Ident(_)),
+            TokenKind::Durable => self.at_line_start() && matches!(self.peek2(), TokenKind::Fn),
             _ => self.at_eof(),
         }
     }

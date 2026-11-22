@@ -1033,12 +1033,17 @@ const REACHES: &[&str] = &[
 
 /// Hold every line of `file` outside comments to naming nothing that reaches the world.
 fn reaching(file: &str, text: &str) {
+    reaching_any(file, text, REACHES);
+}
+
+/// Hold every line of `file` outside comments to naming none of `reaches`.
+fn reaching_any(file: &str, text: &str, reaches: &[&str]) {
     for (number, line) in text.lines().enumerate() {
         let code = line.trim_start();
         if code.starts_with("//") {
             continue;
         }
-        for reach in REACHES {
+        for reach in reaches {
             assert!(
                 !code.contains(reach),
                 "{file}:{}: `{reach}` reaches the world from a crate that must not",
@@ -1085,6 +1090,101 @@ fn the_interpreter_has_no_way_to_the_world_but_the_host() {
                 "{crate_name} depends on `{name}`, which is not known to reach nothing"
             );
         }
+    }
+}
+
+/// The names of a manifest's dependencies in one of its tables.
+fn dependencies_in(manifest: &str, table: &str) -> Vec<String> {
+    manifest
+        .split(table)
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|line| {
+            line.split(['.', '=', ' '])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_component_is_built_from_crates_that_reach_nothing_but_its_imports() {
+    // Weft's component (M23) is the interpreter's crates, held above, with the journal
+    // and the glue that turns the component's imports into the `Host` trait. Those two
+    // may name `std::io`: a journal is written to a `Write` it is handed, which in the
+    // component is its import. The one clock either names is the recorder's own
+    // stopwatch for a process, `Monotonic`, and the component does not use it: it hands
+    // its recorder the clock its host lends. Nothing else of the standard library that
+    // reaches the world is named. What the component imports, and so all it can reach,
+    // is held by weft-wasmtime's `the_component_imports_the_world_a_run_reaches_and_
+    // nothing_else`.
+    let lenient: Vec<&str> = REACHES
+        .iter()
+        .copied()
+        .filter(|reach| !matches!(*reach, "std::io" | "std::time" | "Instant::"))
+        .collect();
+    for crate_name in ["weft-journal", "weft-component"] {
+        for (file, text) in sources(crate_name) {
+            reaching_any(&file, &text, &lenient);
+            let clocks = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .filter(|line| line.contains("std::time") || line.contains("Instant::"))
+                .count();
+            if file == "weft-journal/src/record.rs" {
+                assert_eq!(
+                    clocks, 2,
+                    "{file}: the stopwatch's import and its one reading"
+                );
+                assert!(text.contains("Monotonic(Instant::now())"), "{file}");
+            } else {
+                assert_eq!(clocks, 0, "{file} reads a clock");
+            }
+            if crate_name == "weft-component" {
+                assert!(
+                    !text.contains("Monotonic"),
+                    "{file}: the component's clock is lent"
+                );
+            }
+        }
+        let manifest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(crate_name)
+                .join("Cargo.toml"),
+        )
+        .unwrap();
+        let known: &[&str] = &[
+            "wyrd-eval",
+            "wyrd-check",
+            "wyrd-syntax",
+            "weft-journal",
+            "serde",
+            "serde_json",
+            "blake3",
+        ];
+        for name in dependencies_in(&manifest, "[dependencies]") {
+            assert!(
+                known.contains(&name.as_str()),
+                "{crate_name} depends on `{name}`, which is not known to reach nothing"
+            );
+        }
+        // Built for wasm32 with no system interface, the component adds the canonical
+        // ABI's glue, and nothing else.
+        let wasm = dependencies_in(
+            &manifest,
+            "[target.'cfg(all(target_arch = \"wasm32\", target_os = \"unknown\"))'.dependencies]",
+        );
+        let glue: &[&str] = if crate_name == "weft-component" {
+            &["wit-bindgen"]
+        } else {
+            &[]
+        };
+        assert_eq!(wasm, glue, "{crate_name} on wasm32");
     }
 }
 

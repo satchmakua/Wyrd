@@ -33,6 +33,8 @@
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
 //! does the file IO and printing.
 
+mod component;
+mod durable;
 mod journal;
 mod preview;
 mod session;
@@ -65,7 +67,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); model calls as a capability (M15), narrowing by argument (M16), preview and execute (M17), bodies written `= expr` (M17.5), and Reeve v1 (M18) shipped; next: Phase 2, execution";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23); next: riding a durable component host, as an experiment";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -175,6 +177,12 @@ pub enum Command {
         #[command(subcommand)]
         action: JournalAction,
     },
+    /// Durable runs (§13.5): go on with a run that `wyrd run --durable` journaled, from
+    /// where it stopped.
+    Durable {
+        #[command(subcommand)]
+        action: DurableAction,
+    },
     /// Admit a change to a module on the record (§6.5): apply the patch, check the
     /// result, and record who wrote each definition it changes, against what
     /// instruction, and what was checked. Without `--patch`, record the module's
@@ -265,6 +273,12 @@ pub struct RunArgs {
     /// so it can be verified and replayed offline (§13).
     #[arg(long, value_name = "JOURNAL")]
     pub record: Option<String>,
+    /// Run durably, journaled to JOURNAL (§13.5): recorded as `--record` records, with
+    /// each record synced as it is written and each act written down before it is made,
+    /// so that a run that stops — killed, or the machine gone — can be resumed where it
+    /// stopped with `wyrd durable resume`. A run that reaches a `durable fn` needs it.
+    #[arg(long, value_name = "JOURNAL", conflicts_with_all = ["record", "preview", "execute"])]
+    pub durable: Option<String>,
     /// Preview the run to a journal: make every observation — reads, GETs, model
     /// calls — and none of its acts — writes, and requests other than GET — and say
     /// what it would do. Nothing is written or sent.
@@ -305,7 +319,7 @@ pub struct RunArgs {
     /// reaches nothing outside itself, so it takes no grants.
     #[arg(
         long,
-        conflicts_with_all = ["grant", "env", "real_clock", "record", "preview", "execute", "act_as", "credential"]
+        conflicts_with_all = ["grant", "env", "real_clock", "record", "durable", "preview", "execute", "act_as", "credential", "component"]
     )]
     pub native: bool,
     /// Run with the module's integer core compiled (M20): each function in it runs as
@@ -314,6 +328,17 @@ pub struct RunArgs {
     /// run and its journal are the same either way.
     #[arg(long, conflicts_with_all = ["native", "execute"])]
     pub compiled: bool,
+    /// Make the run inside Weft's WebAssembly component, under Wasmtime (M23): the
+    /// parser, checker, interpreter, broker, and journal built for wasm32, every
+    /// interaction crossing out to this host, which carries it out as it would for a run
+    /// made here. Name the module that `cargo build --release -p weft-component
+    /// --target wasm32-unknown-unknown` writes, or a component made from it.
+    #[arg(
+        long,
+        value_name = "WASM",
+        conflicts_with_all = ["native", "compiled", "preview", "execute", "durable"]
+    )]
+    pub component: Option<String>,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -337,7 +362,12 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     options.seed = args.seed;
     options.max_steps = args.max_steps;
     options.real_clock = args.real_clock;
-    options.record = args.record.as_ref().map(std::path::PathBuf::from);
+    options.record = args
+        .record
+        .as_ref()
+        .or(args.durable.as_ref())
+        .map(std::path::PathBuf::from);
+    options.durable = args.durable.is_some();
     options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
     if args.compiled {
         let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
@@ -352,6 +382,11 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         .with_timeout(std::time::Duration::from_secs(args.net_timeout))
         .with_model_timeout(std::time::Duration::from_secs(args.model_timeout))
         .with_credentials(credentials);
+    if let Some(component) = &args.component {
+        let (report, failed) =
+            component::run_report(file, &source, &options, component, host, json);
+        return Ok((report, i32::from(failed)));
+    }
     let (report, failed) = run_report(file, &source, &options, &mut host, json);
     Ok((report, i32::from(failed)))
 }
@@ -650,6 +685,26 @@ fn redact_command(journal: &str, drop: &[String], out: &str, json: bool) -> Resu
     Ok((report, i32::from(failed)))
 }
 
+/// What `wyrd durable` does with a durable run's journal.
+#[derive(Subcommand, Debug)]
+pub enum DurableAction {
+    /// Resume a durable run that stopped: run its program again, on the code its
+    /// journal pins, answering every interaction the journal holds from it, then go on
+    /// live in the same journal. Run it from the directory the run ran in.
+    Resume {
+        /// Path to the journal of a durable run.
+        journal: String,
+        /// Send again a request that was in flight when the run stopped, after checking
+        /// that it did not arrive, or that arriving twice does no harm. A write in flight
+        /// is made again without this: the same write twice leaves what one does.
+        #[arg(long)]
+        again: bool,
+        /// Run the module's functions as compiled code (M20).
+        #[arg(long)]
+        compiled: bool,
+    },
+}
+
 /// What `wyrd journal` does with a journal.
 #[derive(Subcommand, Debug)]
 pub enum JournalAction {
@@ -713,6 +768,14 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             compiled,
         } => replay_command(journal, program.as_deref(), *compiled, cli.json),
         Command::Journal { action } => journal_command(action, cli.json),
+        Command::Durable {
+            action:
+                DurableAction::Resume {
+                    journal,
+                    again,
+                    compiled,
+                },
+        } => Ok(durable::resume_report(journal, *again, *compiled, cli.json)),
         Command::Why {
             journal,
             output,
@@ -1410,6 +1473,9 @@ pub struct RunOptions<'a> {
     /// Whether the module's integer core runs as native code (M20): how many of its
     /// functions compiled, of how many. `None` interprets everything.
     pub compiled: Option<(usize, usize)>,
+    /// Whether the run is durable (M22): its journal synced as it is written, each act
+    /// written down before it is made, so it can be resumed where it stops.
+    pub durable: bool,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1429,6 +1495,7 @@ impl<'a> RunOptions<'a> {
             principal: wyrd_eval::operator(),
             credentials: Vec::new(),
             compiled: None,
+            durable: false,
         }
     }
 
@@ -1521,43 +1588,10 @@ pub fn run_report(
     json: bool,
 ) -> (String, bool) {
     let entry = options.entry;
-    let parsed = parse(source);
-    let checked = wyrd_check::check_module(&parsed.module);
-    let mut diagnostics = parsed.diagnostics.clone();
-    diagnostics.extend(checked.diagnostics.iter().cloned());
-
-    if !diagnostics.is_empty() {
-        if json {
-            let value = serde_json::json!({
-                "schema": "wyrd.run.v0",
-                "file": path,
-                "entry": entry,
-                "status": "rejected",
-                "diagnostics": diagnostics,
-            });
-            return (value.to_string(), true);
-        }
-        let mut out = String::from("not run — the program was rejected:\n");
-        for diag in &diagnostics {
-            out.push_str(&diag.render(source));
-            out.push('\n');
-        }
-        return (out, true);
-    }
-
-    // Default deny: an entry point that asks for a capability no grant supplies does
-    // not start.
-    let missing = wyrd_eval::ungranted(&parsed.module, entry, &options.grants);
-    if !missing.is_empty() {
-        let report = refusal_report(path, source, &parsed.module, options, &missing, json);
-        return (report, true);
-    }
-
-    // The entry point's row bounds the run: the interpreter refuses an effect outside
-    // it, so what `wyrd effects` reports is what the run may do.
-    let effect_bound = checked
-        .effects_of(entry)
-        .map(|row| row.to_vec().into_iter().collect());
+    let (parsed, effect_bound) = match preflight(path, source, options, json) {
+        Ok(ready) => ready,
+        Err(refused) => return refused,
+    };
     let config = wyrd_eval::RunConfig {
         seed: options.seed,
         step_limit: options.max_steps,
@@ -1590,14 +1624,7 @@ pub fn run_report(
             );
             match recording {
                 Ok((outcome, summary)) => (outcome, Some((journal.as_path(), summary))),
-                Err(problem) => {
-                    if json {
-                        let mut facts = run_facts(path, options, "error");
-                        facts.insert("error".into(), problem.into());
-                        return (serde_json::Value::Object(facts).to_string(), true);
-                    }
-                    return (format!("not recorded: {problem}\n"), true);
-                }
+                Err(problem) => return not_recorded(path, options, &problem, json),
             }
         }
     };
@@ -1613,9 +1640,86 @@ pub fn run_report(
     }
 }
 
+/// The report of a run whose journal could not be written.
+pub(crate) fn not_recorded(
+    path: &str,
+    options: &RunOptions,
+    problem: &str,
+    json: bool,
+) -> (String, bool) {
+    if json {
+        let mut facts = run_facts(path, options, "error");
+        facts.insert("error".into(), problem.into());
+        return (serde_json::Value::Object(facts).to_string(), true);
+    }
+    (format!("not recorded: {problem}\n"), true)
+}
+
+/// A program ready to run: parsed, and the effect row that bounds what it may do.
+pub(crate) type Ready = (wyrd_syntax::Parsed, Option<BTreeSet<String>>);
+
+/// What every run goes through before it starts, wherever it is made: the program
+/// parsed and checked, the entry point's capabilities granted (default deny), a durable
+/// function only in a durable run. Gives the module and the row that bounds the run, or
+/// the report of why it does not start.
+pub(crate) fn preflight(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    json: bool,
+) -> Result<Ready, (String, bool)> {
+    let entry = options.entry;
+    let parsed = parse(source);
+    let checked = wyrd_check::check_module(&parsed.module);
+    let mut diagnostics = parsed.diagnostics.clone();
+    diagnostics.extend(checked.diagnostics.iter().cloned());
+
+    if !diagnostics.is_empty() {
+        if json {
+            let value = serde_json::json!({
+                "schema": "wyrd.run.v0",
+                "file": path,
+                "entry": entry,
+                "status": "rejected",
+                "diagnostics": diagnostics,
+            });
+            return Err((value.to_string(), true));
+        }
+        let mut out = String::from("not run — the program was rejected:\n");
+        for diag in &diagnostics {
+            out.push_str(&diag.render(source));
+            out.push('\n');
+        }
+        return Err((out, true));
+    }
+
+    // Default deny: an entry point that asks for a capability no grant supplies does
+    // not start.
+    let missing = wyrd_eval::ungranted(&parsed.module, entry, &options.grants);
+    if !missing.is_empty() {
+        let report = refusal_report(path, source, &parsed.module, options, &missing, json);
+        return Err((report, true));
+    }
+
+    // A durable function runs only in a durable run (§13.5): one with a journal it can
+    // be resumed from. A preview makes no act, so there is nothing in it to resume.
+    if !options.durable && options.preview.is_none() {
+        if let Some(function) = durable::durable_reached(&parsed.module, entry) {
+            return Err((durable::not_durable(path, options, function, json), true));
+        }
+    }
+
+    // The entry point's row bounds the run: the interpreter refuses an effect outside
+    // it, so what `wyrd effects` reports is what the run may do.
+    let effect_bound = checked
+        .effects_of(entry)
+        .map(|row| row.to_vec().into_iter().collect());
+    Ok((parsed, effect_bound))
+}
+
 /// Add to a run's report what its model calls came to, if it made any: a run that
 /// finished and one that was stopped both spent what they spent.
-fn with_models(report: String, json: bool, models: &ModelUse) -> String {
+pub(crate) fn with_models(report: String, json: bool, models: &ModelUse) -> String {
     if models.calls == 0 {
         return report;
     }
@@ -1630,7 +1734,7 @@ fn with_models(report: String, json: bool, models: &ModelUse) -> String {
 }
 
 /// Add to a run's report the journal it was recorded to.
-fn with_journal(
+pub(crate) fn with_journal(
     report: String,
     json: bool,
     journal: &Path,
@@ -1681,6 +1785,14 @@ fn build_report(path: &str, source: &str, json: bool) -> (String, bool) {
     let mut out = String::new();
     for function in report {
         match &function.why_not {
+            None if function.asks > 0 => {
+                let _ = writeln!(
+                    out,
+                    "native       {} (asks the run for {})",
+                    function.name,
+                    count(function.asks, "expression")
+                );
+            }
             None => {
                 let _ = writeln!(out, "native       {}", function.name);
             }
@@ -1797,16 +1909,35 @@ fn outcome_report(
     outcome: &Result<wyrd_eval::Run, wyrd_eval::RuntimeError>,
     json: bool,
 ) -> (String, bool) {
+    report_of(
+        path,
+        source,
+        options,
+        &wyrd_eval::Outcome::of(outcome),
+        json,
+    )
+}
+
+/// The report of a run's outcome, written from the outcome as data, so that a run made
+/// inside a component reads exactly as one made here (M23).
+pub(crate) fn report_of(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    outcome: &wyrd_eval::Outcome,
+    json: bool,
+) -> (String, bool) {
     let entry = options.entry;
     match outcome {
-        Ok(run) => {
+        wyrd_eval::Outcome::Finished(run) => {
             if json {
                 let mut facts = run_facts(path, options, "ok");
-                facts.insert("value".into(), serde_json::json!(run.value));
+                facts.insert("value".into(), run.value.clone());
                 facts.insert("output".into(), serde_json::json!(run.output));
                 facts.insert("performances".into(), run.performances.into());
                 if let Some(compiled) = facts.get_mut("compiled") {
                     compiled["calls"] = run.native.calls.into();
+                    compiled["called_back"] = run.native.called_back.into();
                     compiled["handed_back"] = run.native.handed_back.into();
                 }
                 return (serde_json::Value::Object(facts).to_string(), false);
@@ -1825,21 +1956,25 @@ fn outcome_report(
             let compiled = options
                 .compiled
                 .map_or_else(String::new, |(native, functions)| {
+                    let number = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+                    let asked = match run.native.called_back {
+                        0 => String::new(),
+                        n => format!(", {} back", count(number(n), "call")),
+                    };
                     let back = match run.native.handed_back {
                         0 => String::new(),
                         n => format!(", {n} handed back"),
                     };
-                    let calls = usize::try_from(run.native.calls).unwrap_or(usize::MAX);
                     format!(
-                        ", compiled: {native} of {}, {}{back}",
+                        ", compiled: {native} of {}, {}{asked}{back}",
                         count(functions, "function"),
-                        count(calls, "native call")
+                        count(number(run.native.calls), "native call")
                     )
                 });
             let _ = writeln!(
                 out,
                 "\n{entry} -> {}  ({}, seed {}{acting}{compiled})",
-                run.value,
+                run.shown,
                 count(
                     usize::try_from(run.performances).unwrap_or(usize::MAX),
                     "effect performance"
@@ -1848,7 +1983,9 @@ fn outcome_report(
             );
             (out, false)
         }
-        Err(err) => (runtime_error_report(path, source, options, err, json), true),
+        wyrd_eval::Outcome::Failed(failure) => {
+            (failure_report(path, source, options, failure, json), true)
+        }
     }
 }
 
@@ -1997,29 +2134,37 @@ fn runtime_error_report(
     err: &wyrd_eval::RuntimeError,
     json: bool,
 ) -> String {
+    failure_report(path, source, options, &wyrd_eval::Failure::of(err), json)
+}
+
+/// The report for a run that failed at runtime, written from the failure as data.
+fn failure_report(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    err: &wyrd_eval::Failure,
+    json: bool,
+) -> String {
     let at = err.span.locate(source);
     // A grant that narrows nothing stops the run before it starts: a refusal, like an
     // entry point asking for what was not granted.
-    if let wyrd_eval::EvalError::NarrowsNothing { fix, .. } = &err.error {
-        return narrows_nothing_report(path, options, err, fix.as_deref(), at, json);
+    if let Some(narrows) = &err.narrows_nothing {
+        return narrows_nothing_report(path, options, err, narrows.fix.as_deref(), at, json);
     }
     // A denial by the operator's own grant names the grant that would permit it.
     // Whether to give it is their decision, so it is offered, not assumed.
-    let (grant, limit) = match &err.error {
-        wyrd_eval::EvalError::Denied { grant, limit, .. } => (grant.as_deref(), limit.as_ref()),
-        _ => (None, None),
-    };
+    let grant = err.grant.as_deref();
     if json {
         let mut facts = run_facts(path, options, "error");
-        facts.insert("error".into(), err.error.to_string().into());
-        facts.insert("code".into(), err.error.code().into());
+        facts.insert("error".into(), err.message.clone().into());
+        facts.insert("code".into(), err.code.clone().into());
         facts.insert("output".into(), serde_json::json!(err.output));
         facts.insert("line".into(), at.line.into());
         facts.insert("column".into(), at.col.into());
         // The limit that refused, as data: which capability, what kind of limit, who
         // set it, what it allows, and what was asked.
-        if let Some(limit) = limit {
-            facts.insert("limit".into(), serde_json::json!(limit));
+        if let Some(limit) = &err.limit {
+            facts.insert("limit".into(), limit.clone());
         }
         if let Some(repair) = &err.repair {
             let from = repair.span.locate(source);
@@ -2056,10 +2201,7 @@ fn runtime_error_report(
     let _ = writeln!(
         out,
         "\nruntime error[{}]: {}\n  --> {}:{}",
-        err.error.code(),
-        err.error,
-        at.line,
-        at.col
+        err.code, err.message, at.line, at.col
     );
     if let Some(repair) = &err.repair {
         let _ = writeln!(out, "  repair: {}", repair.description);
@@ -2069,7 +2211,7 @@ fn runtime_error_report(
             "  repair: if the program should be allowed this, grant it: `{flag}`"
         );
     }
-    if matches!(err.error, wyrd_eval::EvalError::StepLimit(_)) {
+    if err.step_limit {
         let _ = writeln!(
             out,
             "  hint: a long run needs a larger budget (`--max-steps {}`); a loop that \
@@ -2085,7 +2227,7 @@ fn runtime_error_report(
 fn narrows_nothing_report(
     path: &str,
     options: &RunOptions,
-    err: &wyrd_eval::RuntimeError,
+    err: &wyrd_eval::Failure,
     fix: Option<&str>,
     at: wyrd_syntax::LineCol,
     json: bool,
@@ -2101,8 +2243,8 @@ fn narrows_nothing_report(
         facts.insert(
             "refusals".into(),
             serde_json::json!([{
-                "code": err.error.code(),
-                "message": err.error.to_string(),
+                "code": err.code,
+                "message": err.message,
                 "line": at.line,
                 "column": at.col,
                 "repair": { "description": repair, "flag": fix },
@@ -2113,10 +2255,7 @@ fn narrows_nothing_report(
     format!(
         "not run — a grant narrows something this program does not have:\nerror[{}]: {}\n  \
          --> {}:{}\n  repair: {repair}\n",
-        err.error.code(),
-        err.error,
-        at.line,
-        at.col
+        err.code, err.message, at.line, at.col
     )
 }
 

@@ -101,9 +101,32 @@ values beyond numbers (M20.5): text, floats, lists, maps, records, enums, `Optio
 So a function gives the same value, or fails with the same diagnostic and repair,
 whichever way it runs ([ADR-0020](docs/adr/0020-values-in-compiled-code.md)). That
 makes values 2 to 6 times faster where numbers are hundreds of times faster, because the
-work of each operation is still the interpreter's. 25 of the G1 harness's 30 functions
-compile, and its published journal replays with them compiled; the flagship's routine
-runs the same with its pure function compiled.
+work of each operation is still the interpreter's. Then effects (M20.6): compiled code
+asks the run for what it does not do itself, such as an effect, an operation on a
+capability, or a function literal. The interpreter evaluates that expression where the
+compiled code is, so every effect still goes through the broker. A call compiled code
+hands back runs again with the answers it already had, so nothing happens twice
+([ADR-0021](docs/adr/0021-compiled-code-asks-the-run.md)). All 30 of the G1 harness's
+functions now compile, and so does the flagship's whole routine; their recorded runs are
+the same as interpreted ones, provenance and all, and the harness's published journal
+replays with it compiled. Asking costs more than the interpreter's own evaluation of the
+expression, so code that is mostly effects gains nothing from compiling: a loop of
+prints ran at 0.7 times the interpreter's speed. With that in hand, the question the
+design left open, whether to build the Weft kernel or ride an existing durable runtime
+(§20.2.8), is decided: build, on one machine
+([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). Durable runs came first
+(M22). A durable run writes each act down before making it and syncs every record to
+the disk. Killed anywhere, it resumes from its journal to the same result, on the code
+it started with ([ADR-0023](docs/adr/0023-durable-runs.md)). A step costs 1.7–2.4 ms on
+one machine's disk, the level DBOS publishes for itself and well under the hosted
+engines' figures. With it, both of Phase 2's exit conditions hold: the codegen baseline
+is published, and a durable run resumes across a process kill. Then the WebAssembly
+component target (M23): the parser, checker, interpreter with its broker, and journal
+built as a component whose only imports are the world a run reaches. `wyrd run
+--component` makes a run inside it, under Wasmtime, and the flagship's routine records
+the same journal there as here
+([ADR-0024](docs/adr/0024-the-webassembly-component-target.md)). It is the bridge to
+durable component hosts, with Weft's record still inside.
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -167,11 +190,14 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
-| `cargo run --bin wyrd -- build <file>` | Compile the module's pure functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled and why each other one did not |
-| `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile |
-| `cargo run --bin wyrd -- run <file> --compiled` | Run with the pure functions compiled: they run as native code when called, and everything else, every effect included, on the interpreter — the same run, the same journal (`replay --compiled` too); the report says how many native calls were made, and how many were handed back to the interpreter |
+| `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
+| `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
+| `cargo run --bin wyrd -- run <file> --compiled` | Run with the module's functions compiled: they run as native code when called, and what they do not do themselves, every effect included, they ask the interpreter for — the same run, the same journal (`replay --compiled` too); the report says how many native calls were made, how many times compiled code called back, and how many calls it handed back |
 | `cargo run --bin wyrd -- run <file> --preview <journal>` | Make the run's observations and none of its acts, and list the acts it would make |
 | `cargo run --bin wyrd -- run --execute <preview>` | Do exactly what a preview recorded, from what it saw, or stop before the first act that differs (`--record`; name a file to hold another program to the preview) |
+| `cargo run --bin wyrd -- run <file> --durable <journal>` | Run durably: record the run as `--record` does, write each act down before it is made, and sync every record to the disk, so the run can be resumed wherever it stops. A run that reaches a `durable fn` needs it (`W5001`) |
+| `cargo run --bin wyrd -- run <file> --component <wasm>` | Make the run inside Weft's WebAssembly component, under Wasmtime: every interaction crosses out to this host, the report says which component ran (by hash), what it imports, and how often the run crossed out. Build the component first (`W6001` says how) |
+| `cargo run --bin wyrd -- durable resume <journal>` | Go on with a durable run that stopped: what its journal holds is answered from it, on the code the journal pins, and the rest is made live in the same journal (`--again` sends again a request that was in flight; `--compiled`) |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
@@ -190,7 +216,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (598 passing) |
+| `cargo test --all` | Run the tests (640 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -450,6 +476,74 @@ that is arithmetic from the measured cost per interaction, not a measurement, si
 tests never touch the public internet. The journal keeps every payload so that replay
 can run offline, which is more than the always-on ledger of design §13.3 keeps (hashes
 only), so these figures bound that ledger's cost from above.
+
+### Durable runs: kill it, and resume it
+
+```bash
+wyrd run examples/durable.wy --grant fs.read=examples/data --grant fs.write=out --real-clock --durable run.wyj
+# stopped partway: a kill, a crash, the machine going down
+wyrd durable resume run.wyj    # goes on where it stopped, on the code it started with
+wyrd replay run.wyj            # the whole run, offline, as one
+```
+
+A durable run is a recorded run with two more promises:
+
+- **Each act is written down before it is made.** A write, or a request other than GET,
+  is recorded as intended, and is made only once the intent is on the disk. A run that
+  stops while an act is in flight says which act it was, and that nobody knows whether
+  it was made.
+- **Every record reaches the disk before the run goes on**, so the journal survives the
+  machine, not only the process. A line cut off as the process died is dropped.
+
+`wyrd durable resume` runs the program the journal holds, never the file, and holds its
+definitions to the hashes the run started with, so an edit made since changes nothing for
+this run. It answers every interaction the journal holds from it, and then goes on live
+in the same journal. A write that was in flight is made again, which leaves what one
+write leaves. A request that was in flight is sent again only with `--again` (`W5002`),
+because a POST sent twice can be two comments. A function marked `durable fn` runs only
+this way (`W5001`).
+
+**What a step costs (G4).** Measured by
+[`crates/weft-journal/tests/durable_cost.rs`](crates/weft-journal/tests/durable_cost.rs)
+in a release build on one machine: about 0.8 ms for each record synced, which is nearly
+all of it. A step that writes a file costs 2.4 ms more than a plain run, and a step that
+reads one 1.7 ms. DBOS publishes 1–2 ms a step, Temporal Cloud about 50 ms an Activity,
+and AWS Step Functions about 200 ms a step. Those are the vendors' figures, not measured
+beside these, and here every interaction is a step. A resume runs the program again from
+its start, with no checkpoints, and nothing stops two resumes of one journal at once.
+Preview and execute, and sessions, are not durable.
+
+### Inside WebAssembly
+
+```bash
+cargo build --release -p weft-component --target wasm32-unknown-unknown
+wyrd run forecast.wy --grant fs.read=data --grant fs.write=out --record run.wyj \
+    --component target/wasm32-unknown-unknown/release/weft_component.wasm
+```
+
+The parser, the checker, the interpreter with its broker, and the journal are also
+built as a WebAssembly component
+([ADR-0024](docs/adr/0024-the-webassembly-component-target.md)). The target has no
+system interface, so the component imports exactly the world a run reaches: the
+`Host` trait's calls, and the sink its journal is written to (`weft.wit`). A test holds
+it to that list. `wyrd run --component` makes a run inside it under Wasmtime, and this
+process answers each call with the same real host a run here uses. What the run may do
+is still decided by the broker, inside the component. On Windows that broker reads the
+host's paths by Windows rules, held to the standard library's own by a differential
+test. Its journal is the component's own record, in the format every tool here reads:
+the flagship's routine records the same journal inside as out.
+
+**What crossing costs.** Measured by
+[`crates/weft-wasmtime/tests/boundary_cost.rs`](crates/weft-wasmtime/tests/boundary_cost.rs)
+in a release build:
+- making the component ready takes 160 ms;
+- a run costs 0.45 ms more, for its thread and instance;
+- the interpreter runs within about 3% of native;
+- each interaction costs under a microsecond more, and about 1.5 µs when it is
+  recorded.
+
+Inside the component there are no durable runs, previews, sessions, or compiled code,
+and the component is compiled again for every run.
 
 ### See it first: preview and execute
 

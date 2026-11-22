@@ -12,7 +12,7 @@
 //! Diagnostic codes are a compatibility surface, versioned like an ABI (§19.1);
 //! the constants in [`codes`] are the registry for this crate.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::token::Span;
 
@@ -197,6 +197,21 @@ pub mod codes {
     /// core, or calling something that is (§16.2). The repair runs it on the
     /// interpreter, which runs every program.
     pub const NOT_COMPILED: &str = "W4001";
+
+    // --- Durable runs (W5xxx) ---
+    /// A run that reaches a `durable fn` with no journal to be durable in (§13.5). The
+    /// repair gives it one: `--durable <journal>`.
+    pub const NOT_DURABLE: &str = "W5001";
+    /// A durable run that stopped while sending a request other than GET: whether it
+    /// arrived is not known, so resuming it sends it again only when told to
+    /// (`--again`), after the operator has checked the far side.
+    pub const IN_DOUBT: &str = "W5002";
+    /// A durable run resumed from another directory than the one it ran in, where its
+    /// paths would lead elsewhere. The repair resumes it from its own.
+    pub const RESUMED_ELSEWHERE: &str = "W5003";
+    /// A run asked to be made inside Weft's component, with no component there to run:
+    /// the file is missing, or is not that component (M23). The repair builds it.
+    pub const NO_COMPONENT: &str = "W6001";
 }
 
 /// How serious a diagnostic is.
@@ -221,7 +236,7 @@ impl Severity {
 ///
 /// An empty `replacement` means "delete"; an empty `span` means "insert at a
 /// point". `description` is a human-readable summary of the fix.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repair {
     pub description: String,
     pub span: Span,

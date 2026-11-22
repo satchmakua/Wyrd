@@ -9,11 +9,15 @@
 //! The **general mode** (M20.5, `general.rs`) holds handles to the interpreter's own
 //! values, and does each operation with the interpreter's own code: text, floats, lists,
 //! maps, records, enums, `Option` and `Result`, `match`, `for`, `?`, and the prelude's
-//! pure methods and functions. Neither performs an effect, so compiled code reaches
-//! nothing outside itself — no host, no broker, no capability — and the authority story
-//! is unchanged: there is nothing to authorize. Everything else stays with the
-//! interpreter, and [`Native::report`] says which functions compiled and, for each that
-//! did not, why.
+//! pure methods and functions. Neither performs an effect itself. What compiled code
+//! does not do — an effect, an operation on a capability or a principal, a call of a
+//! function that did not compile, a function literal — it asks the run for (M20.6), and
+//! the interpreter evaluates that expression where compiled code is, exactly as it would
+//! have: so every effect is the interpreter's, through its broker, and compiled code
+//! reaches nothing outside itself — no host, no broker, no capability — and the
+//! authority story is unchanged: there is nothing to authorize. Everything else stays
+//! with the interpreter, and [`Native::report`] says which functions compiled, how many
+//! expressions each asks the run for, and, for each that did not compile, why.
 //!
 //! What the interpreter guarantees, compiled code keeps, and the differential tests hold
 //! the two to the same answers: integer arithmetic is checked, so overflow and division
@@ -36,7 +40,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module as _};
 use wyrd_eval::{
-    Compiled, EvalError, NativeCall, NativeLimits, NativeOutcome, RuntimeError, Value,
+    Alone, Back, Compiled, EvalError, NativeCall, NativeLimits, NativeOutcome, RuntimeError, Value,
 };
 use wyrd_syntax::ast::{
     AssignOp, BinOp, Block, Expr, FnBody, FnSig, Item, Lit, Module, Stmt, Type, UnOp,
@@ -71,9 +75,17 @@ impl Ty {
 pub struct FunctionReport {
     pub name: String,
     pub native: bool,
+    /// How many expressions in it compiled code asks the run to evaluate (M20.6).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub asks: usize,
     /// Why it was left to the interpreter, when it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// How far a compiled run may go: the interpreter's depth limit and a budget of steps.
@@ -140,6 +152,9 @@ const TOO_DEEP: i64 = 8;
 const OUT_OF_STEPS: i64 = 9;
 /// Compiled code met what only the interpreter reports in full: run the call there.
 const INTERPRET: i64 = 10;
+/// Evaluation left the call through an expression compiled code asked the run for: the
+/// run goes on with where it went (M20.6).
+const LEFT: i64 = 11;
 
 /// A module's integer core, compiled: the code, and which functions it holds.
 pub struct Native {
@@ -153,6 +168,11 @@ pub struct Native {
     report: Vec<FunctionReport>,
     /// What compiled code in the general mode refers to by number.
     tables: Arc<general::Tables>,
+    /// The expressions compiled code asks the run for, by where they are (M20.6).
+    asked: HashSet<(u32, u32)>,
+    /// The functions a call of which may ask the run for something: compiled code alone
+    /// has no run to ask, so `Native::run` does not run them.
+    asking: HashSet<String>,
 }
 
 /// One compiled function, as a caller outside compiled code sees it.
@@ -199,15 +219,7 @@ pub fn compile(module: &Module) -> Result<Native, String> {
     let general = general_core(module, &program, &shapes, &mut report);
     let modes = modes_of(&shapes, &general);
     let mut native = Native::empty()?;
-    let mut rt_ids = HashMap::new();
-    for (name, _, count) in general::runtime() {
-        let sig = signature(&native.jit, count);
-        let id = native
-            .jit
-            .declare_function(name, Linkage::Import, &sig)
-            .map_err(|why| format!("declaring the runtime's `{name}`: {why}"))?;
-        rt_ids.insert(name, id);
-    }
+    let rt_ids = runtime(&mut native.jit)?;
     let mut ids = HashMap::new();
     let mut names: Vec<&str> = modes.keys().copied().collect();
     names.sort_unstable();
@@ -256,7 +268,7 @@ pub fn compile(module: &Module) -> Result<Native, String> {
             };
             match (shapes.get(name), general.get(name)) {
                 (Some(s), _) => lower.function(s, bit),
-                (None, Some((sig, body))) => lower.general_function(sig, body, bit),
+                (None, Some((sig, body, _))) => lower.general_function(sig, body, bit),
                 (None, None) => unreachable!("every name here compiles one way"),
             }
             let Lower { b, .. } = lower;
@@ -288,16 +300,68 @@ pub fn compile(module: &Module) -> Result<Native, String> {
         .finalize_definitions()
         .map_err(|why| format!("finishing the code: {why}"))?;
     native.names = names.iter().map(|name| (*name).to_string()).collect();
+    tables.functions.clone_from(&native.names);
+    tables.words = native.words();
+    native.asked = tables
+        .sites
+        .iter()
+        .map(|site| (site.at.start, site.at.end))
+        .collect();
+    native.asking = asking(&general);
     native.tables = Arc::new(tables);
-    native.report = reported(order, &modes, report);
+    let asks = general
+        .iter()
+        .map(|(name, (_, _, checked))| (*name, checked.asks))
+        .collect();
+    native.report = reported(order, &modes, report, &asks);
     Ok(native)
+}
+
+/// The runtime's functions, declared to the JIT as compiled code imports them.
+fn runtime(jit: &mut JITModule) -> Result<HashMap<&'static str, FuncId>, String> {
+    let mut ids = HashMap::new();
+    for (name, _, count) in general::runtime() {
+        let sig = signature(jit, count);
+        let id = jit
+            .declare_function(name, Linkage::Import, &sig)
+            .map_err(|why| format!("declaring the runtime's `{name}`: {why}"))?;
+        ids.insert(name, id);
+    }
+    Ok(ids)
+}
+
+/// The functions in the general mode, with what checking each found.
+type General<'a> = HashMap<&'a str, (&'a FnSig, &'a Block, general::Checked)>;
+
+/// The functions a call of which may ask the run for something: those that ask, and those
+/// that call one that does (M20.6).
+fn asking(general: &General) -> HashSet<String> {
+    let mut asking: HashSet<String> = general
+        .iter()
+        .filter(|(_, (_, _, checked))| checked.asks > 0)
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    loop {
+        let more: Vec<String> = general
+            .iter()
+            .filter(|(name, (_, _, checked))| {
+                !asking.contains(**name)
+                    && checked.calls.iter().any(|callee| asking.contains(callee))
+            })
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        if more.is_empty() {
+            return asking;
+        }
+        asking.extend(more);
+    }
 }
 
 /// How each function that compiles holds its values: the integer core's as numbers of
 /// their kinds, the general mode's as handles.
 fn modes_of<'a>(
     shapes: &HashMap<&'a str, Shape<'a>>,
-    general: &HashMap<&'a str, (&'a FnSig, &'a Block)>,
+    general: &General<'a>,
 ) -> HashMap<&'a str, Mode> {
     let core = shapes.iter().map(|(name, s)| {
         let mode = Mode::Core {
@@ -325,11 +389,12 @@ fn signature(jit: &JITModule, words: usize) -> Signature {
 }
 
 /// The report of a compile, in the module's order: each function, whether it compiled,
-/// and why not when it did not.
+/// how many expressions in it compiled code asks the run for, and why not when it did not.
 fn reported(
     order: Vec<&str>,
     modes: &HashMap<&str, Mode>,
     report: Vec<(&str, Option<String>)>,
+    asks: &HashMap<&str, usize>,
 ) -> Vec<FunctionReport> {
     let why: HashMap<&str, Option<String>> = report.into_iter().collect();
     order
@@ -339,6 +404,7 @@ fn reported(
             FunctionReport {
                 name: name.to_string(),
                 native,
+                asks: asks.get(name).copied().unwrap_or(0),
                 why_not: if native {
                     None
                 } else {
@@ -350,19 +416,17 @@ fn reported(
 }
 
 /// The functions outside the integer core that compile in the general mode: those that
-/// perform no effects and use only what the general mode lowers, calling only functions
-/// that compile — to a fixpoint. The reason each other one does not is put in `report`,
-/// in place of the integer core's.
-#[allow(clippy::type_complexity)]
+/// use only what the general mode lowers or asks the run for — to a fixpoint, since a call
+/// of a function that does not compile is asked for, and its arguments must then be ones
+/// the run can evaluate. The reason each other one does not is put in `report`, in place
+/// of the integer core's.
 fn general_core<'a>(
     module: &'a Module,
     program: &general::Program<'a>,
     shapes: &HashMap<&'a str, Shape<'a>>,
-    report: &mut Vec<(&'a str, Option<String>)>,
-) -> HashMap<&'a str, (&'a FnSig, &'a Block)> {
-    let checked = wyrd_check::check_module(module);
+    report: &mut [(&'a str, Option<String>)],
+) -> General<'a> {
     let mut candidates: HashMap<&str, (&FnSig, &Block)> = HashMap::new();
-    let mut why: HashMap<&str, String> = HashMap::new();
     for item in &module.items {
         let Item::Fn { sig, body, .. } = item else {
             continue;
@@ -374,45 +438,39 @@ fn general_core<'a>(
         let FnBody::Block { block } = body else {
             continue;
         };
-        if !sig.requires.is_empty() || !sig.ensures.is_empty() {
-            continue;
-        }
-        let pure = checked
-            .effects_of(name)
-            .is_some_and(wyrd_check::EffectRow::is_empty);
-        if !sig.uses.is_empty() || !pure {
-            why.insert(
-                name,
-                "it performs effects, and compiled code performs none yet".to_string(),
-            );
-            continue;
-        }
         candidates.insert(name, (sig, block));
     }
+    let mut why: HashMap<&str, String> = HashMap::new();
     loop {
         let compiled: HashSet<&str> = shapes.keys().chain(candidates.keys()).copied().collect();
-        let dropped: Vec<(&str, String)> = candidates
-            .iter()
-            .filter_map(|(name, (sig, body))| {
-                general::check(sig, body, program, &compiled)
-                    .err()
-                    .map(|reason| (*name, reason))
-            })
-            .collect();
+        let mut checked = HashMap::new();
+        let mut dropped = Vec::new();
+        for (name, (sig, body)) in &candidates {
+            match general::check(sig, body, program, &compiled) {
+                Ok(found) => {
+                    checked.insert(*name, found);
+                }
+                Err(reason) => dropped.push((*name, reason)),
+            }
+        }
         if dropped.is_empty() {
-            break;
+            for entry in report.iter_mut() {
+                if let Some(reason) = why.remove(entry.0) {
+                    entry.1 = Some(reason);
+                }
+            }
+            return candidates
+                .into_iter()
+                .filter_map(|(name, (sig, body))| {
+                    checked.remove(name).map(|found| (name, (sig, body, found)))
+                })
+                .collect();
         }
         for (name, reason) in dropped {
             candidates.remove(name);
             why.insert(name, reason);
         }
     }
-    for entry in report.iter_mut() {
-        if let Some(reason) = why.remove(entry.0) {
-            entry.1 = Some(reason);
-        }
-    }
-    candidates
 }
 
 impl Native {
@@ -442,6 +500,8 @@ impl Native {
             spans: Vec::new(),
             report: Vec::new(),
             tables: Arc::new(general::Tables::default()),
+            asked: HashSet::new(),
+            asking: HashSet::new(),
         })
     }
 
@@ -456,6 +516,11 @@ impl Native {
     #[must_use]
     pub fn why_not(&self, entry: &str) -> Option<String> {
         match self.compiled.get(entry) {
+            Some(_) if self.asking.contains(entry) => Some(format!(
+                "`{entry}` asks the run for what compiled code does not do itself — an \
+                 effect, an operation on authority, a call it does not make — so it runs as \
+                 compiled code only inside a run, which `--compiled` gives it"
+            )),
             Some(found) if found.arity == 0 => None,
             Some(_) => Some(format!(
                 "`{entry}` takes arguments, and a compiled entry point takes none yet"
@@ -506,20 +571,23 @@ impl Native {
             std::thread::Builder::new()
                 .stack_size(stack)
                 .spawn_scoped(scope, move || {
-                    let mut heap = holds.then(|| general::Heap::new(tables));
+                    let mut alone = Alone;
+                    let mut heap =
+                        holds.then(|| general::Heap::new(tables, &mut alone, held(limits.steps)));
                     let (value, frame, ran) = invoke(code, &[], limits, words, heap.as_mut());
+                    let budget = heap.as_ref().map_or(held(limits.steps), |heap| heap.budget);
                     let held = heap.and_then(|heap| heap.value(value).cloned());
-                    (value, frame, ran, held)
+                    (value, frame, ran, held, budget)
                 })
                 .map(std::thread::ScopedJoinHandle::join)
         });
-        let Ok(Ok((value, frame, ran, held))) = ran else {
+        let Ok(Ok((value, frame, ran, held, budget))) = ran else {
             return Err(RuntimeError::new(
                 EvalError::Other("the compiled run could not be started".to_string()),
                 Span::new(0, 0),
             ));
         };
-        let (outcome, steps, _) = self.outcome(value, &frame, &ran, limits);
+        let (outcome, steps, _) = self.outcome(value, &frame, &ran, limits, budget);
         match (outcome, &mode) {
             (Ok(_), Mode::General) => held.map_or_else(
                 || {
@@ -561,7 +629,8 @@ impl Native {
         self.names.len().div_ceil(64).max(1)
     }
 
-    /// What a call came to, read off the frame it ran with and the bits it set.
+    /// What a call came to, read off the frame it ran with and the bits it set: the steps
+    /// are those spent from `budget`, what it had when it was called or last asked the run.
     #[allow(clippy::type_complexity)]
     fn outcome(
         &self,
@@ -569,9 +638,10 @@ impl Native {
         frame: &Frame,
         ran: &[u64],
         limits: NativeLimits,
+        budget: u64,
     ) -> (Result<i64, (EvalError, Span)>, u64, Vec<String>) {
-        let steps = i64::try_from(limits.steps).unwrap_or(i64::MAX);
-        let used = u64::try_from(steps.saturating_sub(frame.steps.max(0))).unwrap_or(0);
+        let left = u64::try_from(frame.steps.max(0)).unwrap_or(0);
+        let used = budget.saturating_sub(left);
         let names = self
             .names
             .iter()
@@ -601,6 +671,7 @@ impl Native {
                 ),
                 OUT_OF_STEPS => EvalError::NativeStepLimit(limits.steps),
                 INTERPRET => EvalError::Other(INTERPRETED.to_string()),
+                LEFT => EvalError::Other("compiled code left the call through the run".to_string()),
                 other => EvalError::Other(format!("compiled code stopped for reason {other}")),
             };
             Err((error, at))
@@ -616,7 +687,17 @@ impl Compiled for Native {
         self.compiled.contains_key(name)
     }
 
-    fn call(&self, name: &str, args: &[Value], limits: NativeLimits) -> NativeCall {
+    fn asks(&self, at: Span) -> bool {
+        self.asked.contains(&(at.start, at.end))
+    }
+
+    fn call(
+        &self,
+        name: &str,
+        args: &[Value],
+        limits: NativeLimits,
+        back: &mut dyn Back,
+    ) -> NativeCall {
         let interpret = || NativeCall {
             outcome: NativeOutcome::Interpret,
             steps: 0,
@@ -640,7 +721,7 @@ impl Compiled for Native {
                     });
                 }
                 let (value, frame, ran) = invoke(code, &given, limits, self.words(), None);
-                let call = self.outcome(value, &frame, &ran, limits);
+                let call = self.outcome(value, &frame, &ran, limits, held(limits.steps));
                 let outcome = match call.0 {
                     Ok(value) if *ret == Ty::Bool => NativeOutcome::Value(Value::bool(value != 0)),
                     Ok(value) => NativeOutcome::Value(Value::int(value)),
@@ -653,12 +734,15 @@ impl Compiled for Native {
                 }
             }
             Mode::General => {
-                let mut heap = general::Heap::new(Arc::clone(&self.tables));
+                let mut heap =
+                    general::Heap::new(Arc::clone(&self.tables), back, held(limits.steps));
                 let given: Vec<i64> = args.iter().map(|arg| heap.push(arg.clone())).collect();
                 let (handle, frame, ran) =
                     invoke(code, &given, limits, self.words(), Some(&mut heap));
-                let (outcome, steps, ran) = self.outcome(handle, &frame, &ran, limits);
+                let (outcome, steps, ran) = self.outcome(handle, &frame, &ran, limits, heap.budget);
                 let outcome = match outcome {
+                    // Evaluation left through the run: the run goes on with where it went.
+                    Err(_) if frame.failure == LEFT => NativeOutcome::Left,
                     Ok(handle) => heap
                         .value(handle)
                         .cloned()
@@ -694,6 +778,13 @@ pub fn tiered(module: &Module) -> Result<Box<dyn Compiled>, String> {
     Ok(Box::new(compile(module)?))
 }
 
+/// The steps a frame can hold of `steps`: all of them, up to the most an `i64` holds. A
+/// budget is counted from what the frame holds, so the steps a call spent are never more
+/// than it was given.
+pub(crate) fn held(steps: u64) -> u64 {
+    steps.min(i64::MAX.unsigned_abs())
+}
+
 /// Call compiled code through a trampoline, with a frame set for `limits`, a clear word
 /// for every 64 functions, and the heap of values, if the call holds any: what it gave
 /// back, the frame as it left it, and the bits of the functions that ran.
@@ -702,7 +793,7 @@ fn invoke(
     args: &[i64],
     limits: NativeLimits,
     words: usize,
-    heap: Option<&mut general::Heap>,
+    heap: Option<&mut general::Heap<'_>>,
 ) -> (i64, Frame, Vec<u64>) {
     let mut ran = vec![0u64; words];
     let mut frame = Frame {
@@ -1125,12 +1216,14 @@ fn construct(expr: &Expr) -> &'static str {
     }
 }
 
-/// A local of compiled code: its Cranelift variable, and whether it is a `var` — which,
-/// in the general mode, owns its slot of the heap.
+/// A local of compiled code: its Cranelift variable; whether it is a `var` — which, in
+/// the general mode, owns its slot of the heap; and whether it is declared authority, a
+/// capability or a principal, whose operations compiled code asks the run for.
 #[derive(Clone, Copy)]
 struct Local {
     var: Variable,
     mutable: bool,
+    authority: bool,
 }
 
 /// Lowering a body that the walk above admitted into Cranelift's IR. Every value is a
@@ -1196,6 +1289,7 @@ impl Lower<'_, '_> {
                 Local {
                     var,
                     mutable: param.mutable,
+                    authority: false,
                 },
             );
         }
@@ -1297,6 +1391,7 @@ impl Lower<'_, '_> {
                         Local {
                             var,
                             mutable: false,
+                            authority: false,
                         },
                     );
                 }

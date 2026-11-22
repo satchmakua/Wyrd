@@ -1103,8 +1103,12 @@ actors and supervision, fiber mode, a WebAssembly component target, and `weftd`.
 also where §20.2.8 is decided — build the Weft kernel, or compile to WebAssembly
 components and ride an existing durable runtime — which the design says must not be
 defaulted past. So the order is: first what both branches need (native code that keeps
-the interpreter's semantics, M19–M20.6); then the decision, made by the person who owns
-the project with what those milestones found (M21); then the branch it picks (M22 on).
+the interpreter's semantics, M19–M20.6); then the decision, with what those milestones
+found (M21: build, on one machine, ADR-0022); then that branch (M22 on). **Both of the
+gate's conditions hold since M22:** the codegen baseline was published with M19, and a
+durable run resumes across a process kill. G7, a factor against comparable systems
+languages on non-numeric workloads (§18), is a separate gate and is not measured. The
+rest of Phase 2 goes on below.
 
 - [x] **M19 — Native code for the integer core.** A new crate, `wyrd-native`, compiles a
   module's integer core with Cranelift and runs it in-process: functions over `Int` and
@@ -1248,32 +1252,273 @@ the project with what those milestones found (M21); then the branch it picks (M2
   first written, are not built. Hand-back is sound only because compiled code performs
   nothing, so those calls need failures reported by compiled code itself. They are M20.6.
 
-- [ ] **M20.6 — Compiled code that calls back into the interpreter.** A function no
-  longer has to be pure to compile. Each effect it performs, and each call of a function
-  compiled code cannot hold, is a call back into the interpreter, which makes it as it
-  makes any: through the broker, its handlers, and the journal. Once a call has called
-  back, hand-back is gone for it, because running it again would perform its effects
-  twice. From that point a failure is reported by compiled code itself, with the
-  interpreter's diagnostic and repair.
+- [x] **M20.6 — Compiled code that calls back into the interpreter.** A function no
+  longer has to be pure to compile. Compiled code asks the run for what it does not do
+  itself: an effect, an operation on a capability or a principal, a call of a function
+  that did not compile or of a function value, a function literal, a method that takes a
+  function. The interpreter evaluates that expression of the module where compiled code
+  is, exactly as it would have there, so every effect is still made through the broker,
+  its handlers, and the journal. A call handed back runs again with the answers the run
+  already gave it, so nothing it asked for happens twice, and its failure is still the
+  interpreter's, reported in full with its repair.
   **Test:** the flagship's routine and the G1 harness run with every function that has no
   `handle` compiled, and their journals match interpreted runs': the same events, with
   provenance, `calls` and `ran` included. An arm that aborts unwinds through compiled
   frames to its `handle`. A failure after a call back is reported once, with the
   interpreter's diagnostic and repair, and nothing is performed twice.
+  **How it is built** ([ADR-0021](docs/adr/0021-compiled-code-asks-the-run.md)): compiled
+  code hands the run an expression by where it is. With it go the values of the locals in
+  scope there, the compiled functions on the way to it, the ones that ran since it last
+  asked, its depth, and the steps it spent. The interpreter evaluates the expression in
+  that scope, on that call chain, and the value comes back as a handle. An expression asked
+  for writes no local and does not leave itself. Where evaluation goes, whether a failure
+  or an arm that does not resume, compiled code unwinds and the run goes on with it. Each
+  answer is recorded for the length of the call. A call handed back runs again with those
+  answers, and nothing runs as compiled code until they are spent. As first written, this
+  milestone had a failure after a call back reported by compiled code itself; the record
+  makes that unneeded, and keeps the interpreter's repairs exact.
+  **Shown:** `crates/wyrd-native/tests/callbacks.rs` runs each program both ways:
+  - effects in compiled code, and a handler that resumes them;
+  - an arm that aborts through six compiled frames;
+  - function literals and function values;
+  - recursion through interpreted code, stopping at the same call for the depth limit;
+  - failures after prints, each print made once, each failure with its repair. Turned off,
+    the record makes those prints happen twice, and three times in the loop (checked).
 
-- [ ] **M21 — The decision of §20.2.8.** Build the Weft kernel, or ride an existing
-  durable runtime through WebAssembly components — decided by the project's owner, with
-  what M19–M20.6 found (what compiling costs and buys, and what compiled code needs
-  from a runtime), recorded as an ADR. Everything after this point depends on it.
+  `crates/wyrd-cli/tests/tiered.rs` covers:
+  - the flagship with all three functions compiled: the same journal events, a replay
+    either way, and the same `why`;
+  - the fifth G1 journal, replayed with all 30 harness functions compiled: 589
+    interactions, 2 calls of compiled code, 399 calls back, none handed back;
+  - a write before a failure in compiled code, made once.
 
-- [ ] **M22 — T1 Steps journal and durable functions.** `durable fn`: kill the process at
-  any point, start it again where the journal is, and the run replays its prefix from
-  the record and continues live (§13.5). The gate's second half.
+  `crates/wyrd-cli/tests/learnability.rs` runs the harness against a stand-in model with
+  every function compiled: the same interactions in the same order, with the same `calls`
+  and `ran`, and the same report. 615 tests.
+  **Baseline** (2026-11-20, release build, median of five, one sitting; programs that do
+  little but ask the run, timed interpreted and with their functions compiled, since
+  compiled code alone has no run to ask):
+
+  | program | interpreted | functions compiled | interpreted / compiled |
+  |---|---|---|---|
+  | 100,000 lines printed | 40.73 ms | 58.31 ms | 0.7× |
+  | 100,000 dice drawn and summed | 43.84 ms | 63.59 ms | 0.7× |
+  | a list of 100 mapped with a function literal, 1,000 times | 47.57 ms | 50.80 ms | 0.9× |
+
+  Asking the run costs more than the interpreter's own evaluation of the same expression:
+  about 170 ns a time here, for the scope, the call chain, and the record. A loop that
+  does nothing but effects is slower compiled. The same sitting's pure rows agree with
+  M20.5's (224 to 303 times for numbers, 2.4 to 5.4 for values). What a run built for
+  compiled code would save here is part of what M21 decides with.
+
+  **What it is not:** a function with `handle` or `as` stays interpreted, and compiled code
+  calls it through the run. An expression to ask for may not assign, return, use `?`, or
+  break out; a function with one is not compiled. The record of answers lasts as long as a
+  call of compiled code, which for an entry point compiled whole is the whole run. A call
+  handed back runs again from its start, interpreted. Compiled code alone asks nothing, so
+  `wyrd run --native` refuses an entry point that asks (`W4001`). An effect costs what the
+  interpreter's evaluation of it costs, and more: compiling buys nothing for code that is
+  mostly effects.
+
+- [x] **M21 — The decision of §20.2.8.** Build the Weft kernel, or ride an existing
+  durable runtime through WebAssembly components. **Decided: build, scoped to one
+  machine** ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)).
+  - The kernel's four services already work end to end.
+  - Compiled code needs a runtime that evaluates what it does not do and records what it
+    answered, which is also what durable resumption needs.
+  - Compiling decides nothing for runs that wait on I/O.
+  - Riding would keep effect-by-effect replay, but move the canonical record into another
+    system's format, on runtimes still in preview or under licenses that limit them.
+
+  Distribution stays an adapter. The component target is the bridge to riding, not the
+  plan. The decision names what would reopen it.
+
+- [x] **M22 — T1 Steps journal and durable functions.** `durable fn`, on Weft's own
+  journal (ADR-0022). Kill the process at any point and start it again where the journal
+  is: the run replays its prefix from the record and continues live (§13.5), on the code
+  it started with, pinned by hash. This is the second half of Phase 2's gate.
   **Test:** a durable run killed mid-step resumes from its journal to the same result,
-  repeatedly, at random kill points; T1's cost is measured against G4.
+  repeatedly, at random kill points; a run resumed after its source changed finishes on
+  the definitions it started with; T1's cost is measured against G4.
+  **How it is built** ([ADR-0023](docs/adr/0023-durable-runs.md)): `wyrd run --durable J`
+  records the run as `--record` does, with two more promises.
+  - Before each act (a write, or a request other than GET), an `intent` record names it,
+    and the act is made only once the intent is on the disk.
+  - Every record is synced to the disk as it is written.
 
-- **Later in Phase 2:** actors and supervision (§13.6), fiber mode (§9.6), the
-  WebAssembly component target, and `weftd`, in the order M21 sets.
+  `wyrd durable resume J` reads the journal and drops a last line cut off by the kill. It
+  runs the source the journal holds, held to the definition hashes in its header. It
+  answers every recorded interaction from the journal, then goes on live in the same
+  chain, with a `resumed` record saying at which event.
+  - A write in doubt (an intent with no event) is made again.
+  - A request in doubt is sent again only with `--again` (`W5002`).
+  - The resume runs where the run started (`W5003`).
+
+  `durable fn` marks a function whose runs must be durable (`W5001`, repair
+  `--durable run.wyj`). It is a requirement on the run, and adds nothing to the kernel.
+  **Shown:** `crates/wyrd-cli/tests/durable.rs`, against the built binary:
+  - a run cut after each of its records, and in the middle of writing one, resumes to the
+    events and end of the run that was not cut; a cut before the header is a run that
+    never began;
+  - eight rounds of a twelve-step run, killed at random times from a seeded generator and
+    resumed until it finished, each round in the same directory: every round ends with
+    the unbroken run's events, files, and value, and replays as the same run (in the last
+    sitting, 7 kills landed while a run or a resume was going);
+  - a run stopped halfway, with its file then edited to triple instead of double,
+    resumes to the doubled total;
+  - a POST in flight is refused (`W5002`), then sent once more with `--again`, and the
+    `resumed` record says so;
+  - a journal not durable, one finished, and one resumed from another directory each say
+    why (`W5003` with the directory to change to);
+  - `examples/durable.wy` is refused without `--durable`. Cut with its fourth write in
+    flight, it resumes to the whole run's events, making that write again and the three
+    after it, and nothing before it.
+
+  `crates/weft-journal/tests/journal.rs` holds the journal's rules:
+  - an intent before each act;
+  - an intent only in a durable journal, an act with no intent, the wrong act after an
+    intent, and a resumption at the wrong event are each a break;
+  - every cut, resumed in-process, gives the whole run's events, with the report written
+    exactly once in all.
+
+  By hand: `examples/durable.wy` under `--real-clock` was killed 2.5 s in, with 3 of its 7
+  files written. `wyrd durable resume` answered 12 interactions from the journal and made
+  13 live, and the journal then replayed as the same 25. Cut mid-line and resumed with
+  `--compiled`, it answered 9, made 9 live, and replayed both ways. The fifth G1 journal
+  still replays (589). 628 tests.
+  **What a step costs (G4)** (2026-11-20, release build, 200 steps, median of seven
+  rounds' differences from a plain run, `crates/weft-journal/tests/durable_cost.rs`):
+
+  | 200 steps | plain, per step | recorded, + per step | durable, + per step |
+  |---|---|---|---|
+  | writes (acts) | 877.1 µs | 38.4 µs | 2,360.5 µs |
+  | reads (observations) | 364.5 µs | 61.6 µs | 1,682.0 µs |
+
+  A write step syncs three records (resolution, intent, event), and a read step syncs
+  two: about 0.8 ms a sync on this machine's disk. The incumbents publish 1–2 ms a step
+  (DBOS, one Postgres write), about 50 ms an Activity (Temporal Cloud), and 201 ms for a
+  step whose Lambda ran in 20 ms (AWS Step Functions, in DBOS's benchmark). Those are the
+  vendors' figures, not measured side by side, and here each interaction is a step. **G4
+  is met by them**, on one machine's disk, so `durable` needs no coarser boundaries.
+  **What it is not:**
+  - T1 here is a recording plus intents and syncs, with no hash-only T0 tier beneath it.
+  - A step is an interaction, not a `durable fn`'s result.
+  - A resume runs again from the start, with no checkpoints.
+  - Nothing locks a journal, so two resumes of one at once are not prevented.
+  - `wyrd durable migrate` is not built.
+  - Preview and execute, and sessions, are not durable.
+  - A model call or a GET in flight at a kill is made again, and a model call lost that
+    way is paid twice.
+  - A resume uses the default network and model timeouts.
+  - There is no structured concurrency to journal.
+
+- [x] **M23 — The WebAssembly component target.** The pure crates — interpreter, broker,
+  journal — built as a component whose imports are the `Host` trait, and run under
+  Wasmtime (WASI 0.3). It is a deployment shape (§15.3), and the bridge to riding a
+  durable host later, with Weft's record still inside.
+  **Test:** the flagship runs as a component under Wasmtime with the same journal as a
+  native run; the authority-safety scan holds for what the component is built from; what
+  crossing the boundary costs per interaction is measured.
+  **How it is built**
+  ([ADR-0024](docs/adr/0024-the-webassembly-component-target.md)):
+  - **The guest, `crates/weft-component`.** The parser, checker, interpreter with its
+    broker, and journal are built for `wasm32-unknown-unknown`, a target with no system
+    interface. The component's imports are exactly the world in `wit/weft.wit`:
+    - `weft:run/host`, the `Host` trait's eleven calls;
+    - `weft:run/journal`, the sink and a clock for the recorder.
+
+    One export, `run`, takes a JSON request (`weft.run.v0`) and answers with the run's
+    outcome as data.
+  - **No WASI.** It is not needed, so the import list is the component's whole
+    authority surface. That replaces the WASI 0.3 this entry first named.
+  - **The host, `crates/weft-wasmtime`.** Wasmtime 49.0.7 runs the component, the newest
+    on Rust 1.96, sharing `wyrd-native`'s Cranelift 0.136. Each import is answered with
+    a `Host`.
+  - **The pure crates gained four things:**
+    - the interpreter runs on the calling thread where there are no threads;
+    - the recorder takes a `Stopwatch`, and the component lends it the host's clock;
+    - the broker's confinement check reads a Windows host's paths by Windows rules on
+      any build (`winpath.rs`, held to `std::path` on Windows over 40,000 generated
+      comparisons);
+    - a run's outcome is data (`Outcome`), which the CLI writes its report from either
+      way.
+  - **`wyrd run --component <wasm>`** makes a run inside, after the same pre-flight as
+    `wyrd run`. With no component it is refused with `W6001`, whose repair is the build.
+
+  **Shown:** `crates/wyrd-cli/tests/component.rs` runs the flagship's routine inside the
+  component, through the binary, and checks:
+  - the same value and the same forecast file as a run made here;
+  - the same journal, times aside: header, six events with provenance, and end;
+  - `journal verify` intact, `replay` the same, and `why` the same;
+  - a read outside the grant refused with the same `W2110`, limit, and repair;
+  - default deny the same;
+  - `W6001` with no component.
+
+  `crates/weft-wasmtime/tests/component.rs` checks:
+  - the imports, exactly the two interfaces;
+  - a computation with printing and seeded draws, the same outcome;
+  - a recorded file run, the same events;
+  - a recursion of depth 19,000 finishes, and one of 30,000 stops with `W3009` at the
+    same place as here, not a trap.
+
+  `the_component_is_built_from_crates_that_reach_nothing_but_its_imports` extends the
+  authority-safety scan: the journal and the glue may name `std::io`, for the `Write` a
+  journal goes to, and the only clock is the stopwatch the component does not use.
+  By hand, in a scratch copy of the flagship, the run inside reported the same line and
+  journal, and `verify`, `replay`, and `why` read it. 640 tests.
+  **What crossing costs** (2026-11-21, release build, median of seven rounds alternating
+  here and inside, against a host answering from memory;
+  `crates/weft-wasmtime/tests/boundary_cost.rs`):
+
+  | workload | interactions | here | inside | inside − here | per interaction |
+  |---|---|---|---|---|---|
+  | nothing at all | 0 | 0.08 ms | 0.53 ms | +0.45 ms | — |
+  | computation, `fib(22)` | 0 | 30.69 ms | 31.61 ms | +0.87 ms | — |
+  | a loop, no interaction | 0 | 1.32 ms | 2.05 ms | +0.74 ms | — |
+  | env reads | 2,000 | 3.19 ms | 4.74 ms | +1.54 ms | +0.40 µs |
+  | file reads | 4,001 | 17.90 ms | 21.44 ms | +3.61 ms | +0.72 µs |
+  | file reads, recorded | 4,001 | 23.82 ms | 30.63 ms | +6.81 ms | +1.52 µs |
+
+  Making the component ready (encoding the module and compiling it) takes 160 ms in a
+  release build, about 250 ms in a dev build with its compiler optimized. A run costs
+  0.45 ms more inside, for its thread and instance. The interpreter itself runs within
+  about 3% of native as WebAssembly. Each interaction costs under a microsecond more,
+  and about 1.5 µs recorded: the crossing out and back, and the broker's and recorder's
+  share of it done as WebAssembly. Against the 70 µs of a small file read, or a request
+  to a service, that is a share of a percent or less.
+  **What it is not:**
+  - Inside the component there are no durable runs, previews or executions, sessions,
+    or compiled code, and no replay. A journal recorded inside replays natively.
+  - Paths cross as UTF-8 text.
+  - It has not run under another component host. The WIT world is the bridge.
+  - The component is not signed: its hash names it.
+  - It is compiled again for every run.
+
+- **Later in Phase 2, in this order:**
+  1. One experiment riding a durable component host, Golem first, with Weft's journal
+     inside the component. It should show what the host's oplog adds, and whether its
+     replay agrees with Weft's. **Run 2026-11-21, once, with Golem v1.6.3 on Linux
+     (WSL 2)** ([experiments/golem](experiments/golem/README.md)):
+     - **How:** Golem 1.6 takes only agents built with its SDK, so the agent links Weft's
+       run as a library and answers its `Host` with WASI.
+     - **Weft's journal:** the flagship's routine, run in the agent, recorded the journal
+       a native run records. The header, six interactions with provenance, payloads, and
+       end all match. Only where the granted directories live, and the times, differ.
+       `wyrd replay` on Windows replays it as the same run.
+     - **Golem's oplog** holds the run's clock readings and filesystem permission checks,
+       the standard library's seeds, and the invocations. It holds no bytes the run read
+       or wrote, and nothing of Weft's provenance.
+     - **A server restart forced a replay.** Golem rebuilt the agent by running it again,
+       and its journal came back byte for byte, times included. The replay wrote the
+       agent's output file again: Golem treats an agent's files as state it re-executes,
+       where Weft's resume never repeats a recorded write.
+     - **Not shown:** a crash mid-run, divergence, and requests. Golem's Windows build
+       starts no agent: its executor opens each agent's directory with `File::open`,
+       which Windows refuses for a directory.
+  2. Actors and supervision (§13.6).
+
+  Fiber mode (§9.6) and `weftd` wait until something needs them. Distribution is an
+  adapter (§15.1).
 
 ## Later phases (see foundational design §17 for the full table)
 - **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total

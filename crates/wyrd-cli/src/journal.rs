@@ -2,7 +2,6 @@
 //! verify`, and `wyrd journal show`.
 
 use std::fmt::Write as _;
-use std::io::BufWriter;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,6 +14,7 @@ use wyrd_eval::{Host, Run, RunConfig, RuntimeError};
 use wyrd_syntax::ast::Module;
 use wyrd_syntax::{definition_hash, parse};
 
+use crate::durable::JournalFile;
 use crate::{RunOptions, VERSION};
 
 /// Every definition in a module and its content hash (§6.2), as a journal records it.
@@ -44,6 +44,19 @@ pub(crate) fn record_run(
     let shown = journal.display();
     let file = std::fs::File::create(journal)
         .map_err(|e| format!("could not create the journal `{shown}`: {e}"))?;
+    let recording = recording(path, source, module, options, config.clock_start_ms);
+    record_into(module, options, config, host, journal, file, recording)
+}
+
+/// The header a run's journal begins with: the program, and what it runs under, as the
+/// operator gave it — the same for a run made here and one made inside the component.
+pub(crate) fn recording(
+    path: &str,
+    source: &str,
+    module: &Module,
+    options: &RunOptions,
+    clock_start_ms: i64,
+) -> Recording {
     let recorded_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -51,7 +64,8 @@ pub(crate) fn record_run(
         });
     let cwd =
         std::env::current_dir().map_or_else(|_| ".".to_string(), |dir| dir.display().to_string());
-    let recording = Recording {
+    Recording {
+        durable: options.durable,
         wyrd: VERSION.to_string(),
         recorded_at_ms,
         program_path: path.to_string(),
@@ -68,16 +82,29 @@ pub(crate) fn record_run(
         max_steps: options.max_steps,
         clock: Clock {
             real: options.real_clock,
-            start_ms: config.clock_start_ms,
+            start_ms: clock_start_ms,
         },
         cwd,
         principal: options.principal.clone(),
         credentials: options.credentials.clone(),
         process: None,
-    };
+    }
+}
+
+/// Run `module`, recording it to `journal`.
+fn record_into(
+    module: &Module,
+    options: &RunOptions,
+    config: RunConfig,
+    host: &mut (dyn Host + Send),
+    journal: &Path,
+    file: std::fs::File,
+    recording: Recording,
+) -> Result<(Result<Run, RuntimeError>, RecordSummary), String> {
+    let shown = journal.display();
     if options.preview.is_some() {
         // A preview: the same journal, from a host that performs no act.
-        let mut previewer = Preview::start(host, BufWriter::new(file), recording)
+        let mut previewer = Preview::start(host, JournalFile::new(file, false), recording)
             .map_err(|e| format!("could not write the preview `{shown}`: {e}"))?;
         let outcome = wyrd_eval::run_in_world(module, options.entry, config, &mut previewer);
         let (_, summary) = previewer
@@ -85,7 +112,9 @@ pub(crate) fn record_run(
             .map_err(|e| format!("the preview `{shown}` could not be completed: {e}"))?;
         return Ok((outcome, summary));
     }
-    let mut recorder = Recorder::start(host, BufWriter::new(file), recording)
+    // A durable run's journal is synced at each interaction, and each act's intent.
+    let out = JournalFile::new(file, options.durable);
+    let mut recorder = Recorder::start(host, out, recording)
         .map_err(|e| format!("could not write the journal `{shown}`: {e}"))?;
     let outcome = wyrd_eval::run_in_world(module, options.entry, config, &mut recorder);
     let (_, summary) = recorder
@@ -166,14 +195,25 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
                     "events": journal.events.len(),
                     "head": journal.head,
                     "derived_from": journal.header.redacted.as_ref().map(|r| &r.from_head),
+                    "durable": journal.header.durable,
+                    "in_doubt": journal.in_doubt.as_ref().map(|intent| intent.index),
+                    "resumptions": journal.resumptions.len(),
                     "broken": null,
                 });
                 return (value.to_string(), false);
             }
-            let finished = if complete {
-                "the run finished"
-            } else {
-                "the recording stops before the run finished"
+            let finished = match (complete, &journal.in_doubt) {
+                (true, _) => "the run finished".to_string(),
+                (false, None) if journal.header.durable => {
+                    "the run stopped before it finished: `wyrd durable resume` goes on with it"
+                        .to_string()
+                }
+                (false, None) => "the recording stops before the run finished".to_string(),
+                (false, Some(intent)) => format!(
+                    "the run stopped with event {} in flight (`{}`): `wyrd durable resume` \
+                     goes on with it",
+                    intent.index, intent.op
+                ),
             };
             let mut out = format!(
                 "{path}: intact — {}, {}; {finished}\nhead {}\n",
@@ -388,10 +428,41 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "redacted": header.redacted,
             "process": header.process,
             "preview": header.preview,
+            "durable": header.durable,
         },
+        "in_doubt": journal.in_doubt,
+        "resumptions": journal.resumptions,
         "events": journal.events.iter().map(|event| shown(event, journal)).collect::<Vec<_>>(),
         "end": end,
     })
+}
+
+/// What a durable run's journal says of itself: where it was resumed, and what was in
+/// flight if it stopped again (M22).
+fn durable_lines(journal: &Journal) -> String {
+    let mut out =
+        "durable: each act written down before it was made, each record synced\n".to_string();
+    for resumed in &journal.resumptions {
+        let again = resumed
+            .again
+            .as_ref()
+            .map_or_else(String::new, |again| format!("; made again: {again}"));
+        let _ = writeln!(
+            out,
+            "  resumed at event {}, {} by wyrd {}{again}",
+            resumed.at_event,
+            utc(resumed.at_ms),
+            resumed.wyrd
+        );
+    }
+    if let Some(intent) = &journal.in_doubt {
+        let _ = writeln!(
+            out,
+            "  in flight when it stopped: event {} (`{}`), whether made is not known",
+            intent.index, intent.op
+        );
+    }
+    out
 }
 
 fn show_text(path: &str, journal: &Journal) -> String {
@@ -468,6 +539,9 @@ fn show_text(path: &str, journal: &Journal) -> String {
     }
     if let Some(note) = crate::preview::preview_note(journal) {
         let _ = writeln!(out, "{note}");
+    }
+    if header.durable {
+        out.push_str(&durable_lines(journal));
     }
     for note in &header.credentials {
         let _ = writeln!(
@@ -777,19 +851,22 @@ impl Replayed<'_> {
             "output": output,
             "value": value,
             "error": error,
-            "native": self.native().map(|(calls, handed_back)| {
-                json!({ "calls": calls, "handed_back": handed_back })
+            "native": self.native().map(|native| {
+                json!({
+                    "calls": native.calls,
+                    "called_back": native.called_back,
+                    "handed_back": native.handed_back,
+                })
             }),
         })
     }
 
     /// How the replay's calls of compiled code went, if any were made: how many the
-    /// compiled code finished, and how many it handed back to the interpreter.
-    fn native(&self) -> Option<(u64, u64)> {
+    /// compiled code finished, how many expressions it asked the run for, and how many
+    /// calls it handed back to the interpreter.
+    fn native(&self) -> Option<wyrd_eval::NativeStats> {
         match self.outcome {
-            Some(Ok(run)) if run.native.calls + run.native.handed_back > 0 => {
-                Some((run.native.calls, run.native.handed_back))
-            }
+            Some(Ok(run)) if run.native.calls + run.native.handed_back > 0 => Some(run.native),
             _ => None,
         }
     }
@@ -822,12 +899,15 @@ impl Replayed<'_> {
                     "replayed {}: the same {events}, output, and result as the recorded run",
                     self.path
                 );
-                if let Some((calls, handed_back)) = self.native() {
+                if let Some(native) = self.native() {
+                    let number = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
                     let _ = writeln!(
                         out,
-                        "  compiled code made {}, and handed {} back to the interpreter",
-                        plural(usize::try_from(calls).unwrap_or(usize::MAX), "call"),
-                        handed_back
+                        "  compiled code made {}, asked the run for {}, and handed {} back to \
+                         the interpreter",
+                        plural(number(native.calls), "call"),
+                        plural(number(native.called_back), "expression"),
+                        native.handed_back
                     );
                 }
             }

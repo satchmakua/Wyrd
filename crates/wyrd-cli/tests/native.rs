@@ -91,9 +91,10 @@ fn an_entry_point_outside_the_core_is_refused_with_the_interpreter_as_the_repair
     assert_eq!(refused["status"], "refused");
     assert_eq!(refused["refusals"][0]["code"], "W4001");
     assert_eq!(refused["refusals"][0]["repair"]["flag"], "--native");
+    // Its effects are asked of the run (M20.6), and compiled code alone has no run.
     assert!(refused["refusals"][0]["message"]
         .as_str()
-        .is_some_and(|why| why.contains("performs effects")));
+        .is_some_and(|why| why.contains("asks the run") && why.contains("--compiled")));
     // Compiled code reaches nothing outside itself, so it takes no grants.
     let out = wyrd(&[
         "run",

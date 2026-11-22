@@ -163,6 +163,96 @@ fn main() -> Int {
 
 const ROUNDS: usize = 5;
 
+/// A run with no budget of steps to stop it, interpreted.
+fn interpreted() -> RunConfig {
+    RunConfig {
+        step_limit: u64::MAX,
+        ..RunConfig::default()
+    }
+}
+
+/// The same, with the module's functions compiled.
+fn tiered() -> RunConfig {
+    RunConfig {
+        compile: Some(wyrd_native::tiered),
+        ..interpreted()
+    }
+}
+
+/// Programs whose compiled code asks the run for its effects and literals (M20.6): timed
+/// interpreted and with their functions compiled, since compiled code alone has no run to
+/// ask.
+const ASKING: &[(&str, &str)] = &[
+    (
+        "100,000 lines printed",
+        r"module m
+fn main() -> Int uses { io.print } {
+    var i = 0
+    while i < 100000 {
+        io.print(i)
+        i += 1
+    }
+    i
+}",
+    ),
+    (
+        "100,000 dice drawn and summed",
+        r"module m
+fn main() -> Int uses { random } {
+    var total = 0
+    var i = 0
+    while i < 100000 {
+        total += random.next_int(6)
+        i += 1
+    }
+    total
+}",
+    ),
+    (
+        "a list of 100 mapped with a function literal, 1,000 times",
+        r"module m
+fn main() -> Int {
+    let xs = range(0, 100)
+    var total = 0
+    var i = 0
+    while i < 1000 {
+        total += xs.map(fn(x) { x + 1 }).sum()
+        i += 1
+    }
+    total
+}",
+    ),
+];
+
+#[test]
+#[ignore = "a benchmark: run on demand, in a release build"]
+fn the_cost_of_asking_the_run() {
+    println!("| program | interpreted | functions compiled | interpreted / compiled |");
+    println!("|---|---|---|---|");
+    for (name, src) in ASKING {
+        let parsed = parse(src);
+        let (mut slow, mut fast) = (Vec::new(), Vec::new());
+        for _ in 0..ROUNDS {
+            let started = Instant::now();
+            let one = run_module(&parsed.module, "main", interpreted()).expect("runs interpreted");
+            slow.push(started.elapsed());
+            let started = Instant::now();
+            let other = run_module(&parsed.module, "main", tiered()).expect("runs compiled");
+            fast.push(started.elapsed());
+            assert_eq!(other.value, one.value, "`{name}`: the same value both ways");
+            assert_eq!(other.output, one.output, "`{name}`: the same output");
+            assert!(other.native.called_back > 0, "`{name}` asks the run");
+        }
+        let (slow, fast) = (median(slow), median(fast));
+        let ratio = slow.as_secs_f64() / fast.as_secs_f64().max(1e-9);
+        println!(
+            "| {name} | {} ms | {} ms | {ratio:.1}x |",
+            millis(slow),
+            millis(fast)
+        );
+    }
+}
+
 fn median(mut times: Vec<Duration>) -> Duration {
     times.sort();
     times[times.len() / 2]
@@ -175,19 +265,12 @@ fn millis(d: Duration) -> String {
 #[test]
 #[ignore = "a benchmark: run on demand, in a release build"]
 fn the_codegen_baseline() {
-    let config = || RunConfig {
-        step_limit: u64::MAX,
-        ..RunConfig::default()
-    };
+    let config = interpreted;
     let limits = Limits {
         steps: u64::MAX >> 1,
         ..Limits::default()
     };
-    let tiered_config = || RunConfig {
-        step_limit: u64::MAX,
-        compile: Some(wyrd_native::tiered),
-        ..RunConfig::default()
-    };
+    let tiered_config = tiered;
     println!(
         "| program | compile | compiled run | interpreted | interpreted / compiled | \
          interpreted, core compiled |"

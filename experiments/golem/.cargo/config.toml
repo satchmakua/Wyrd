@@ -1,0 +1,5 @@
+# The agent's stack: WebAssembly keeps it in the module's memory, at a size fixed when
+# the module is linked, and a tree-walking interpreter recurses natively. The agent tells
+# the interpreter's guard the same size (`STACK` in src/lib.rs).
+[target.wasm32-wasip2]
+rustflags = ["-C", "link-arg=-zstack-size=67108864"]

@@ -151,8 +151,13 @@ crates/
                  credentials the operator holds. The one crate that does
                  I/O for a program                                        → §9.4, §12, §15.1
   weft-journal/  the journal: a recording host, a replaying host, a
-                 previewing host and an executing one, the hash chain
-                 and its reader                                           → §13.2–§13.4
+                 previewing host and an executing one, a resuming host,
+                 the hash chain and its reader                            → §13.2–§13.5
+  weft-component/ the pure crates as a WebAssembly component: built for
+                 wasm32, it imports the world a run reaches and nothing
+                 else (`weft.wit`); natively, the same run as a library    → §15.3
+  weft-wasmtime/ runs that component under Wasmtime, answering each
+                 import with a `Host`                                     → §15.3
   libweft/       Weft embedded in a process: a session holds a process's
                  calls to its grants and journals them; `wyrd session`
                  serves one over JSON lines (`wyrd.session.v0`)            → §9.6, §15.3, §15.4
@@ -390,6 +395,29 @@ The load-bearing data structures, all rooted in content addressing:
   authority. The first that is not stops the run before it is made, so what is
   performed is a prefix of what was previewed. A model call is an observation: made in
   the preview, answered from it in the execution.
+- **Durable runs** (`weft-journal`, `wyrd-cli`, §13.5;
+  [ADR-0023](docs/adr/0023-durable-runs.md)) — a recording with two more promises.
+  Before each act, an intent naming it reaches the disk, and every record is synced as
+  it is written. A run killed anywhere leaves a journal that says what it did and which
+  act, if any, was in flight. `wyrd durable resume` runs the source the journal holds,
+  held to the definition hashes the run started with. A `Resume` host answers every
+  recorded interaction from the journal, then goes on live, appending to the same chain.
+  A write in doubt is made again. A request in doubt is sent again only on the
+  operator's word (`--again`). A `durable fn` runs only this way (`W5001`): it is a
+  requirement on how a run is made, and it adds nothing to the kernel. A step is an
+  interaction, and a resume runs again from the start, with no checkpoints.
+- **The WebAssembly component** (`weft-component`, `weft-wasmtime`, §15.3;
+  [ADR-0024](docs/adr/0024-the-webassembly-component-target.md)) — the parser, checker,
+  interpreter with its broker, and journal built for `wasm32-unknown-unknown`, a target
+  with no system interface. The component's imports are exactly the world a run
+  reaches: the `Host` trait's calls (`weft:run/host`) and the journal's sink and clock
+  (`weft:run/journal`), which a test holds it to. It has one export, `run`, taking a JSON
+  request and answering with the run's outcome as data. Wasmtime 49 runs it, and each
+  import is answered by the real host, as it would be for a run made here. So what a run
+  may do is still decided by the broker, inside, and its journal is the component's
+  record, in the format a native run writes. `wyrd run --component` makes a run that
+  way. For a Windows host, the broker reads paths written the Windows way by Windows
+  rules (`winpath.rs`, held to the standard library by a differential test).
 - **Principals** (`wyrd-store`, §9.5) — `human:`, `service:`, `agent:`, or
   `model:name@version`, with the principal each was derived from; written root first,
   `human:satchel/agent:patchbot`. A principal's id is a BLAKE3 hash over its parent's
@@ -502,6 +530,14 @@ for adversarial review (§20.3). The ones that bear on early building:
   as a model call or a remote API does. Because the journal keeps payloads, these
   figures bound a hash-only T0 ledger from above; recording less (§18) is the lever if
   the always-on tier proves too costly.
+- **What a durable run promises, and what it costs (G4).** A durable step costs
+  1.7–2.4 ms on one machine's disk, nearly all of it the sync of each record. The
+  vendors' own figures, not measured beside these, are 1–2 ms for DBOS, about 50 ms for
+  Temporal Cloud, and about 200 ms for AWS Step Functions, and here each interaction is a
+  step. Nothing locks a journal, so two resumes of one at once are not prevented. A resume
+  runs again from the start. Preview, execute, and sessions are not durable. A model
+  call or a GET in flight at a kill is made again. Moving a run to new code
+  (`wyrd durable migrate`, §13.5) is not built.
 - **What a principal chain and an authorship record prove.** A chain is bound by
   hashes, not signed: it shows how a principal was derived, not that its root agreed,
   and an author is the operator's word, which the store keeps faithfully and does not
@@ -513,14 +549,22 @@ for adversarial review (§20.3). The ones that bear on early building:
   `fmt` prints a file's code without its comments. Attaching comments to the tree as
   trivia, so they survive formatting, is required before `fmt` can safely rewrite
   files in place.
-- **Whether to build the Weft kernel at all (§20.2.8).** An open *strategic* decision
-  at the start of Phase 2, not to be defaulted past. Phase 1 builds the kernel's four
-  services behind interfaces an adapter could later satisfy — the cheap hedge.
+- **Whether to build the Weft kernel at all (§20.2.8): decided — build, on one machine**
+  ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). The kernel's four
+  services already work end to end, and they stand behind the `Host` trait, an interface
+  an adapter can satisfy. Durability stays Weft's own, and is built (M22,
+  [ADR-0023](docs/adr/0023-durable-runs.md)); distribution stays an adapter. The
+  WebAssembly component target is built (M23,
+  [ADR-0024](docs/adr/0024-the-webassembly-component-target.md)), as the bridge to a
+  durable host, if one is ever wanted.
+  What remains open is what the ADR says would reopen it: a need for hosted,
+  multi-machine runs, or a component runtime that is permissively licensed and generally
+  available.
 
 **Gates and kill criteria (§18).** Ten numbered gates (G1–G10) with falsification
 conditions. G1 (learnability ≥ 80% of WyrdBench within 5 repair rounds) and G6
 (mechanized authority-safety theorem before 1.0) are the ones that decide whether the
-thesis holds. G1 has been measured and met three times. The theorem G6 asks to be
+thesis holds. G1 has been measured and met five times. The theorem G6 asks to be
 mechanized is stated on paper, over the interpreter as built, in
 [`docs/authority-safety.md`](docs/authority-safety.md): what every external interaction
 of a run is contained in, eight lemmas with the code that enforces each and the tests
@@ -532,7 +576,9 @@ acceptance, a recorded run, and the causal answer, and for that theorem on paper
 exist, on the interpreter: [`examples/flagship/`](examples/flagship/README.md) runs the
 demonstration as one script, with a transcript CI holds it to and a test for each way of
 skipping a beat. Its model turns are scripted, its checks are structural, and its
-`why` is run-level; the example says what it is not. On compiled code it is Phase 2's.
+`why` is run-level; the example says what it is not. On compiled code (M20.6), the
+routine runs with every function compiled and records the interpreted run's journal,
+event for event. The demonstration script itself runs interpreted.
 
 ---
 

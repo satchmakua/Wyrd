@@ -40,6 +40,7 @@ fn config(grants: &[&str]) -> SessionConfig {
 
 fn recording(dir: &Path, grants: &[&str]) -> Recording {
     Recording {
+        durable: false,
         wyrd: "test".to_string(),
         recorded_at_ms: 0,
         program_path: "agent.py".to_string(),

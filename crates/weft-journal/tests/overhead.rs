@@ -220,6 +220,7 @@ impl Bench<'_> {
 
     fn recording(&self) -> Recording {
         Recording {
+            durable: false,
             wyrd: "bench".to_string(),
             recorded_at_ms: 0,
             program_path: "bench.wy".to_string(),

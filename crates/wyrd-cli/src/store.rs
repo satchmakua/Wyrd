@@ -538,7 +538,7 @@ fn mentions(item: &Item, items: &BTreeSet<&str>, out: &mut BTreeSet<String>) {
 
 /// The definitions `entry` reaches — itself, what it calls or refers to, the types it
 /// names — and so on from each, in source order.
-fn reachable<'m>(module: &'m Module, entry: &str) -> Vec<&'m Item> {
+pub(crate) fn reachable<'m>(module: &'m Module, entry: &str) -> Vec<&'m Item> {
     let items: BTreeSet<&str> = module.items.iter().filter_map(Item::name).collect();
     let by_name: BTreeMap<&str, &Item> = module
         .items

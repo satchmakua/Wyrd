@@ -1,0 +1,37 @@
+[package]
+name = "weft-component"
+description = "Weft's run as a WebAssembly component: the parser, checker, interpreter, broker, and journal, importing only the world a run reaches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# A component when built for wasm32 (`cdylib`); the same run as a library otherwise,
+# which is how the toolchain reaches its request and answer.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wyrd-syntax.workspace = true
+wyrd-check.workspace = true
+wyrd-eval.workspace = true
+weft-journal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wit-bindgen = { version = "0.61.1", default-features = false, features = ["macros", "realloc", "std"] }
+
+# The workspace forbids `unsafe`. The bindings wit-bindgen generates for the component's
+# imports and export are the canonical ABI's glue, and use it; this crate denies `unsafe`
+# instead, and the one module holding those bindings allows it.
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"

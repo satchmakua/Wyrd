@@ -1,0 +1,36 @@
+# Weft's run as a Golem agent (see README.md). Golem builds the component with its Rust
+# template (`cargo build --target wasm32-wasip2`) and runs it durably.
+
+manifestVersion: 1.6.0
+
+app: weft
+
+version:
+  git:
+    tagPattern: "v*"
+    hashFallback: true
+    staticFallback: "v0.0.0"
+
+environments:
+  local:
+    server: local
+    componentPresets: debug
+    version:
+      git:
+        allowDirty: true
+    # A deployment otherwise adds Golem's built-in tools, `bash` among them, to every
+    # agent. This agent's world is what Weft's broker grants it, and nothing more.
+    tools:
+      defaults: []
+
+components:
+  weft:agent:
+    dir: ""
+    templates: rust
+    # The flagship's observations, read-only, where its routine reads them. Served over
+    # loopback while deploying (run.sh): Golem 1.6.3's CLI cannot turn a local Windows
+    # path into the URL it uploads from.
+    files:
+      - sourcePath: http://127.0.0.1:8765/obs/PDX.txt
+        targetPath: /data/obs/PDX.txt
+        permissions: read-only
