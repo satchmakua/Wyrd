@@ -453,12 +453,16 @@ extern "C" fn rt_set_field(frame: *mut Frame, slot: i64, name: i64, handle: i64)
 /// Whether compiled code answers a method call itself: only where the interpreter would
 /// reach the same pure operation with the same arguments — a method of the receiver's
 /// kind, given as many arguments as it takes, mutating exactly when it is written in
-/// place, and taking no function. A method of a capability or a principal is never
-/// answered here: its operations are the interpreter's alone — the broker's, or a
-/// derivation's. Every other call is handed back, and the interpreter does what it does
-/// with it: performs it, or reports what is wrong, with its repair.
+/// place, and taking no function. A method of a capability, a principal, or an actor is
+/// never answered here: its operations are the interpreter's alone — the broker's, a
+/// derivation's, or the scheduler's. Every other call is handed back, and the
+/// interpreter does what it does with it: performs it, or reports what is wrong, with
+/// its repair.
 fn answers(receiver: &Value, name: &str, args: usize, in_place: bool) -> bool {
-    if matches!(receiver, Value::Capability { .. } | Value::Principal { .. }) {
+    if matches!(
+        receiver,
+        Value::Capability { .. } | Value::Principal { .. } | Value::Actor { .. }
+    ) {
         return false;
     }
     pure::method(receiver, name).is_some_and(|method| {

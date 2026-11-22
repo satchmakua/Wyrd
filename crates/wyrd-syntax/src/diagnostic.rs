@@ -191,6 +191,11 @@ pub mod codes {
     /// The run used its budget of evaluation steps, or nested deeper than its stack:
     /// a long run or a loop that never ends, which the budget alone cannot tell apart.
     pub const RUN_LIMIT: &str = "W3009";
+    /// An actor's behavior failed and its supervisor passed the failure up to the run:
+    /// the policy escalates, or it restarts and the actor was restarted as often as it
+    /// allows (§13.6). The message names the actor and says what went wrong; the span
+    /// and the repair are the failure's own.
+    pub const ACTOR_FAILED: &str = "W3010";
 
     // --- Native code (W4xxx) ---
     /// `wyrd run --native` on an entry point that did not compile: outside the integer

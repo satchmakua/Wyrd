@@ -108,7 +108,7 @@ pub fn call_function(path: &str, args: &[Value]) -> Option<Outcome> {
         ("wyrd.run", [source, entry]) => text_arg(source, "wyrd.run").and_then(|source| {
             text_arg(entry, "wyrd.run").map(|entry| crate::toolchain::run(source, entry))
         }),
-        _ => return None,
+        _ => return crate::actors::supervisor(path, args),
     })
 }
 
@@ -665,7 +665,8 @@ fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
         Value::Fn { .. }
         | Value::Closure { .. }
         | Value::Capability { .. }
-        | Value::Principal { .. } => {
+        | Value::Principal { .. }
+        | Value::Actor { .. } => {
             return Err(error(format!("a {} has no JSON form", value.type_name())))
         }
     })

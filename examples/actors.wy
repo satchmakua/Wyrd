@@ -1,0 +1,80 @@
+// actors: a supervised pool (M24, §13.6). A reader reads the jobs file and hands each
+// line to one of two workers. A worker works out how many Collatz steps its number
+// takes and tells the tally, which keeps what it is told. One line is not a number:
+// the worker handed it fails, its supervisor restarts it from its first state, and the
+// run goes on. Then the run's own code writes what the tally kept.
+//
+//     wyrd run examples/actors.wy --grant fs.read=examples/data --grant fs.write=out
+//
+// Each actor reaches only what its behavior holds: the reader a read-only copy of the
+// filesystem, the workers and the tally nothing at all. Messages are delivered one at a
+// time, in the order they were sent, so the run is deterministic. Record it
+// (`--record run.wyj`), and `wyrd journal show run.wyj` names the actor behind each
+// interaction an actor made; `wyrd replay run.wyj` runs it again as the same run.
+
+module pool
+
+struct Done { n: Int, steps: Int }
+
+// The number of steps the Collatz sequence takes from `start` to 1.
+fn collatz(start: Int) -> Int {
+    var n = start
+    var steps = 0
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+        steps += 1
+    }
+    steps
+}
+
+fn report(kept: List) -> Str {
+    var text = ""
+    for done in kept.sorted_by(fn(d) { d.n }) {
+        text += done.n ++ ": " ++ done.steps ++ " steps\n"
+    }
+    text
+}
+
+fn main(fs: Fs) -> Result uses { io.fs.read, io.fs.write, io.print, spawn } {
+    // The tally keeps every result it is sent, in the order they come.
+    let tally = Actor.spawn("tally", fn(kept, done) {
+        var next = kept
+        next.push(done)
+        next
+    }, [], Supervisor.escalate())
+
+    // A worker counts the numbers it has done. A line that is not a number stops it;
+    // its supervisor restarts it, twice at most, and then passes the failure up. Both
+    // are spawned as `worker`: the second is named `worker#2`, since an actor's name
+    // says which one acted.
+    let work = fn(count, line) {
+        let n = line.trim().to_int().unwrap()
+        Actor.send(tally, Done { n: n, steps: collatz(n) })
+        count + 1
+    }
+    let workers = [
+        Actor.spawn("worker", work, 0, Supervisor.restart(2)),
+        Actor.spawn("worker", work, 0, Supervisor.restart(2)),
+    ]
+
+    // The reader can read and nothing else: it is handed a read-only copy.
+    let files = fs.read_only()
+    let reader = Actor.spawn("reader", fn(sent, path) {
+        var n = sent
+        for line in files.read(path).unwrap().lines() {
+            Actor.send(workers.get(n % 2).unwrap(), line)
+            n += 1
+        }
+        n
+    }, 0, Supervisor.stop())
+
+    Actor.send(reader, "examples/data/jobs.txt")
+    let delivered = Actor.run()
+    for actor in workers {
+        io.print(actor ++ ": " ++ Actor.status(actor) ++ ", " ++ Actor.state(actor) ++ " done")
+    }
+    let kept = Actor.state(tally)
+    fs.write("out/actors.txt", report(kept))?
+    io.print("wrote out/actors.txt: " ++ kept.len() ++ " results, " ++ delivered ++ " messages")
+    Ok(kept.len())
+}

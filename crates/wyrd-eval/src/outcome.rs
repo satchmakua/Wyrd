@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use wyrd_syntax::{Repair, Span};
 
-use crate::{EvalError, NativeStats, Run, RuntimeError};
+use crate::{ActorStats, EvalError, NativeStats, Run, RuntimeError};
 
 /// A run's outcome, as data.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +30,9 @@ pub struct Finished {
     pub performances: u64,
     /// How the run's calls of compiled code went.
     pub native: NativeStats,
+    /// What the run's actors did (M24).
+    #[serde(default)]
+    pub actors: ActorStats,
 }
 
 /// A run that stopped with a runtime error.
@@ -73,6 +76,7 @@ impl Outcome {
                 output: run.output.clone(),
                 performances: run.performances,
                 native: run.native,
+                actors: run.actors,
             }),
             Err(err) => Outcome::Failed(Failure::of(err)),
         }

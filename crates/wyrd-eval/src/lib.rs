@@ -21,6 +21,7 @@
 //!   dedicated thread whose stack is sized for that depth, so deep recursion works and
 //!   runaway recursion yields a diagnostic instead of crashing the toolchain.
 
+mod actors;
 pub mod broker;
 pub mod compiled;
 pub mod effects;
@@ -55,6 +56,7 @@ use wyrd_syntax::ast::{
 };
 use wyrd_syntax::Span;
 
+pub use actors::{ActorStats, SUPERVISOR};
 pub use broker::{Broker, CapId, Denial};
 pub use compiled::{
     Alone, Answer, Back, Compile, Compiled, NativeCall, NativeLimits, NativeOutcome, Site,
@@ -179,6 +181,8 @@ pub struct Run {
     pub performances: u64,
     /// How the run's calls of compiled code went, when its core was compiled (M20).
     pub native: NativeStats,
+    /// What the run's actors did (M24): nothing, for a run that spawned none.
+    pub actors: ActorStats,
 }
 
 /// How a run's calls of compiled code went: how many the compiled code finished, and how
@@ -283,6 +287,7 @@ fn run_here(
                 output: interp.output,
                 performances: interp.performances,
                 native: interp.native_stats,
+                actors: interp.scheduler.stats,
             })
         }
         Err(Flow::Fail(failure)) => failure,
@@ -406,6 +411,8 @@ struct Interpreter<'a> {
     /// The principals revoked during this run, by id. A principal derived from any of
     /// them is revoked with it.
     revoked: HashSet<ContentHash>,
+    /// The run's actors and their mailboxes (§13.6, M24).
+    scheduler: actors::Scheduler,
     rng: SplitMix64,
     config: RunConfig,
     output: Vec<String>,
@@ -512,6 +519,7 @@ impl<'a> Interpreter<'a> {
             sites,
             acting: vec![config.principal.clone()],
             revoked: HashSet::new(),
+            scheduler: actors::Scheduler::default(),
             rng: SplitMix64::new(config.seed),
             config,
             output: Vec::new(),
@@ -2117,6 +2125,10 @@ impl<'a> Interpreter<'a> {
             target: target.to_string(),
             authority,
             principal: acting.to_string(),
+            actor: self
+                .scheduler
+                .acting_actor()
+                .map_or_else(String::new, ToString::to_string),
             calls: self.calls.iter().map(ToString::to_string).collect(),
             ran: std::mem::take(&mut self.ran)
                 .into_iter()
@@ -2155,6 +2167,13 @@ impl<'a> Interpreter<'a> {
     /// and count it. The row an auditor reads bounds what a run did, for capability
     /// operations as for ambient ones.
     fn reach(&mut self, effect: &str, span: Span) -> Result<(), Flow> {
+        self.within_row(effect, span)?;
+        self.performances += 1;
+        Ok(())
+    }
+
+    /// Stop the run unless `effect` is in the entry point's row.
+    fn within_row(&self, effect: &str, span: Span) -> Result<(), Flow> {
         if let Some(bound) = &self.config.effect_bound {
             if !bound.contains(effect) {
                 let row: Vec<&str> = bound.iter().map(String::as_str).collect();
@@ -2167,7 +2186,6 @@ impl<'a> Interpreter<'a> {
                 ));
             }
         }
-        self.performances += 1;
         Ok(())
     }
 
@@ -2731,6 +2749,21 @@ impl<'a> Interpreter<'a> {
                 self.output.push(line);
                 Ok(Value::Unit)
             }
+            // The run's actors (M24): the scheduler is Weft's, as the clock is.
+            "Actor.spawn" | "Actor.send" | "Actor.run" | "Actor.state" | "Actor.status" => {
+                self.actor_op(path, args, span)
+            }
+            "Supervisor.backoff" => match actors::supervisor(path, args) {
+                Some(made) => made.map_err(|e| fail(e, span)),
+                None => Err(fail(
+                    EvalError::Arity {
+                        name: path.to_string(),
+                        expected: 2,
+                        got: args.len(),
+                    },
+                    span,
+                )),
+            },
             _ => Err(fail(EvalError::UnhandledEffect(path.to_string()), span)),
         }
     }

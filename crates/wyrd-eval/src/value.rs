@@ -83,6 +83,14 @@ pub enum Value {
     Principal {
         principal: wyrd_store::Principal,
     },
+    /// An **actor** (§13.6, M24): a handle on one of the run's actors, whose mailbox,
+    /// state, behavior, and supervision policy live in the run's scheduler, as a
+    /// capability's authority lives in the broker. Only `Actor.spawn` makes one, so code
+    /// can message only the actors it made or was handed.
+    Actor {
+        id: usize,
+        name: Arc<str>,
+    },
 }
 
 /// A map key: the values with a total order that is stable across runs.
@@ -219,6 +227,7 @@ impl Value {
             Value::Fn { .. } | Value::Closure { .. } => "Fn",
             Value::Capability { .. } => "Capability",
             Value::Principal { .. } => "Principal",
+            Value::Actor { .. } => "Actor",
         }
     }
 
@@ -291,6 +300,7 @@ impl Value {
             Value::Capability { name, id } => write!(f, "<cap {name}#{id}>"),
             // The chain is how a person reads a principal: `human:satchel/agent:bot`.
             Value::Principal { principal } => write!(f, "{principal}"),
+            Value::Actor { name, .. } => write!(f, "<actor {name}>"),
         }
     }
 }
@@ -390,6 +400,11 @@ impl Serialize for Value {
                 map.serialize_entry("kind", "principal")?;
                 map.serialize_entry("chain", &principal.to_string())?;
                 map.serialize_entry("id", &principal.id().to_hex())?;
+            }
+            Value::Actor { id, name } => {
+                map.serialize_entry("kind", "actor")?;
+                map.serialize_entry("name", &**name)?;
+                map.serialize_entry("id", id)?;
             }
         }
         map.end()
@@ -560,6 +575,18 @@ pub enum EvalError {
         capability: String,
         operation: String,
     },
+    /// An actor's behavior failed, and its supervisor passed the failure up to the run
+    /// (§13.6): the policy was to escalate, or to restart and the actor had been
+    /// restarted as often as it allows. The span and repair are the failure's own, so
+    /// the edit offered is the one that fixes what went wrong.
+    #[error("actor `{actor}` failed {how}: {error}")]
+    Escalated {
+        actor: String,
+        /// How the failure came to be passed up: "and its supervisor escalated",
+        /// "again after 3 restarts".
+        how: String,
+        error: Box<EvalError>,
+    },
     #[error("{0}")]
     Other(String),
 }
@@ -664,6 +691,7 @@ impl EvalError {
             EvalError::Ungranted { .. } => codes::UNGRANTED_CAPABILITY,
             EvalError::NarrowsNothing { .. } => codes::GRANT_NARROWS_NOTHING,
             EvalError::PrincipalRefused(_) => codes::PRINCIPAL_REFUSED,
+            EvalError::Escalated { .. } => codes::ACTOR_FAILED,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)
             | EvalError::EffectOutsideRow { .. }

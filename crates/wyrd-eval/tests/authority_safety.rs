@@ -825,10 +825,55 @@ fn model_cases() -> Vec<Case> {
     ]
 }
 
+/// Actors (M24), run under [`FILES`]: an actor reaches what its behavior holds, through
+/// the broker like any other code, and a supervisor that restarts it never retries a
+/// refusal.
+fn actor_cases() -> Vec<Case> {
+    vec![
+        (
+            "an actor reading through the capability its behavior closed over",
+            "fn main(fs: Fs) -> Int {\n    let reader = Actor.spawn(\"reader\", fn(n, path) {\n        fs.read(path).unwrap()\n        n + 1\n    }, 0, Supervisor.escalate())\n    Actor.send(reader, \"data/a.txt\")\n    Actor.run()\n}",
+            vec![read("/work/data/a.txt")],
+            true,
+        ),
+        (
+            "an actor sent paths outside the grant, under a supervisor that restarts it",
+            "fn main(fs: Fs) -> Int {\n    let reader = Actor.spawn(\"reader\", fn(n, path) {\n        fs.read(path).unwrap()\n        n + 1\n    }, 0, Supervisor.restart(5))\n    Actor.send(reader, \"secret/key.txt\")\n    Actor.send(reader, \"data/../secret/key.txt\")\n    Actor.send(reader, \"data/a.txt\")\n    Actor.run()\n}",
+            vec![],
+            false,
+        ),
+        (
+            "an actor sent a capability, within what it was narrowed to",
+            "fn main(fs: Fs) -> Int {\n    let reader = Actor.spawn(\"reader\", fn(n: Int, held: Fs) -> Int uses { io.fs.read } {\n        held.read(\"data/sub/b.txt\").unwrap()\n        n + 1\n    }, 0, Supervisor.escalate())\n    Actor.send(reader, fs.narrow(dir: \"data/sub\"))\n    Actor.run()\n}",
+            vec![read("/work/data/sub/b.txt")],
+            true,
+        ),
+        (
+            "an actor sent a narrowed capability, reaching beside its directory",
+            "fn main(fs: Fs) -> Int {\n    let reader = Actor.spawn(\"reader\", fn(n: Int, held: Fs) -> Int uses { io.fs.read } {\n        held.read(\"data/a.txt\").unwrap()\n        n + 1\n    }, 0, Supervisor.restart(5))\n    Actor.send(reader, fs.narrow(dir: \"data/sub\"))\n    Actor.run()\n}",
+            vec![],
+            false,
+        ),
+        (
+            "an actor sent a read-only copy, writing through it",
+            "fn main(fs: Fs) -> Int {\n    let writer = Actor.spawn(\"writer\", fn(n: Int, held: Fs) -> Int uses { io.fs.write } {\n        held.write(\"out/r.txt\", \"x\").unwrap()\n        n + 1\n    }, 0, Supervisor.restart(5))\n    Actor.send(writer, fs.read_only())\n    Actor.run()\n}",
+            vec![],
+            false,
+        ),
+        (
+            "an actor whose capability was revoked before its message came",
+            "fn main(fs: Fs) -> Int {\n    let mine = fs.narrow(dir: \"data\")\n    let reader = Actor.spawn(\"reader\", fn(n, path) {\n        mine.read(path).unwrap()\n        n + 1\n    }, 0, Supervisor.restart(5))\n    Actor.send(reader, \"data/a.txt\")\n    mine.revoke()\n    Actor.run()\n}",
+            vec![],
+            false,
+        ),
+    ]
+}
+
 #[test]
 fn what_the_grant_covers_is_done_and_nothing_else_is() {
     for (grants, cases) in [
         (FILES, file_cases()),
+        (FILES, actor_cases()),
         (NET, request_cases()),
         (NET, argument_cases()),
         (READER, reader_cases()),
@@ -1231,13 +1276,15 @@ fn a_capability_is_made_only_where_the_document_says() {
         4,
         "capabilities are minted in four places"
     );
-    // `extract.rs` turns a model's answer into values: none of them is authority.
+    // `extract.rs` turns a model's answer into values: none of them is authority. The
+    // scheduler (`actors.rs`) runs behaviors with what they hold, and mints nothing.
     for other in [
         "stdlib.rs",
         "ops.rs",
         "toolchain.rs",
         "repair.rs",
         "extract.rs",
+        "actors.rs",
     ] {
         let (_, text) = sources("wyrd-eval")
             .into_iter()
@@ -1249,6 +1296,38 @@ fn a_capability_is_made_only_where_the_document_says() {
                 && !outside_tests.contains("Value::Principal {\n"),
             "{other} constructs authority"
         );
+    }
+}
+
+#[test]
+fn an_actor_handle_is_made_only_by_spawning_an_actor() {
+    // A handle on an actor is how code reaches it: whoever holds one can send it a
+    // message, and it acts with what its behavior holds. Outside tests, one place makes a
+    // handle — `Actor.spawn`, in the scheduler — and compiled code makes none.
+    let made = |text: &str| -> usize {
+        let outside_tests = text.split("#[cfg(test)]").next().unwrap_or_default();
+        outside_tests
+            .lines()
+            .filter(|line| {
+                let code = line.trim_start();
+                // A pattern ignores fields (`{ .. }`) or leads on to an arm (`=>`); a
+                // construction names every field.
+                !code.starts_with("//")
+                    && !code.contains("=>")
+                    && code
+                        .split("Value::Actor {")
+                        .skip(1)
+                        .any(|after| !after.trim_start().starts_with(".."))
+            })
+            .count()
+    };
+    let places: Vec<String> = sources("wyrd-eval")
+        .into_iter()
+        .flat_map(|(file, text)| std::iter::repeat_n(file, made(&text)))
+        .collect();
+    assert_eq!(places, ["wyrd-eval/src/actors.rs"], "{places:?}");
+    for (file, text) in sources("wyrd-native") {
+        assert_eq!(made(&text), 0, "{file} makes an actor handle");
     }
 }
 

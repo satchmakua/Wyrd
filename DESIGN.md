@@ -177,6 +177,8 @@ examples/
                  answers held to a shape
   issues.wy      a capability the module declares, implemented over a `Net`
                  and narrowed to one repository
+  actors.wy      a supervised pool: a reader, two workers, a tally, and a
+                 worker restarted after it fails
 docs/            the foundational design suite + ADRs
 ```
 
@@ -418,6 +420,20 @@ The load-bearing data structures, all rooted in content addressing:
   record, in the format a native run writes. `wyrd run --component` makes a run that
   way. For a Windows host, the broker reads paths written the Windows way by Windows
   rules (`winpath.rs`, held to the standard library by a differential test).
+- **Actors and supervision** (`wyrd-eval`, §13.6;
+  [ADR-0025](docs/adr/0025-actors-and-supervision.md)) — a service of the run, not a
+  primitive. An actor is a name, a behavior (a function value called with its state and
+  a message, giving back its next state), a state, and a supervision policy, all values.
+  `Actor.spawn`, `.send`, `.run`, `.state`, and `.status` are one effect, `spawn`, whose
+  default handler is the scheduler: one queue for the run, delivered one message at a
+  time in the order sent, on the run's thread, so a run with actors is as deterministic
+  as one without. A behavior's own failure goes to its supervisor, which restarts the
+  actor from its first state (`Supervisor.restart`, or `Supervisor.backoff`, which waits
+  on the run's clock and so is `clock`), stops it, or passes the failure to the actor
+  that spawned it, and from the top to the run (`W3010`, with the failure's own place and
+  repair). Refusals and the run's limits are not supervised. An actor holds what its
+  behavior closed over and its messages carry, acts as the principal that spawned it,
+  and is named in the provenance of everything it does.
 - **Principals** (`wyrd-store`, §9.5) — `human:`, `service:`, `agent:`, or
   `model:name@version`, with the principal each was derived from; written root first,
   `human:satchel/agent:patchbot`. A principal's id is a BLAKE3 hash over its parent's
@@ -556,7 +572,9 @@ for adversarial review (§20.3). The ones that bear on early building:
   [ADR-0023](docs/adr/0023-durable-runs.md)); distribution stays an adapter. The
   WebAssembly component target is built (M23,
   [ADR-0024](docs/adr/0024-the-webassembly-component-target.md)), as the bridge to a
-  durable host, if one is ever wanted.
+  durable host, if one is ever wanted. So are actors and supervision (M24,
+  [ADR-0025](docs/adr/0025-actors-and-supervision.md)), on one thread, with no fiber
+  mode.
   What remains open is what the ADR says would reopen it: a need for hosted,
   multi-machine runs, or a component runtime that is permissively licensed and generally
   available.
@@ -567,7 +585,7 @@ conditions. G1 (learnability ≥ 80% of WyrdBench within 5 repair rounds) and G6
 thesis holds. G1 has been measured and met five times. The theorem G6 asks to be
 mechanized is stated on paper, over the interpreter as built, in
 [`docs/authority-safety.md`](docs/authority-safety.md): what every external interaction
-of a run is contained in, eight lemmas with the code that enforces each and the tests
+of a run is contained in, twelve lemmas with the code that enforces each and the tests
 that exercise it, and the evidence graded — by construction, property-tested, by
 example — with none of it called a proof. Its citations are checked by a test.
 

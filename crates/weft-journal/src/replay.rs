@@ -91,12 +91,14 @@ pub fn run_config(journal: &Journal) -> Result<RunConfig, String> {
     })
 }
 
-/// Whether a call was made with the provenance it was recorded with. A journal
-/// recorded before principals were has none to compare.
+/// Whether a call was made with the provenance it was recorded with: the same
+/// operation, target, authority, and actor, and the same principal where the record
+/// names one (a journal recorded before principals were has none to compare).
 fn same_provenance(recorded: &Provenance, now: &Provenance) -> bool {
     recorded.operation == now.operation
         && recorded.target == now.target
         && recorded.authority == now.authority
+        && recorded.actor == now.actor
         && (recorded.principal.is_empty() || recorded.principal == now.principal)
 }
 

@@ -71,6 +71,7 @@ fn ended(calls: u64) -> Run {
         output: Vec::new(),
         performances: calls,
         native: wyrd_eval::NativeStats::default(),
+        actors: wyrd_eval::ActorStats::default(),
     }
 }
 

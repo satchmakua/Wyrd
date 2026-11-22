@@ -67,7 +67,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23); next: riding a durable component host, as an experiment";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); next: Phase 3 — Assurance";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -1940,6 +1940,13 @@ pub(crate) fn report_of(
                     compiled["called_back"] = run.native.called_back.into();
                     compiled["handed_back"] = run.native.handed_back.into();
                 }
+                // A run that spawned actors says what they did (M24).
+                if run.actors.any() {
+                    facts.insert(
+                        "actors".into(),
+                        serde_json::to_value(run.actors).unwrap_or_default(),
+                    );
+                }
                 return (serde_json::Value::Object(facts).to_string(), false);
             }
             let mut out = String::new();
@@ -1981,12 +1988,38 @@ pub(crate) fn report_of(
                 ),
                 options.seed,
             );
+            if run.actors.any() {
+                let _ = writeln!(out, "{}", actors_line(&run.actors));
+            }
             (out, false)
         }
         wyrd_eval::Outcome::Failed(failure) => {
             (failure_report(path, source, options, failure, json), true)
         }
     }
+}
+
+/// What a run's actors did, in a line: `actors: 2 spawned, 5 messages delivered,
+/// 1 failed, 1 restarted`. What none of them did goes unsaid.
+fn actors_line(actors: &wyrd_eval::ActorStats) -> String {
+    let number = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let mut line = format!(
+        "actors: {} spawned, {} delivered",
+        actors.spawned,
+        count(number(actors.delivered), "message")
+    );
+    for (n, what) in [
+        (actors.failed, "failed"),
+        (actors.restarted, "restarted"),
+        (actors.stopped, "stopped"),
+        (actors.escalated, "escalated"),
+        (actors.undelivered, "undelivered"),
+    ] {
+        if n > 0 {
+            let _ = write!(line, ", {n} {what}");
+        }
+    }
+    line
 }
 
 /// The grants a program's own text points at: the hosts and paths it names, as

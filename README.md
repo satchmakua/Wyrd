@@ -126,7 +126,12 @@ built as a component whose only imports are the world a run reaches. `wyrd run
 --component` makes a run inside it, under Wasmtime, and the flagship's routine records
 the same journal there as here
 ([ADR-0024](docs/adr/0024-the-webassembly-component-target.md)). It is the bridge to
-durable component hosts, with Weft's record still inside.
+durable component hosts, with Weft's record still inside. Then actors and supervision
+(M24): an actor is a mailbox, a state, a behavior, and a supervisor that restarts it,
+stops it, or passes its failure up, all as a service of the run, not a new primitive.
+Messages are delivered one at a time in the order sent, so a run with actors records,
+replays, and resumes like any other, and every interaction says which actor made it
+([ADR-0025](docs/adr/0025-actors-and-supervision.md)).
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -155,6 +160,7 @@ cargo run -q --bin wyrd -- run    examples/report.wy --grant fs.read=examples/da
 cargo run -q --bin wyrd -- journal show run.wyj               # what that run did, and under which grant
 cargo run -q --bin wyrd -- replay run.wyj                     # do it again offline: same output, nothing touched
 cargo run -q --bin wyrd -- run    examples/delegate.wy --grant fs.read=examples/data --as human:satchel
+cargo run -q --bin wyrd -- run    examples/actors.wy --grant fs.read=examples/data --grant fs.write=out   # actors, one restarted
 cargo run -q --bin wyrd -- elaborate examples/delegate.wy     # the grant context, written out as arguments
 cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
@@ -216,7 +222,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (640 passing) |
+| `cargo test --all` | Run the tests (669 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -544,6 +550,59 @@ in a release build:
 
 Inside the component there are no durable runs, previews, sessions, or compiled code,
 and the component is compiled again for every run.
+
+### Actors and supervision
+
+```bash
+wyrd run examples/actors.wy --grant fs.read=examples/data --grant fs.write=out --record run.wyj
+wyrd journal show run.wyj      # each interaction says which actor made it
+```
+
+```wyrd
+let files = fs.read_only()
+let reader = Actor.spawn("reader", fn(sent, path) {
+    var n = sent
+    for line in files.read(path).unwrap().lines() {
+        Actor.send(workers.get(n % 2).unwrap(), line)
+        n += 1
+    }
+    n
+}, 0, Supervisor.stop())
+Actor.send(reader, "examples/data/jobs.txt")
+Actor.run()
+```
+
+An actor is a name, a behavior, a state, and a supervisor
+([ADR-0025](docs/adr/0025-actors-and-supervision.md)). Its behavior is a function
+called with its state and one message, and what it gives back is its state from then
+on. `Actor.run` delivers the messages waiting, and the ones those deliveries send, one at
+a time in the order they were sent, on the run's own thread. So a run with actors is as
+deterministic as one without: it records, replays, and resumes like any other.
+
+When a behavior fails, its supervisor answers:
+- `Supervisor.restart(n)` gives the actor its first state again, at most `n` times;
+- `Supervisor.backoff(n, ms)` does the same after waiting on the run's clock, twice as
+  long each time;
+- `Supervisor.stop()` stops the actor;
+- `Supervisor.escalate()` passes the failure to the actor that spawned it, and from the
+  top to the run, which ends with `W3010`. The diagnostic names each actor, and keeps the
+  original failure's place and repair.
+
+A refusal is not the supervisor's to answer: a denied operation, the step budget, or an
+effect outside the row ends the run as it would without actors. An actor holds no
+authority of its own. Its behavior reaches what it closed over and what its messages
+carry, through the broker, as the principal that spawned it. `Actor.*` operations are
+one effect, `spawn`, in the entry point's row like any other, and making a supervisor
+that waits is `clock`. In the example, the reader holds a read-only copy of the
+filesystem, and the workers and the tally hold nothing. One line of the jobs file is not
+a number: its worker fails, is restarted, and the run goes on. The report ends:
+
+```
+actors: 4 spawned, 10 messages delivered, 1 failed, 1 restarted
+```
+
+One thread, so no parallelism, and no budget or timeout for one actor. The actors of a
+run stay in it.
 
 ### See it first: preview and execute
 

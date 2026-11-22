@@ -179,6 +179,44 @@ fn the_flagship_routine_inside_the_component_records_the_journal_a_run_here_reco
 }
 
 #[test]
+fn a_run_with_actors_inside_the_component_records_the_journal_a_run_here_records() {
+    // `examples/actors.wy` (M24): its scheduler and supervisors are the interpreter's, so
+    // inside the component they deliver, fail, and restart as they do here.
+    let dir = std::env::temp_dir().join(format!("wyrd-component-actors-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("examples/data")).unwrap();
+    fs::create_dir_all(dir.join("out")).unwrap();
+    for file in ["examples/actors.wy", "examples/data/jobs.txt"] {
+        fs::copy(repo().join(file), dir.join(file)).unwrap();
+    }
+    let run = [
+        "--json",
+        "run",
+        "examples/actors.wy",
+        "--grant",
+        "fs.read=examples/data",
+        "--grant",
+        "fs.write=out",
+    ];
+    let mut native = run.to_vec();
+    native.extend(["--record", "native.wyj"]);
+    let here: Value = serde_json::from_slice(&wyrd(&dir, &native).stdout).expect("JSON");
+    assert_eq!(here["status"], "ok", "{here}");
+    let mut inside = run.to_vec();
+    inside.extend(["--record", "component.wyj", "--component", component()]);
+    let there: Value = serde_json::from_slice(&wyrd(&dir, &inside).stdout).expect("JSON");
+    assert_eq!(there["status"], "ok", "{there}");
+    assert_eq!(there["value"], here["value"]);
+    assert_eq!(there["output"], here["output"]);
+    assert_eq!(there["actors"], here["actors"]);
+    assert_eq!(there["actors"]["restarted"], 1, "{there}");
+    assert_eq!(
+        untimed(&dir.join("component.wyj")),
+        untimed(&dir.join("native.wyj"))
+    );
+}
+
+#[test]
 fn what_the_broker_inside_refuses_it_refuses_as_the_broker_here_does() {
     // A read outside the granted directory: the component's broker, reading this host's
     // paths by its rules, refuses it with the same diagnostic, the same limit as data,

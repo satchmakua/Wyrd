@@ -1515,10 +1515,99 @@ rest of Phase 2 goes on below.
      - **Not shown:** a crash mid-run, divergence, and requests. Golem's Windows build
        starts no agent: its executor opens each agent's directory with `File::open`,
        which Windows refuses for a directory.
-  2. Actors and supervision (§13.6).
+  2. Actors and supervision (§13.6): done in M24, below.
+
+- [x] **M24 — Actors and supervision.** An actor is a mailbox, a state, a behavior, and a
+  supervision policy, built as a runtime service over what the kernel already has
+  (§13.6), not a primitive:
+  - `Actor.spawn` makes one, and `Actor.send` puts a message in its mailbox.
+  - `Actor.run` delivers every queued message in the order sent, one call of the
+    behavior per message, on one thread. A run with actors is as deterministic as one
+    without, so it records, replays, and resumes like any other.
+  - A failure in a behavior is the actor's. Its supervisor restarts it from its initial
+    state (with backoff on the run's clock), stops it, or escalates to the actor that
+    spawned it, and from the top to the run.
+  - An actor reaches only what its behavior was given, and acts as the principal that
+    spawned it. Spawning grants nothing.
+
+  **Test:**
+  - Messages are delivered in the order sent, and the state carries between them.
+  - A supervised actor that fails restarts from its initial state and goes on. One that
+    fails past its limit escalates, to its parent or to the run, with a diagnostic that
+    names it.
+  - An actor's interactions carry its name in their provenance, and a recorded run with
+    actors replays as the same run.
+  - A durable run with actors, killed partway, resumes to the same end.
+  - An actor reaches nothing its behavior was not given.
 
   Fiber mode (§9.6) and `weftd` wait until something needs them. Distribution is an
   adapter (§15.1).
+  **How it is built** ([ADR-0025](docs/adr/0025-actors-and-supervision.md)):
+  - **One new effect, `spawn`.** `Actor.spawn(name, behavior, initial, policy)`,
+    `Actor.send(actor, message)`, `Actor.run()`, `Actor.state(actor)`, and
+    `Actor.status(actor)` are ambient operations, rows in the prelude like `clock`'s.
+    The checker charges them, the entry point's row bounds them, and Weft's default
+    handler for them is the scheduler (`crates/wyrd-eval/src/actors.rs`).
+  - **Policies are values.** `Supervisor.restart(limit)`, `Supervisor.stop()`, and
+    `Supervisor.escalate()` are pure. `Supervisor.backoff(limit, first_ms)` waits before
+    each restart, on the run's clock, doubling each time, so making one is the `clock`
+    effect, and the wait is held to the row when it happens.
+  - **One queue for the run,** delivered in the order sent, a message a delivery sends
+    going to the back of it. Only the run's own code drives it: `Actor.run` in a
+    behavior fails.
+  - **Supervision answers the behavior's own failures.** A restart gives back the first
+    state and drops the message. Past its limit, or under `escalate`, the failure goes to
+    the actor whose behavior spawned this one, as that actor's own, and from the top it
+    ends the run with **`W3010`**. The message names each actor it passed through; the
+    span and the repair are the original failure's. The run's limits, refusals, an
+    effect outside the row, and a stop by the host are not supervised: a refusal is never
+    retried.
+  - **Authority.** A behavior holds what it closed over and what its messages carry. A
+    delivery acts as the principal acting where the actor was spawned, answered by no
+    handler of the code that called `Actor.run`. An actor's handle is made in one place.
+  - **Names.** Unique within a run (`worker#2` for a second `worker`). `Provenance.actor`,
+    left out when empty, so a recording without actors is unchanged; replay holds each
+    interaction to its actor; `journal show` and `wyrd why` name it.
+  - **Reports.** `actors: 4 spawned, 10 messages delivered, 1 failed, 1 restarted` after
+    `wyrd run`'s summary, and `actors` in `wyrd.run.v0`, for a run that spawned one.
+  - **`examples/actors.wy`:** a reader with a read-only copy of the filesystem hands
+    each line of `examples/data/jobs.txt` to one of two workers, which tell a tally the
+    Collatz steps of their numbers. One line is not a number: its worker fails and is
+    restarted, and the run goes on to write the tally's results.
+
+  **Shown** (2026-11-22):
+  - `crates/wyrd-eval/tests/actors.rs` (18 tests): order and state; one queue for the
+    run; a restart from the first state; backoff waits of 100, 200, and 400 ms leaving
+    the run's clock at 700; making a backoff charged `clock`, and a policy made otherwise
+    held to the row; `W3010` past the limit, naming the actor, at the behavior's span,
+    with the repair the same mistake gets outside an actor; a child's escalation
+    restarting its parent, and a parent escalating in turn; a stopped actor's last state;
+    the step budget and the row ending the run whatever the supervisor says; `Actor.run`
+    refused in a behavior; handlers; numbered names; the spawner's principal on an
+    actor's read, and nothing done for a revoked spawner.
+  - The authority-safety corpus has six more programs (51): an actor reading through a
+    capability it closed over or was sent, within its narrowing and beside it; paths
+    outside the grant under a supervisor that restarts, refused once and never read; a
+    write through a read-only copy; a revoked capability. A scan holds `Value::Actor` to
+    one construction, in the scheduler, and none in compiled code.
+  - `crates/wyrd-cli/tests/actors.rs`: the example's report and JSON; a recording whose
+    read `journal show` and `wyrd why` give to the reader, which replays as the same 6
+    interactions, and which a program with the reader renamed parts from at that read; `W3010` with its line and column; a durable run with actors cut after every
+    record and partway through every line, resumed to the same end and interactions;
+    the same run killed mid-run on the host's clock and resumed to the same end.
+  - Inside the component, the example records the journal a run here records, with the
+    same counts (`crates/wyrd-cli/tests/component.rs`). Run tiered (`--compiled`: 3 of 3
+    functions, 14 calls back), it replays interpreted and the other way round. The fifth
+    G1 journal still replays (589 interactions). 669 tests.
+
+  **What it is not:**
+  - One thread, no parallelism, and no budget or timeout for one actor.
+  - No selective receive, links, monitors, or strategies across siblings; restarting an
+    actor leaves the actors it spawned as they are; restarts count over an actor's life,
+    not a window of time; a failed message is dropped, an undelivered one only counted.
+  - The checker treats `Actor` and `Supervisor` as unknown types: a behavior's arity and
+    a policy's kind are checked at spawn, as a `W3000` with no repair.
+  - No actors in sessions or the Python SDK, and none across runs or processes.
 
 ## Later phases (see foundational design §17 for the full table)
 - **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total

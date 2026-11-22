@@ -35,7 +35,7 @@ for something:
 | one HTTP request | `http` | `io.net` |
 | one call to a model | `model` | `io.model` |
 | read an environment variable | `env` | `env` |
-| read the real clock, wait on it | `now_ms`, `sleep_ms` | `clock` |
+| read the real clock, wait on it (a supervisor's wait before a restart, too) | `now_ms`, `sleep_ms` | `clock` |
 
 Three host methods are not interactions. `fs_locate` computes where a path points *as
 written* from its text alone and asks the filesystem nothing
@@ -120,7 +120,7 @@ sites below.*
 `wyrd-store` — name nothing in the standard library that reaches a file, the network,
 the environment, a process, or a clock, and depend on no crate that could. `unsafe` is
 forbidden in each of them, so there is no foreign call to reach through. What is left is
-the host, and the interpreter calls an interacting method in six places:
+the host, and the interpreter calls an interacting method in seven places:
 
 | site | interaction | what precedes it |
 |---|---|---|
@@ -130,6 +130,7 @@ the host, and the interpreter calls an interacting method in six places:
 | `crates/wyrd-eval/src/lib.rs::net_op` | each HTTP request | `check` on the kind of request, then `authorize` on the host, each hop; the row |
 | `crates/wyrd-eval/src/lib.rs::model_op` | each call to a model | the one model the chain names; `admit` on every budget of tokens and money; `authorize`; the row |
 | `crates/wyrd-eval/src/lib.rs::default_handler` | environment, real clock | the row; the operator named the variable, or made the clock real |
+| `crates/wyrd-eval/src/actors.rs::wait_to_restart` | wait on the real clock before an actor's restart | the row (`crates/wyrd-eval/src/lib.rs::within_row`); the operator made the clock real |
 
 **Exercised by.**
 `crates/wyrd-eval/tests/authority_safety.rs::the_interpreter_has_no_way_to_the_world_but_the_host`
@@ -159,9 +160,16 @@ handler, and a handler's arm can act only with capabilities it holds itself.
 An entry point that asks for a prelude capability the grant does not supply never
 starts (`crates/wyrd-eval/src/grants.rs::ungranted`).
 
+An actor's handle (M24) is not authority, but it is how code reaches an actor, and an
+actor acts with what its behavior holds. It is held to the same rule: it is made in one
+place, `crates/wyrd-eval/src/actors.rs::spawn`, has no literal and no JSON form, and
+names an actor of its own run only.
+
 **Exercised by.**
 `crates/wyrd-eval/tests/authority_safety.rs::a_capability_is_made_only_where_the_document_says`
-counts the construction sites.
+counts the construction sites, and
+`crates/wyrd-eval/tests/authority_safety.rs::an_actor_handle_is_made_only_by_spawning_an_actor`
+the actor handles'.
 `crates/wyrd-eval/tests/world.rs::an_entry_point_that_asks_for_an_ungranted_capability_does_not_run`,
 `crates/wyrd-eval/tests/world.rs::a_run_does_not_start_without_the_model_it_asks_for`,
 `crates/wyrd-eval/tests/world.rs::root_caps_holds_what_was_granted_and_nothing_else`,
@@ -283,10 +291,14 @@ that. Before a capability operation's first interaction it checks the operation'
 effect against the row (`crates/wyrd-eval/src/lib.rs::reach`), and before an ambient
 operation is answered it does the same
 (`crates/wyrd-eval/src/lib.rs::default_handler`). An operation a handler answers
-reaches nothing itself; whatever the handler's arm does is checked in its turn.
+reaches nothing itself; whatever the handler's arm does is checked in its turn. A
+supervisor's wait before an actor's restart is the `clock` effect, and is checked against
+the row when it happens, whatever made the policy
+(`crates/wyrd-eval/src/actors.rs::wait_to_restart`).
 
 **Exercised by.**
 `crates/wyrd-eval/tests/authority_safety.rs::an_operation_outside_the_entry_row_asks_the_filesystem_nothing`,
+`crates/wyrd-eval/tests/actors.rs::a_supervisor_that_waits_is_the_clock_effect_and_its_wait_is_held_to_the_row`,
 `crates/wyrd-eval/tests/world.rs::the_entry_row_bounds_capability_operations_too`,
 `crates/wyrd-eval/tests/world.rs::the_entry_row_bounds_model_calls_too`, and
 `crates/wyrd-eval/tests/language.rs::an_ambient_effect_outside_the_entry_row_stops_the_run`.
@@ -299,8 +311,10 @@ principal, or one derived from it, does nothing.*
 **Why.** The run starts as `P0`. The acting principal changes only in an `as` block,
 which requires its target to be the acting principal or derived from it, with no
 revoked principal in its lineage (`crates/wyrd-eval/src/lib.rs::eval_as`), and restores
-the previous one when the block ends. So by induction the acting principal is always
-`P0` or derived from it. A principal is derived only by extending a chain
+the previous one when the block ends. It changes too while an actor's behavior runs, to
+the principal that was acting where the actor was spawned, and is restored when the
+delivery ends (`crates/wyrd-eval/src/actors.rs::deliver`). So by induction the acting
+principal is always `P0` or derived from it. A principal is derived only by extending a chain
 (`crates/wyrd-store/src/principal.rs::derive`), and a program cannot make one from
 text. Only code acting as an ancestor can revoke a principal
 (`crates/wyrd-eval/src/lib.rs::principal_op`). And before every interaction the
@@ -312,7 +326,10 @@ its lineage has been revoked (`crates/wyrd-eval/src/lib.rs::tell`).
 `crates/wyrd-eval/tests/authority_safety.rs::a_model_call_goes_where_the_operator_said_as_whoever_is_acting`,
 `crates/wyrd-eval/tests/principals.rs::a_principal_acts_as_itself_or_one_derived_from_it_and_never_wider`,
 `crates/wyrd-eval/tests/principals.rs::only_an_ancestor_revokes_and_revoking_takes_the_subtree`,
-and `crates/wyrd-eval/tests/principals.rs::every_interaction_is_told_who_it_is_done_as`.
+`crates/wyrd-eval/tests/principals.rs::every_interaction_is_told_who_it_is_done_as`,
+`crates/wyrd-eval/tests/actors.rs::an_actor_acts_as_the_principal_that_spawned_it_with_its_name_on_what_it_does`,
+and
+`crates/wyrd-eval/tests/actors.rs::an_actor_whose_spawner_was_revoked_does_nothing_and_is_not_restarted`.
 
 ### L8. Grant contexts add no authority
 
@@ -475,9 +492,39 @@ and, through the built binary against a server on a real socket,
 and
 `crates/wyrd-cli/tests/preview.rs::nothing_is_written_during_a_preview_and_the_key_is_the_hosts_at_execution`.
 
+### L12. Actors add no authority, and a supervisor retries no refusal
+
+*Whatever an actor does, the code that spawned it could have done, as the principal
+acting where it was spawned. A refusal ends the run, whatever the actor's supervisor
+says.*
+
+**Why.** An actor (M24, [ADR-0025](adr/0025-actors-and-supervision.md)) is a behavior,
+a function value the program held, and a state, a value it held. Delivering a message
+calls the behavior with the state and the message (`crates/wyrd-eval/src/actors.rs::deliver`).
+So every interaction an actor makes is made by the program's own code, from the sites in
+L1, with capabilities it held, and L2–L7 apply to it unchanged. The scheduler mints no
+capability and no principal: `actors.rs` is among the files
+`crates/wyrd-eval/tests/authority_safety.rs::a_capability_is_made_only_where_the_document_says`
+holds to that. A delivery acts as the principal that spawned the actor (L7). A supervisor
+answers only the behavior's own failures (`crates/wyrd-eval/src/actors.rs::supervised`):
+a refusal by the broker or for a principal, an ungranted capability, an effect outside
+the row, the run's limits, and a stop by the host end the run. So supervision is no way
+to try a refused operation again. A restart undoes nothing, and no clause depends on
+undoing: an interaction made before a failure was made under the checks above.
+
+**Exercised by.**
+`crates/wyrd-eval/tests/authority_safety.rs::what_the_grant_covers_is_done_and_nothing_else_is`
+(six programs whose actors reach for files, given a capability by closing over it or in
+a message, under supervisors that restart),
+`crates/wyrd-eval/tests/actors.rs::what_the_run_itself_refuses_ends_the_run_whatever_the_supervisor_says`,
+and
+`crates/wyrd-eval/tests/actors.rs::an_actor_whose_spawner_was_revoked_does_nothing_and_is_not_restarted`.
+
 ## 5. The theorem from the lemmas
 
-Take an interaction `i`. By L1 it was made from one of six sites.
+Take an interaction `i`. By L1 it was made from one of seven sites. One made while an
+actor's behavior runs is no different: it was made by the program's code, from one of
+the same sites (L12).
 
 - *From `granted`*: `i` resolves a path the operator granted. Clause 1.
 - *From `capability_op`*: `i` resolves the directory a `narrow` names, after the chain
@@ -504,6 +551,8 @@ Take an interaction `i`. By L1 it was made from one of six sites.
 - *From `default_handler`*: the row is checked first (L6), and the host is asked only
   for a variable the operator passed through, or for the clock the operator made real.
   Clauses 5 and 7.
+- *From `wait_to_restart`*: the row is checked first (L6), and the host's clock is
+  waited on only when the operator made it real. Clauses 5 and 7.
 
 In every case the interpreter named the acting principal to the host just before, and
 that principal is `P0` or derived from it, with no revoked principal in its lineage
@@ -641,7 +690,8 @@ authority came from anywhere but arguments.
 | L9 model calls | one site makes the call; the code that reads an answer constructs no authority, checked by a test; a request has no field for tools | 2,000 seeded trees of narrowings and budgets, with calls at random | an ungranted model, a near-miss id, two models, budgets of tokens, money, and uses, a model with no price, an answer of another shape; a stand-in service on a real socket |
 | L10 arguments as received | one site performs a declared operation, after the check | covered by L3's trees of narrowings by argument | other spellings of a value, other kinds of value, an argument out of its place, an operation without the parameter, the operator's narrowing; a server on a real socket |
 | L11 executed as previewed | two hosts between the interpreter and the world: one never passes an act on, the other passes one on only after it has matched the record | — | a changed world, an edited program at its first, second, and extra act, a failing act, an edited preview, a recording offered as a preview; a server on a real socket |
-| the theorem | — | — | 45 programs that try to reach past a grant, each interaction judged by an oracle written against the grant |
+| L12 actors | the scheduler mints nothing, checked by a test; one place makes an actor's handle, checked by a test | — | a read through a closed-over capability or one sent in a message; paths outside the grant under a supervisor that restarts; a read-only copy; a revoked capability; a revoked spawner; the run's limits and the row inside a behavior |
+| the theorem | — | — | 51 programs that try to reach past a grant, each interaction judged by an oracle written against the grant |
 
 The last row is
 `crates/wyrd-eval/tests/authority_safety.rs::what_the_grant_covers_is_done_and_nothing_else_is`.

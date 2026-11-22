@@ -53,6 +53,10 @@ pub struct Provenance {
     /// record made before principals were recorded.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub principal: String,
+    /// The actor whose behavior is doing it, by name (§13.6, M24): empty for the run's
+    /// own code, and in a record made before actors.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub actor: String,
     /// The calls that led here, outermost first: the entry point, then each function
     /// called on the way to this operation, a function literal named for the
     /// definition it is written in (§13.4). Empty for a process, and in a record made

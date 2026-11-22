@@ -261,6 +261,7 @@ fn outcome_of(ending: &Ending, calls: u64) -> Result<Run, RuntimeError> {
             output: Vec::new(),
             performances: calls,
             native: wyrd_eval::NativeStats::default(),
+            actors: wyrd_eval::ActorStats::default(),
         })
     } else {
         let why = ending

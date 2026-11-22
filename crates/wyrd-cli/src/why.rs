@@ -524,7 +524,18 @@ impl<'j> Answer<'j> {
             );
         }
         for each in &self.observations {
-            let _ = writeln!(out, "  {:>3}  {}", each.index, describe(each, self.journal));
+            // Which actor made it, where one did (M24).
+            let by = if each.provenance.actor.is_empty() {
+                String::new()
+            } else {
+                format!(", in actor `{}`", each.provenance.actor)
+            };
+            let _ = writeln!(
+                out,
+                "  {:>3}  {}{by}",
+                each.index,
+                describe(each, self.journal)
+            );
         }
         // The models whose answers it had, named: what a model said is an observation
         // like any other, and no more checked than a file's contents.

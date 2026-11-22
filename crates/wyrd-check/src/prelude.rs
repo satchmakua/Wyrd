@@ -553,6 +553,26 @@ pub const FUNCTIONS: &[Function] = &[
         sig: "(Str) -> Str",
         summary: "the BLAKE3 hash of a text, in hex: the name a journal gives the same bytes",
     },
+    // How an actor's supervisor answers its failure (§13.6, M24): policies are values,
+    // given to `Actor.spawn`.
+    Function {
+        path: "Supervisor.restart",
+        arity: &[1],
+        sig: "(Int) -> Supervisor",
+        summary: "restart an actor that fails, from its first state, up to the given number of times; then escalate",
+    },
+    Function {
+        path: "Supervisor.stop",
+        arity: &[0],
+        sig: "() -> Supervisor",
+        summary: "stop an actor that fails: messages sent to it afterwards are not delivered",
+    },
+    Function {
+        path: "Supervisor.escalate",
+        arity: &[0],
+        sig: "() -> Supervisor",
+        summary: "pass an actor's failure to the actor that spawned it, or from the top to the run",
+    },
 ];
 
 /// The built-in function at a dotted path, if there is one.
@@ -668,6 +688,60 @@ pub const OPERATIONS: &[Operation] = &[
         returns: Returns::Nothing,
         sig: "(?) -> Unit",
         summary: "write one line of output",
+    },
+    // Actors (§13.6, M24): each a mailbox, a state, a behavior, and a supervision policy,
+    // run by the run's own scheduler on one thread. Making one, messaging it, and running
+    // them are the `spawn` effect. None of it reaches the world: an actor reaches only
+    // what its behavior holds, through the broker like any other code.
+    Operation {
+        path: "Actor.spawn",
+        effect: "spawn",
+        arity: 4,
+        returns: Returns::Value,
+        sig: "(Str, fn(?, ?) -> ?, ?, Supervisor) -> Actor",
+        summary: "make an actor from its name, its behavior (state, message) -> state, its first state, and its supervision policy; a name another actor has is given a number, `worker#2`",
+    },
+    Operation {
+        path: "Actor.send",
+        effect: "spawn",
+        arity: 2,
+        returns: Returns::Nothing,
+        sig: "(Actor, ?) -> Unit",
+        summary: "put a message in an actor's mailbox, to be delivered when the run's actors run",
+    },
+    Operation {
+        path: "Actor.run",
+        effect: "spawn",
+        arity: 0,
+        returns: Returns::Value,
+        sig: "() -> Int",
+        summary: "deliver every message in the mailboxes, in the order sent, until none is left; how many were delivered",
+    },
+    Operation {
+        path: "Actor.state",
+        effect: "spawn",
+        arity: 1,
+        returns: Returns::Value,
+        sig: "(Actor) -> ?",
+        summary: "an actor's state now",
+    },
+    Operation {
+        path: "Actor.status",
+        effect: "spawn",
+        arity: 1,
+        returns: Returns::Value,
+        sig: "(Actor) -> Str",
+        summary: "`running`, `stopped` (its supervisor stopped it), or `failed` (it escalated)",
+    },
+    // A supervisor that waits before a restart waits on the run's clock, so making one is
+    // the `clock` effect, as `clock.sleep` is.
+    Operation {
+        path: "Supervisor.backoff",
+        effect: "clock",
+        arity: 2,
+        returns: Returns::Value,
+        sig: "(Int, Int) -> Supervisor",
+        summary: "restart an actor that fails, from its first state, up to the given number of times, waiting the given milliseconds on the run's clock before the first restart and twice as long before each one after; then escalate",
     },
 ];
 

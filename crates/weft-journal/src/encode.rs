@@ -485,6 +485,11 @@ pub fn describe_provenance(provenance: &Provenance) -> String {
         out.push_str(" as ");
         out.push_str(&provenance.principal);
     }
+    if !provenance.actor.is_empty() {
+        out.push_str(" in actor `");
+        out.push_str(&provenance.actor);
+        out.push('`');
+    }
     out
 }
 

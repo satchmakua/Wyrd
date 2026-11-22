@@ -109,6 +109,12 @@ fn sample(param: &SigTy) -> (String, Ty) {
                 Ty::Fn(takes, Box::new(gives)),
             )
         }
+        // An actor whose behavior keeps its state, and the policy it is supervised by.
+        SigTy::Named(name) if name == "Actor" => (
+            "Actor.spawn(\"a\", fn(state, message) { state }, 1, Supervisor.escalate())".into(),
+            Ty::Unknown,
+        ),
+        SigTy::Named(name) if name == "Supervisor" => ("Supervisor.escalate()".into(), Ty::Unknown),
         other => panic!("no sample argument for a parameter of type {other:?}"),
     }
 }
