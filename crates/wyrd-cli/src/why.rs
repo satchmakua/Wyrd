@@ -343,6 +343,7 @@ impl<'j> Answer<'j> {
                     "author_id": admission.map(|a| &a.author.id),
                     "instruction": admission.and_then(|a| a.instruction.as_ref()),
                     "how": admission.map(|a| &a.how),
+                    "obligations": admission.and_then(|a| a.obligations.as_ref()),
                 })
             })
             .collect();

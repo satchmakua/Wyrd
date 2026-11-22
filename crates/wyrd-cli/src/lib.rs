@@ -15,6 +15,8 @@
 //! - `wyrd holes   <file>` — open holes and the obligations a fill must meet (§6.6).
 //! - `wyrd effects <file>` — the inferred/declared effect row per function (§9.3).
 //! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
+//! - `wyrd verify  <file>` — the obligation report: each class at its grade, and every
+//!   check left to the run (§11.1).
 //! - `wyrd run     <file>` — run it, with the authority `--grant` gives it and no
 //!   more (§9.4), as the principal `--as` names (§9.5); effects go to installed
 //!   handlers (§9.3). `--record` journals it. A run that called a model says what its
@@ -40,6 +42,7 @@ mod preview;
 mod session;
 mod spend;
 mod store;
+mod verify;
 mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
@@ -47,6 +50,7 @@ pub use preview::{execute_report, execution_credentials};
 pub use session::{session_command, SessionArgs};
 pub use spend::ModelUse;
 pub use store::{admit_report, authors_report, Admit, Admitted};
+pub use verify::obligations_report;
 pub use why::{why_report, Asked};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,7 +71,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); next: Phase 3 — Assurance";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25); next: exhaustiveness (M26)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -123,6 +127,13 @@ pub enum Command {
     /// Check a `.wy` file — syntax, names, effects, capabilities, and body rules —
     /// and report every diagnostic with its machine-applicable repair (§6.3).
     Check {
+        /// Path to a `.wy` file.
+        file: String,
+    },
+    /// Report a `.wy` file's obligations (§11.1): for each definition, each structural
+    /// class at the grade it is held, every check left to the run, and each contract
+    /// with the tier that could discharge it. Nothing is reported as proved.
+    Verify {
         /// Path to a `.wy` file.
         file: String,
     },
@@ -819,6 +830,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Holes { file } => on_source(file, cli.json, holes_report),
         Command::Effects { file } => on_source(file, cli.json, effects_report),
         Command::Check { file } => on_source(file, cli.json, check_report),
+        Command::Verify { file } => on_source(file, cli.json, obligations_report),
         Command::Build { file } => on_source(file, cli.json, build_report),
     }
 }

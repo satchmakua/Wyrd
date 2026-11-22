@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{json, Value};
+use wyrd_check::obligations::Report;
 use wyrd_store::authorship::{Admission, Appending, Log, Verification, MAGIC};
 use wyrd_store::{Principal, PrincipalRecord};
 use wyrd_syntax::ast::{Expr, FnBody, FnSig, Item, Module, Pattern, Type};
@@ -41,7 +42,9 @@ fn verification() -> Verification {
         ]
         .map(String::from)
         .to_vec(),
-        not_checked: ["unstated types", "contracts"].map(String::from).to_vec(),
+        not_checked: ["unstated types", "exhaustiveness", "contracts"]
+            .map(String::from)
+            .to_vec(),
     }
 }
 
@@ -213,7 +216,8 @@ pub fn admit_report(admit: &Admit, json: bool) -> Admitted {
     };
     let after = parse(&candidate);
     let mut diagnostics = after.diagnostics.clone();
-    diagnostics.extend(wyrd_check::check_module(&after.module).diagnostics);
+    let checked = wyrd_check::check_module(&after.module);
+    diagnostics.extend(checked.diagnostics.iter().cloned());
     if !diagnostics.is_empty() {
         let what = if admit.patch.is_some() {
             "the module, patched, does not check"
@@ -223,7 +227,27 @@ pub fn admit_report(admit: &Admit, json: bool) -> Admitted {
         return Admitted::refused(refusal(admit, json, what, &diagnostics, &candidate));
     }
     let changes = changes(admit, &before.module, &after.module, &log);
-    accepted(admit, log, &after.module, &candidate, &changes, json)
+    // Each definition is recorded with the obligations the checker held it to (M25).
+    let report = wyrd_check::obligations::report(&after.module, &checked);
+    accepted(
+        admit,
+        log,
+        &after.module,
+        &candidate,
+        &changes,
+        &report,
+        json,
+    )
+}
+
+/// A definition's obligations in a line, as `wyrd verify` states them.
+fn obligations_of(report: &Report, item: &Item) -> Option<String> {
+    let name = item.name()?;
+    report
+        .definitions
+        .iter()
+        .find(|definition| definition.name == name)
+        .map(wyrd_check::obligations::Definition::line)
 }
 
 /// Each definition the admission is about, and what happens to it.
@@ -266,6 +290,7 @@ fn accepted(
     module: &Module,
     candidate: &str,
     changes: &[Change],
+    report: &Report,
     json: bool,
 ) -> Admitted {
     let mut adding = Appending::to(&mut log);
@@ -282,6 +307,7 @@ fn accepted(
             author: PrincipalRecord::of(admit.author),
             instruction: instruction.clone(),
             verification: verification(),
+            obligations: obligations_of(report, change.item),
             how: if change.how == "adopted" {
                 "adopted".to_string()
             } else {
@@ -302,13 +328,27 @@ fn accepted(
         }
     });
     let changed_module = admit.patch.is_some() && candidate != admit.module;
-    let report = if json {
-        accepted_json(admit, changes, instruction.as_deref(), &head, recorded)
+    let written = if json {
+        accepted_json(
+            admit,
+            changes,
+            report,
+            instruction.as_deref(),
+            &head,
+            recorded,
+        )
     } else {
-        accepted_text(admit, changes, instruction.as_deref(), &head, recorded)
+        accepted_text(
+            admit,
+            changes,
+            report,
+            instruction.as_deref(),
+            &head,
+            recorded,
+        )
     };
     Admitted {
-        report,
+        report: written,
         failed: false,
         module: changed_module.then(|| candidate.to_string()),
         store,
@@ -322,6 +362,7 @@ fn author_json(author: &Principal) -> Value {
 fn accepted_json(
     admit: &Admit,
     changes: &[Change],
+    report: &Report,
     instruction: Option<&str>,
     head: &str,
     recorded: usize,
@@ -335,6 +376,7 @@ fn accepted_json(
                 "hash": c.hash,
                 "change": c.how,
                 "replaces": c.replaces,
+                "obligations": obligations_of(report, c.item),
             })
         })
         .collect();
@@ -357,6 +399,7 @@ fn accepted_json(
 fn accepted_text(
     admit: &Admit,
     changes: &[Change],
+    report: &Report,
     instruction: Option<&str>,
     head: &str,
     recorded: usize,
@@ -388,6 +431,15 @@ fn accepted_text(
         "  not checked:  {} (a type the change does not state is checked as it runs)",
         v.not_checked.join(", ")
     );
+    for change in changes.iter().filter(|c| c.how != "unchanged") {
+        if let Some(line) = obligations_of(report, change.item) {
+            let _ = writeln!(
+                out,
+                "  obligations:  {}: {line}",
+                change.item.name().unwrap_or("_")
+            );
+        }
+    }
     let lineage = admit.author.lineage();
     let _ = writeln!(out, "  author:       {}", admit.author.link());
     if lineage.len() > 1 {
@@ -678,6 +730,9 @@ fn authors_text(
                     let _ = write!(who, " · instruction {}", &instruction[..8]);
                 }
                 let _ = write!(who, " · {} · {}", a.how, utc(a.at_ms));
+                if let Some(obligations) = &a.obligations {
+                    let _ = write!(who, "\n{:<39}{obligations}", "");
+                }
                 who
             }
         };

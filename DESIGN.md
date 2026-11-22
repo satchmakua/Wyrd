@@ -139,8 +139,9 @@ crates/
   wyrd-syntax/   lexer, parser, AST, canonical form, name erasure,
                  structured diagnostics (repair law)                    → §6, §9.9, §16.2
   wyrd-check/    name resolution, effect inference, capability possession,
-                 body rules, grant-context elaboration; the prelude's
-                 signatures and other languages' habits as data          → §6.3, §9.3, §9.4
+                 body rules, grant-context elaboration, the obligation
+                 report; the prelude's signatures and other languages'
+                 habits as data                                          → §6.3, §9.3, §9.4, §11.1
   wyrd-eval/     tree-walking interpreter: one-shot handlers, the
                  capability broker, grants, the `Host` interface, the
                  prelude's implementations, the toolchain as pure
@@ -420,6 +421,16 @@ The load-bearing data structures, all rooted in content addressing:
   record, in the format a native run writes. `wyrd run --component` makes a run that
   way. For a Windows host, the broker reads paths written the Windows way by Windows
   rules (`winpath.rs`, held to the standard library by a differential test).
+- **The obligation report** (`wyrd-check`, §11.1;
+  [ADR-0026](docs/adr/0026-the-obligation-report.md)) — for each definition, each
+  structural class (names, effects, capabilities, handlers, bodies, stated types,
+  exhaustiveness) at its grade: `total`, `left to run time`, `gradual`, or `not checked`.
+  The sites the checker leaves to the run are collected where it leaves them, as data
+  beside the diagnostics (`Checked.held`), each with what holds it at run time. Contract
+  clauses are sorted into arithmetic-shallow and deep by their syntax, and reported as
+  stated. `wyrd verify` prints the report, and `wyrd admit` records each definition's
+  line with the change. Affinity, shapes, and index bounds are listed as not in the
+  language, and nothing is reported as proved.
 - **Actors and supervision** (`wyrd-eval`, §13.6;
   [ADR-0025](docs/adr/0025-actors-and-supervision.md)) — a service of the run, not a
   primitive. An actor is a name, a behavior (a function value called with its state and

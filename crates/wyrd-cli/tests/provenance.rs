@@ -180,8 +180,15 @@ fn an_accepted_patch_records_its_author_instruction_and_delegation() {
         .contains(&"stated types".to_string()));
     assert_eq!(
         admission.verification.not_checked,
-        ["unstated types", "contracts"]
+        ["unstated types", "exhaustiveness", "contracts"]
     );
+    // And each class at its grade, as `wyrd verify` states it (M25).
+    let obligations = admission.obligations.as_deref().expect("recorded");
+    assert!(
+        obligations.starts_with("structural: total"),
+        "{obligations}"
+    );
+    assert!(!obligations.contains("proved"), "{obligations}");
 
     // The module took the patch where the hole was, and kept everything around it.
     let module = fs::read_to_string(dir.join("weather.wy")).unwrap();

@@ -1609,11 +1609,155 @@ rest of Phase 2 goes on below.
     a policy's kind are checked at spawn, as a `W3000` with no repair.
   - No actors in sessions or the Python SDK, and none across runs or processes.
 
+## Phase 3 — Assurance
+
+Gate to exit (§17): *structural checks total across the standard library; T0 overhead
+within budget.* Phase 3 delivers structural obligations, total; a property-test tier; the
+T2 Total journal as an opt-in; a policy engine; and `audit`, `verify`, `why`, and
+`replay` complete. Fiber mode and `weftd`, left from Phase 2, still wait until something
+needs them (ADR-0022).
+
+The design puts the structural class first: "engineering effort therefore goes into
+making structural checks total and fast before it goes into deepening the solver tier"
+(§11.1). The checker already runs most of that class on every definition, but nothing
+states what it checked, at what grade, or what it leaves to run time. So the phase opens
+by stating it, which also makes the gate measurable. The journal that `--record` writes
+already holds what T2 asks for, every interaction with its payloads. What is missing is
+T0, the cheap tier that is always on, and G3 is measured against it.
+
+- [x] **M25 — The obligation report (`wyrd verify`).** For each definition,
+  `wyrd verify <file>` states each obligation it carries, with its class and its grade
+  (§11.1), at its true granularity (§11.1, §13.7, §15.4):
+  - **Structural, class by class.** Each class is `total`, or `total except N sites
+    held at run time`, with each site and why, or `not in the language`. None is
+    `proved`.
+    - Names (`W0200`, `W0207`–`W0209`).
+    - Effect rows, inferred or declared (`W0201`).
+    - Capability possession (`W2107`) and grant contexts (`W2109`).
+    - Handlers' one-shot resumption (`W0202`, `W0203`), and the body rules
+      (`W0204`–`W0206`).
+    - Stated types (`W0210`–`W0220`): held where the checker sees both sides, with
+      the definition's typed coverage. What ADR-0010 leaves to run time is listed:
+      patterns, a struct literal's missing fields, a prelude method's arity, and a body
+      with no tail against its declared result.
+    - Exhaustiveness: not checked yet. A `match` that misses a case stops at run time
+      (`W3008`). M26 closes it.
+    - Affinity and resources, shapes, and index bounds: not in the language.
+  - **Sites held at run time are found, not estimated.** The checker reports where it
+    left a check to the run: a capability operation on a receiver of unknown type whose
+    name a built-in method shares; a method with no nameable fix; a call missing a
+    capability nothing in scope supplies. It reports them without a new diagnostic.
+  - **Arithmetic and deep.** `requires` and `ensures` clauses are listed as stated and
+    not discharged. There is no solver until Phase 5, and no property tests until M27.
+  - **The summary**, in the form §11.1 gives it: `structural: total over 41
+    definitions, 2 sites held at run time; arithmetic: 3 stated, 0 discharged; deep:
+    0 property-tested`.
+  - `--json` (`wyrd.verify.v0`). It exits 1 only when the program is rejected. A report
+    with sites held at run time is a report, not a failure.
+  - `wyrd admit` records the report with the change, in place of its fixed list of what
+    is checked, as a field added to the store's record. A `wyrd.store.v0` log without
+    it still reads. `wyrd authors` and `wyrd why` show it.
+
+  **Test:**
+  - Every Wyrd program in the repository verifies, and its report is published in this
+    entry with every site held at run time named. That covers the examples, the flagship,
+    Reeve's library and planner, and the G1 harness.
+  - Each grade is held to the checker. A program with one site of each kind reports
+    exactly those sites. One with none reports `total`. A class the language lacks is
+    reported as absent.
+  - No report says `proved`: a test scans every string a report can print.
+  - No diagnostic changes, so the fifth G1 journal still replays and no measurement is
+    needed.
+  - The flagship's transcript is regenerated for what `admit` now records, and read.
+  - The JSON round-trips through `serde_json`.
+
+  **How it is built** ([ADR-0026](docs/adr/0026-the-obligation-report.md)):
+  - **Sites as data.** `Checked.held` lists every place the checker leaves a check to
+    the run, in source order, beside the diagnostics and never as one:
+    - name resolution, a method it cannot name;
+    - effect inference, a call that may be an operation it does not count, unless the
+      type walker knows the receiver is not a capability;
+    - the type walker, a call short of a capability nothing supplies, a wrong count of
+      arguments for a prelude method, a record literal that leaves out a field, and a
+      body that can end with no value against a declared result.
+  - **The report** (`crates/wyrd-check/src/obligations.rs`) grades each class on each
+    function: `total`, `left to run time`, `gradual` (stated types), or `not checked`
+    (exhaustiveness, at each `match` with no catch-all). It sorts each contract clause
+    as arithmetic-shallow or deep, by its syntax.
+  - **`wyrd verify <file>`** prints it, and `--json` gives `wyrd.verify.v0`. It exits 1
+    only when the checker rejects the program.
+  - **`wyrd admit`** records each definition's obligations in a line, as a field added
+    to its admission. Its list of what is not checked now names exhaustiveness.
+    `authors` shows the line, and `why --json` carries it.
+
+  **Shown** (2026-11-22). Every Wyrd program in the repository verifies, through the
+  binary (`crates/wyrd-cli/tests/verify.rs`):
+
+  | program | functions | sites left to run time | typed | types not held | `match`es with no catch-all | contracts (arithmetic + deep) |
+  |---|---|---|---|---|---|---|
+  | `examples/actors.wy` | 3 | 0 | 110 of 147 | 0 | 0 | 0 + 0 |
+  | `examples/broker.wy` | 4 | 0 | 32 of 37 | 0 | 1 | 0 + 0 |
+  | `examples/dedupe.wy` | 1 + 3 holes | 0 | 6 of 8 | 0 | 0 | 2 + 0 |
+  | `examples/delegate.wy` | 3 | 0 | 42 of 43 | 0 | 1 | 0 + 0 |
+  | `examples/dice.wy` | 3 | 0 | 17 of 23 | 0 | 0 | 0 + 0 |
+  | `examples/durable.wy` | 2 | 0 | 66 of 66 | 0 | 0 | 0 + 0 |
+  | `examples/fetch.wy` | 2 | 0 | 43 of 48 | 0 | 3 | 0 + 0 |
+  | `examples/forecast.wy` | 2 | 3 | 20 of 36 | 0 | 1 | 0 + 1 |
+  | `examples/issues.wy` | 2 | 0 | 118 of 136 | 0 | 0 | 0 + 0 |
+  | `examples/native.wy` | 4 | 0 | 105 of 105 | 0 | 0 | 0 + 0 |
+  | `examples/report.wy` | 5 | 0 | 72 of 80 | 0 | 3 | 0 + 0 |
+  | `examples/tiered.wy` | 5 | 0 | 122 of 122 | 0 | 0 | 0 + 0 |
+  | `examples/triage.wy` | 3 | 0 | 96 of 102 | 0 | 1 | 0 + 0 |
+  | `examples/wordfreq.wy` | 6 | 0 | 101 of 109 | 0 | 0 | 0 + 0 |
+  | `examples/flagship/forecast.wy` | 2 + 1 hole | 0 | 37 of 41 | 0 | 3 | 0 + 0 |
+  | `crates/reeve/wyrd/github.wy` | 8 | 0 | 282 of 310 | 0 | 0 | 0 + 0 |
+  | `crates/reeve/wyrd/planner.wy` | 7 | 0 | 265 of 281 | 0 | 3 | 0 + 0 |
+  | `bench/learnability.wy` | 30 | 1 | 1896 of 2226 | 0 | 12 | 0 + 0 |
+  | **all 18** | **92 + 4 holes** | **4** | **3,430 of 3,920** | **0** | **28** | **2 + 1** |
+
+  - The four sites left to run time:
+    - three in `examples/forecast.wy`, each a method of a value from a module it imports
+      (`.valid`, `.text`, `.per`);
+    - one in the G1 harness, a `.get` on parsed JSON, which the checker cannot tell from
+      `Net.get`.
+  - No report says `proved`: the test scans every string of every report.
+  - A test for each kind of site gives one program, one site, of its class, at its span
+    (`crates/wyrd-check/src/obligations.rs`).
+  - No diagnostic changed: the fifth G1 journal replays as the same 589 interactions.
+  - The flagship's transcript now shows each change's obligations at admission:
+    `fetch_obs: structural: total; types gradual, 18 of 18 expressions typed`.
+
+  **What it is not:** a proof. `total` means the checker held the class on that
+  definition with no site left, not that the program is right. The sites are where the
+  checker knows it left a check, and a gap it does not know it has is not listed:
+  patterns, not typed against what they match, are stated in prose. Contracts are
+  stated, not evaluated or discharged. Exhaustiveness is reported until M26 checks it.
+
+- **Later in Phase 3, in this order** (drafted, not yet specified):
+  1. **M26 — Exhaustiveness.** A `match` over an enum, `Option`, `Result`, or `Bool`
+     covers every case or has a catch-all. It is judged from the scrutinee's type where
+     the checker knows it, and from the arms' own constructors where it does not. The
+     repair adds an arm for each missing case, its body a hole (`Risk.High -> ???`), so
+     `???` becomes an expression, and `wyrd holes` lists it (§6.6). The fifth G1 run's
+     finding is decided with it, as a language decision: accept a typed `let`, held
+     where both sides are known, or keep refusing it with a repair in one diagnostic.
+     Both change diagnostics, so G1 is measured a sixth time.
+  2. **M27 — Property tests for contracts (the deep tier).** `wyrd test` generates
+     inputs a function's `requires` admits, checks its `ensures`, and shrinks what fails
+     to a smallest counterexample. The report says `deep: N property-tested at K cases,
+     0 failures`, never more.
+  3. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
+     code hashes, principals, grants and their use, model calls, and each interaction
+     as an argument hash and a result hash. It is enough for `why`, not for replay. G3
+     is measured against it on an I/O-bound agent workload: Reeve's.
+  4. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
+     capabilities, and principals, evaluated by the checker and the broker. The hashes
+     of the active policies go in every journal entry.
+  5. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
+     report rendered before anything runs (§16.1). The gate is measured: structural
+     checks total across the standard library, and T0's overhead within budget.
+
 ## Later phases (see foundational design §17 for the full table)
-- **Phase 3 — Assurance.** Structural obligations total; property-test tier; T2 Total
-  journal; policy engine; `audit`/`verify`/`why`/`replay` complete. (`why` ships at run
-  level in M12, for the Phase 1 gate; which bytes flowed into an output needs Phase 4's
-  labels.)
 - **Phase 4 — Flow.** Labels (runtime taint, sink enforcement, advisory static,
   declassification); journal signing, crypto-shredding, keyed payload hashing.
 - **Phase 5 — Solver.** SMT discharge for arithmetic-shallow obligations.

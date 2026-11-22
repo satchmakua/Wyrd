@@ -34,13 +34,18 @@ use wyrd_syntax::Span;
 
 use crate::body::is_binding_name;
 use crate::collect::{dotted_path, snake_case};
+use crate::obligations::{Class, Held};
 use crate::{habits, prelude};
 
 /// Names every program can use without defining them.
 const BUILTINS: &[&str] = &["Ok", "Err", "Some", "None", "resume"];
 
 /// Resolve every name in every function body of `module`.
-pub(crate) fn check_names(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
+pub(crate) fn check_names(
+    module: &Module,
+    diagnostics: &mut Vec<Diagnostic>,
+    held: &mut Vec<Held>,
+) {
     let scope = ModuleScope::of(module);
     for item in &module.items {
         let Item::Fn { sig, body, .. } = item else {
@@ -51,6 +56,7 @@ pub(crate) fn check_names(module: &Module, diagnostics: &mut Vec<Diagnostic>) {
             sig,
             scopes: vec![sig.params.iter().map(|p| p.name.text.as_str()).collect()],
             diagnostics: &mut *diagnostics,
+            held: &mut *held,
         };
         for contract in &sig.requires {
             walker.expr(contract);
@@ -258,6 +264,8 @@ struct Walker<'a, 'd> {
     /// Lexical scopes, innermost last.
     scopes: Vec<Vec<&'a str>>,
     diagnostics: &'d mut Vec<Diagnostic>,
+    /// What resolution leaves to the run (M25): a method no type has, with none near it.
+    held: &'d mut Vec<Held>,
 }
 
 impl<'a> Walker<'a, '_> {
@@ -798,7 +806,21 @@ impl<'a> Walker<'a, '_> {
                 closest(name, fits)
             });
         let Some(meant) = meant else {
-            return; // perhaps a method of a value from outside the module
+            // Perhaps a method of a value from outside the module: the run is what
+            // finds out, and the report says so.
+            self.held.push(Held {
+                definition: self.sig.name.text.clone(),
+                class: Class::Names,
+                span: method.span,
+                what: format!(
+                    "`.{name}` is a method no type in the prelude or this module has, and \
+                     none near it can be named"
+                ),
+                at_run_time: "the run stops with `W3001` when the call is made, unless the \
+                              value it is made on has the method"
+                    .to_string(),
+            });
+            return;
         };
         self.report(
             codes::UNKNOWN_METHOD,

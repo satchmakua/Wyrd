@@ -52,6 +52,20 @@ pub(crate) struct Facts {
     /// The function literals that declare a `uses` row, each with what its own body
     /// does, to be checked against that row.
     pub literals: Vec<Literal>,
+    /// Calls the row does not count that may be capability operations (M25): on a
+    /// receiver whose type the tree does not say, by a name a built-in method shares
+    /// with an operation of a capability in scope. The row's one blind spot, as sites.
+    pub uncounted: Vec<Uncounted>,
+}
+
+/// A call that may be a capability operation the row does not count.
+#[derive(Debug)]
+pub(crate) struct Uncounted {
+    /// The whole call.
+    pub span: wyrd_syntax::Span,
+    pub op: String,
+    /// The capabilities in scope with an operation of that name.
+    pub capabilities: Vec<String>,
 }
 
 /// What a function literal that declares its row does.
@@ -302,7 +316,9 @@ impl<'a> Walker<'a, '_> {
                     self.facts.references.push(ident.text.clone());
                 }
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee, args, span, ..
+            } => {
                 match callee.as_ref() {
                     Expr::Name { ident, .. } => {
                         if self.module_fn(&ident.text) {
@@ -310,7 +326,7 @@ impl<'a> Walker<'a, '_> {
                         }
                     }
                     Expr::Field { base, field, .. } => {
-                        self.dotted_call(callee, base, &field.text);
+                        self.dotted_call(callee, base, &field.text, *span);
                         self.expr(base);
                     }
                     other => self.expr(other),
@@ -422,6 +438,7 @@ impl<'a> Walker<'a, '_> {
         self.facts.direct.extend(own.direct.iter().cloned());
         self.facts.direct.extend(uses.iter().map(Path::dotted));
         self.facts.untyped_holders.extend(own.untyped_holders);
+        self.facts.uncounted.extend(own.uncounted);
         self.facts.literals.extend(own.literals);
         self.facts.literals.push(Literal {
             uses: uses.clone(),
@@ -434,7 +451,7 @@ impl<'a> Walker<'a, '_> {
 
     /// Record the effects a dotted call performs itself: an ambient operation, or an
     /// operation on a capability.
-    fn dotted_call(&mut self, callee: &Expr, base: &Expr, op: &str) {
+    fn dotted_call(&mut self, callee: &Expr, base: &Expr, op: &str, span: wyrd_syntax::Span) {
         if let Some(path) = dotted_path(callee) {
             let root = path.split('.').next().unwrap_or_default();
             if let Some(operation) = prelude::operation(&path) {
@@ -472,7 +489,24 @@ impl<'a> Walker<'a, '_> {
             // A struct is not a capability, so its methods are not operations.
             Some(ty) if self.decls.structs.contains_key(ty) => {}
             // An unknown receiver: only a capability can answer an operation that no
-            // built-in method shares a name with.
+            // built-in method shares a name with. One a built-in shares is the row's
+            // blind spot: it is not counted, and the report lists where it is.
+            None if prelude::is_method(op) => {
+                let capabilities: Vec<String> = self
+                    .decls
+                    .capabilities
+                    .iter()
+                    .filter(|(_, ops)| ops.contains_key(op))
+                    .map(|(capability, _)| (*capability).to_string())
+                    .collect();
+                if !capabilities.is_empty() {
+                    self.facts.uncounted.push(Uncounted {
+                        span,
+                        op: op.to_string(),
+                        capabilities,
+                    });
+                }
+            }
             _ => {
                 if !prelude::is_method(op) {
                     let decls = self.decls;

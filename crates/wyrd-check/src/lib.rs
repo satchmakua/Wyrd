@@ -22,7 +22,8 @@
 //!   (§9.3). The interpreter enforces that bound for ambient effects as a backstop.
 //! - **One blind spot remains**: an operation on a capability whose type the tree does
 //!   not reveal, when a built-in method shares the operation's name (`get`). The broker
-//!   still enforces that operation's authority at runtime (§9.4).
+//!   still enforces that operation's authority at runtime (§9.4), and the obligation
+//!   report lists each such call ([`obligations`], M25).
 //! - **Type inference/checking** proper is deferred: it needs a type environment the
 //!   prelude does not provide yet. This crate delivers the *effect* half of
 //!   "types & effects", which is the mechanism that leads (§2.4).
@@ -36,6 +37,8 @@ pub mod grants;
 pub mod habits;
 mod names;
 pub use names::closest;
+pub mod obligations;
+pub use obligations::{Class, Held};
 pub mod prelude;
 pub mod ty;
 mod types;
@@ -123,6 +126,9 @@ pub struct Checked {
     /// How much of each function the checker could type (§11.1): the rest is checked
     /// as it runs.
     pub typed: Vec<Typed>,
+    /// Where the checker left a check to the run (M25), in source order: what the
+    /// obligation report lists, class by class. None of them is a diagnostic.
+    pub held: Vec<Held>,
 }
 
 impl Checked {
@@ -156,6 +162,8 @@ struct FnInfo<'a> {
     untyped_holders: Vec<(String, String)>,
     /// The function literals in the body that declare a `uses` row.
     literals: Vec<LiteralRow>,
+    /// Calls the row does not count that may be capability operations.
+    uncounted: Vec<collect::Uncounted>,
 }
 
 /// A function literal that declares its row: checked as a named function's is.
@@ -179,14 +187,18 @@ pub fn check_module(module: &Module) -> Checked {
     check_continuation_affinity(module, &mut diagnostics);
     check_capability_grants(&decls, &fns, &inferred, &mut diagnostics);
     body::check_bodies(module, &mut diagnostics);
-    names::check_names(module, &mut diagnostics);
+    let mut held = Vec::new();
+    names::check_names(module, &mut diagnostics, &mut held);
     // A grant context elaborates to explicit arguments; a call that would take one
     // across into code running as another principal is the one thing it refuses.
     let (elaborated, refused) = grants::elaborate(module);
     diagnostics.extend(refused);
     // Types are checked on the program as it runs: with every grant written out, a
     // call has the arguments it will be made with.
-    let typed = types::check_types(&elaborated, &mut diagnostics);
+    let typing = types::check_types(&elaborated, &mut diagnostics);
+    held.extend(typing.held);
+    held.extend(uncounted(&fns, &typing.settled));
+    held.sort_by_key(|site| (site.span.start, site.span.end, site.class));
     // Two rules can report one mistake from two sides (`fs` is not defined; the
     // function holds no `Fs`), and then they propose the same edit. One report of it
     // is enough, and two would have a reader apply the edit twice.
@@ -206,8 +218,41 @@ pub fn check_module(module: &Module) -> Checked {
     Checked {
         functions,
         diagnostics,
-        typed,
+        typed: typing.typed,
+        held,
     }
+}
+
+/// The calls a row does not count that may be capability operations, as sites left to
+/// the run: each but those on a receiver the type walker knows is not a capability.
+fn uncounted(fns: &[FnInfo], settled: &BTreeSet<(u32, u32)>) -> Vec<Held> {
+    let mut held = Vec::new();
+    for info in fns {
+        for site in &info.uncounted {
+            if settled.contains(&(site.span.start, site.span.end)) {
+                continue;
+            }
+            let capabilities: Vec<String> = site
+                .capabilities
+                .iter()
+                .map(|capability| format!("`{capability}`"))
+                .collect();
+            held.push(Held {
+                definition: info.name.clone(),
+                class: Class::Effects,
+                span: site.span,
+                what: format!(
+                    "`.{}` here may be an operation of {}: the receiver's type is not known, \
+                     and a built-in method has the name, so the row does not count it",
+                    site.op,
+                    capabilities.join(" or ")
+                ),
+                at_run_time: "the entry point's row and the broker hold it when the call is made"
+                    .to_string(),
+            });
+        }
+    }
+    held
 }
 
 // --- One-shot continuations (§9.3) ----------------------------------------------
@@ -582,6 +627,7 @@ fn build_symbols<'a>(
                 direct: EffectRow(facts.direct),
                 untyped_holders: facts.untyped_holders,
                 literals,
+                uncounted: facts.uncounted,
             });
         }
     }

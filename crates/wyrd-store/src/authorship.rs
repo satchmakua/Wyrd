@@ -59,6 +59,11 @@ pub struct Admission {
     pub instruction: Option<String>,
     /// How far it was checked when it was admitted.
     pub verification: Verification,
+    /// Its obligations when it was admitted, in a line, as `wyrd verify` states them
+    /// (M25): each class at its grade, and nothing called proved. Absent from a record
+    /// made before obligations were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obligations: Option<String>,
     /// How it came in: `patch`, a change submitted and checked; or `adopted`, code
     /// already in the module, recorded as it stood.
     pub how: String,
@@ -331,6 +336,7 @@ mod tests {
             text: text_hash(log_text),
             author: PrincipalRecord::of(&Principal::parse(author).unwrap()),
             instruction: instruction.map(text_hash),
+            obligations: None,
             verification: Verification {
                 checked: vec!["names".to_string()],
                 not_checked: vec!["types".to_string()],

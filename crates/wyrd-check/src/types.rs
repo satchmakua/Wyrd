@@ -38,6 +38,7 @@ use wyrd_syntax::Span;
 
 use crate::body::{is_binding_name, returns_early};
 use crate::habits;
+use crate::obligations::{Class, Held};
 use crate::prelude::{self, Receiver};
 use crate::ty::{Signature, Ty};
 
@@ -54,8 +55,19 @@ pub struct Typed {
 /// A `var`, by where it is declared.
 type VarId = (u32, u32);
 
+/// What typing a module found besides its diagnostics.
+pub(crate) struct TypeFacts {
+    /// How much of each function was typed.
+    pub typed: Vec<Typed>,
+    /// Where a stated type, or an argument count, is left to the run (M25).
+    pub held: Vec<Held>,
+    /// Method calls whose receiver's type is known and is not a capability: none of
+    /// them can be a capability's operation.
+    pub settled: BTreeSet<VarId>,
+}
+
 /// Type every function body in `module`, reporting what is certain to fail.
-pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) -> Vec<Typed> {
+pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) -> TypeFacts {
     let decls = Decls::of(module);
     // What another rule has already said of a call is said once: a method no type has
     // is the resolver's to report, where it can name the one meant, and a call short of
@@ -71,6 +83,8 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
         .map(|d| (d.span.start, d.span.end))
         .collect();
     let mut typed = Vec::new();
+    let mut held = Vec::new();
+    let mut settled = BTreeSet::new();
     for item in &module.items {
         let Item::Fn {
             sig,
@@ -105,15 +119,22 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
             }
         }
         let mut walker = Walker::new(&decls, &assigned, &reported, true);
+        walker.definition.clone_from(&sig.name.text);
         walker.function(sig, block);
         diagnostics.append(&mut walker.found);
+        held.append(&mut walker.held);
+        settled.append(&mut walker.settled);
         typed.push(Typed {
             name: sig.name.text.clone(),
             expressions: walker.expressions,
             typed: walker.typed,
         });
     }
-    typed
+    TypeFacts {
+        typed,
+        held,
+        settled,
+    }
 }
 
 /// The module's declarations that types resolve against.
@@ -356,6 +377,12 @@ struct Walker<'m, 'd> {
     /// Blocks around this point: how deep a line here is indented, in the canonical
     /// form, so a repair of several lines can be written at that depth.
     blocks: usize,
+    /// The function being walked, which a site left to the run is in.
+    definition: String,
+    /// What this walk leaves to the run: kept by the walk that reports, as `found` is.
+    held: Vec<Held>,
+    /// Method calls on a receiver of a known type that is not a capability.
+    settled: BTreeSet<VarId>,
 }
 
 fn text(expr: &Expr) -> String {
@@ -585,6 +612,22 @@ impl<'m, 'd> Walker<'m, 'd> {
             expressions: 0,
             typed: 0,
             blocks: 0,
+            definition: String::new(),
+            held: Vec::new(),
+            settled: BTreeSet::new(),
+        }
+    }
+
+    /// Leave a check to the run, where this walk is the one that reports.
+    fn leave(&mut self, class: Class, span: Span, what: String, at_run_time: &str) {
+        if self.emit {
+            self.held.push(Held {
+                definition: self.definition.clone(),
+                class,
+                span,
+                what,
+                at_run_time: at_run_time.to_string(),
+            });
         }
     }
 
@@ -885,6 +928,24 @@ impl<'m, 'd> Walker<'m, 'd> {
         if let (Some(tail), Some(wanted), Some(returning)) = (&block.tail, &declared, &returning) {
             let wants = format!("{} gives back", returning.name);
             self.must_fit(tail, &body, wanted, &wants);
+        }
+        // A body that can end with no last expression is not held to what it declares
+        // (ADR-0010): the report says where.
+        if let (None, Some(wanted), Some(returning)) = (&block.tail, &declared, &returning) {
+            if body != Ty::Never && wanted.is_known() && *wanted != Ty::Unit {
+                self.leave(
+                    Class::Types,
+                    block.span,
+                    format!(
+                        "{} declares that it gives back {}, and its body can end with no \
+                         value to hold to it",
+                        returning.name,
+                        wanted.described()
+                    ),
+                    "nothing holds it: the body gives back `()`, and what is done with that \
+                     is checked as it runs",
+                );
+            }
         }
         let gave = returning.map_or(Ty::Never, |returning| returning.gave);
         declared.unwrap_or_else(|| body.join(&gave))
@@ -1191,7 +1252,7 @@ impl<'m, 'd> Walker<'m, 'd> {
                 Ty::Never
             }
             Expr::Break { .. } | Expr::Continue { .. } => Ty::Never,
-            Expr::Record { name, fields, .. } => {
+            Expr::Record { name, fields, span } => {
                 let declared = self.decls.fields(&name.text);
                 for init in fields {
                     let ty = self.expr(&init.value);
@@ -1205,6 +1266,20 @@ impl<'m, 'd> Walker<'m, 'd> {
                         }
                         None => self.no_such_field(&name.text, &init.name, &declared),
                     }
+                }
+                // A field the literal leaves out is the run's to report (ADR-0010).
+                let left: Vec<String> = declared
+                    .iter()
+                    .filter(|(field, _)| !fields.iter().any(|init| init.name.text == *field))
+                    .map(|(field, _)| format!("`{field}`"))
+                    .collect();
+                if !left.is_empty() {
+                    self.leave(
+                        Class::Types,
+                        *span,
+                        format!("`{} {{ … }}` leaves out {}", name.text, left.join(", ")),
+                        "the run stops with `W3000` when the record is made",
+                    );
                 }
                 self.decls.named(&name.text)
             }
@@ -1727,7 +1802,8 @@ impl<'m, 'd> Walker<'m, 'd> {
                     })
                 }
                 // A capability nothing in scope can supply is the capability check's
-                // to report (`W2107`): it says how the function comes to hold one.
+                // to report (`W2107`): it says how the function comes to hold one. Where
+                // that check does not, the run does, and the report says where.
                 None if !missing.is_empty()
                     && missing.iter().all(|param| {
                         matches!(
@@ -1736,6 +1812,26 @@ impl<'m, 'd> Walker<'m, 'd> {
                         )
                     }) =>
                 {
+                    let left: Vec<String> = missing
+                        .iter()
+                        .map(|param| {
+                            let ty = param
+                                .ty
+                                .as_ref()
+                                .map_or_else(String::new, crate::collect::type_name);
+                            format!("`{}: {ty}`", param.name.text)
+                        })
+                        .collect();
+                    self.leave(
+                        Class::Capabilities,
+                        call.span(),
+                        format!(
+                            "this call of {name} leaves out {}, and nothing in scope can \
+                             supply it",
+                            left.join(", ")
+                        ),
+                        "the run stops with `W3007` when the call is made",
+                    );
                     return;
                 }
                 None => None,
@@ -1843,6 +1939,8 @@ impl<'m, 'd> Walker<'m, 'd> {
             let types = self.plain_args(args);
             return self.by_name(call, base, method, &types);
         }
+        // Whatever this call is, it is not a capability's operation.
+        self.settled.insert((call.span().start, call.span().end));
         let Some(row) = method_of(&receiver, name) else {
             self.plain_args(args);
             return self.no_such_method(call, base, &receiver, method, args);
@@ -1855,8 +1953,26 @@ impl<'m, 'd> Walker<'m, 'd> {
         let named = |named: &str| decls.named(named);
         let types = self.args(args, &|index| sig.calls_with(index, &receiver, &named));
         if !row.arity.contains(&args.len()) {
-            self.by_arity(&receiver, method, row.arity, args.len());
-            return Ty::Unknown; // any other wrong count is the run's to report
+            // Any other wrong count is the run's to report, and the report says where.
+            if !self.by_arity(&receiver, method, row.arity, args.len()) {
+                let counts: Vec<String> = row.arity.iter().map(ToString::to_string).collect();
+                let noun = if row.arity == [1] {
+                    "argument"
+                } else {
+                    "arguments"
+                };
+                self.leave(
+                    Class::Types,
+                    call.span(),
+                    format!(
+                        "`.{name}` of {receiver} takes {} {noun}, and this call gives it {}",
+                        counts.join(" or "),
+                        args.len()
+                    ),
+                    "the run stops with `W3007` when the call is made",
+                );
+            }
+            return Ty::Unknown;
         }
         self.scalars(&sig, name, args, &types);
         if row.mutating && !is_place(base) {
@@ -2053,13 +2169,13 @@ impl<'m, 'd> Walker<'m, 'd> {
     }
 
     /// A method of the receiver's type given what another language's method of that name
-    /// takes (`W0208`): Python's `d.get(key, default)` is `get_or`.
-    fn by_arity(&mut self, receiver: &Ty, method: &Ident, takes: &[usize], given: usize) {
+    /// takes (`W0208`): Python's `d.get(key, default)` is `get_or`. Whether one was named.
+    fn by_arity(&mut self, receiver: &Ty, method: &Ident, takes: &[usize], given: usize) -> bool {
         let name = method.text.as_str();
         let Some(meant) =
             habits::by_arity(name, given).filter(|meant| method_of(receiver, meant).is_some())
         else {
-            return;
+            return false;
         };
         let counts: Vec<String> = takes.iter().map(ToString::to_string).collect();
         let noun = if takes == [1] {
@@ -2080,6 +2196,7 @@ impl<'m, 'd> Walker<'m, 'd> {
                 replacement: meant.to_string(),
             }),
         );
+        true
     }
 
     /// A method that changes its receiver in place, called on a value nothing holds

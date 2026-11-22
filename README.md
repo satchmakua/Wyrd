@@ -131,7 +131,10 @@ durable component hosts, with Weft's record still inside. Then actors and superv
 stops it, or passes its failure up, all as a service of the run, not a new primitive.
 Messages are delivered one at a time in the order sent, so a run with actors records,
 replays, and resumes like any other, and every interaction says which actor made it
-([ADR-0025](docs/adr/0025-actors-and-supervision.md)).
+([ADR-0025](docs/adr/0025-actors-and-supervision.md)). And Phase 3 has begun (M25):
+`wyrd verify` states what the checker held each definition to, class by class, at its
+true grade, with every check it leaves to the run named by place. Nothing is called
+proved ([ADR-0026](docs/adr/0026-the-obligation-report.md)).
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -163,6 +166,7 @@ cargo run -q --bin wyrd -- run    examples/delegate.wy --grant fs.read=examples/
 cargo run -q --bin wyrd -- run    examples/actors.wy --grant fs.read=examples/data --grant fs.write=out   # actors, one restarted
 cargo run -q --bin wyrd -- elaborate examples/delegate.wy     # the grant context, written out as arguments
 cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
+cargo run -q --bin wyrd -- verify examples/forecast.wy        # each obligation at its grade, and what is left to the run
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
 cargo run -q --bin wyrd -- fmt    examples/forecast.wy         # render the canonical form (§6.1)
@@ -195,6 +199,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
+| `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`, `not checked`), each check left to the run with where it is and what holds it, and each contract with the tier that could discharge it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
@@ -222,7 +227,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (669 passing) |
+| `cargo test --all` | Run the tests (678 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -857,6 +862,37 @@ answered from the record, `label` not run, nothing read or written.
 
 [ADR-0008](docs/adr/0008-weft-for-processes.md) has the design;
 [`sdk/python/README.md`](sdk/python/README.md) the API.
+
+### What the checker held it to
+
+```bash
+wyrd verify examples/forecast.wy
+```
+
+`wyrd verify` reports, for each definition, every structural obligation (§11.1) at the
+grade the checker holds it ([ADR-0026](docs/adr/0026-the-obligation-report.md)):
+
+- names, effects, capabilities, handlers, and the body rules are `total`, or `left to
+  run time` at the sites listed;
+- stated types are `gradual`, held where the checker sees both sides, with the share of
+  expressions typed;
+- exhaustiveness is `not checked`, at each `match` with no catch-all arm;
+- affinity, shapes, and index bounds are not in the language.
+
+Each site says what was left and what holds it when the program runs: a method of a
+value from an imported module (`W3001` if it is missing), a `get` on a value whose type
+the checker cannot see (the row and the broker), a `match` that might miss a case
+(`W3008`). Contracts are sorted into arithmetic and deep, and reported as stated, since
+nothing discharges them yet. `wyrd admit` records each definition's obligations with
+the change.
+
+Over every Wyrd program in this repository there are 92 functions:
+
+- 4 sites are left to run time;
+- 3,430 of 3,920 expressions are typed;
+- 28 `match`es have no catch-all.
+
+None of that is "proved", and the report never says so.
 
 ### Can a model write Wyrd? (G1)
 

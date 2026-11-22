@@ -55,14 +55,16 @@ error[W0207]: `net` is not defined
 Nothing changed: not the module, not the record.
 
 **Beat 2 — revised, accepted, on the record.** The second change stays inside what the
-routine was given. Admission checks it, says what it checked and what it did not, and
-records who wrote it, for whom, and against which instruction:
+routine was given. Admission checks it, says what it checked and what it did not, with
+the change's obligations at their grades (`wyrd verify`), and records who wrote it, for
+whom, and against which instruction:
 
 ```
 ✓ ACCEPTED  patch-2.wy into forecast.wy
   fn     fetch_obs            2ac719ba  replaces 6bc1e696
   checked:      names, effects, capabilities, handlers, grant contexts, stated types
-  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
+  not checked:  unstated types, exhaustiveness, contracts (a type the change does not state is checked as it runs)
+  obligations:  fetch_obs: structural: total; types gradual, 18 of 18 expressions typed; arithmetic: none stated; deep: none stated
   author:       model:scripted@1
   for:          agent:patchbot, for human:satchel
   instruction:  7c986438  (ticket.md)
