@@ -27,20 +27,23 @@
 //! coverage figure, not a proof.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use wyrd_syntax::ast::{
-    Arg, AssignOp, BinOp, Block, Expr, Field, FnBody, FnSig, Ident, Item, Lit, Module, Param, Path,
-    Pattern, Stmt, Type, UnOp, Variant,
+    Arg, Arm, AssignOp, BinOp, Block, Expr, Field, FnBody, FnSig, Ident, Item, Lit, Module, Param,
+    Path, Pattern, Stmt, Type, UnOp, Variant,
 };
 use wyrd_syntax::diagnostic::{codes, Diagnostic};
-use wyrd_syntax::format::format_expression;
+use wyrd_syntax::format::{format_expression, format_pattern};
 use wyrd_syntax::Span;
 
 use crate::body::{is_binding_name, returns_early};
+use crate::exhaustive::{self, Declared, NeverFix, Verdict};
 use crate::habits;
 use crate::obligations::{Class, Held};
 use crate::prelude::{self, Receiver};
 use crate::ty::{Signature, Ty};
+use crate::Hole;
 
 /// How much of a function the checker could type.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -64,6 +67,8 @@ pub(crate) struct TypeFacts {
     /// Method calls whose receiver's type is known and is not a capability: none of
     /// them can be a capability's operation.
     pub settled: BTreeSet<VarId>,
+    /// The holes in bodies (`???`), in source order (M26).
+    pub holes: Vec<Hole>,
 }
 
 /// Type every function body in `module`, reporting what is certain to fail.
@@ -85,6 +90,7 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
     let mut typed = Vec::new();
     let mut held = Vec::new();
     let mut settled = BTreeSet::new();
+    let mut holes = Vec::new();
     for item in &module.items {
         let Item::Fn {
             sig,
@@ -124,6 +130,7 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
         diagnostics.append(&mut walker.found);
         held.append(&mut walker.held);
         settled.append(&mut walker.settled);
+        holes.append(&mut walker.holes);
         typed.push(Typed {
             name: sig.name.text.clone(),
             expressions: walker.expressions,
@@ -134,6 +141,7 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
         typed,
         held,
         settled,
+        holes,
     }
 }
 
@@ -293,6 +301,29 @@ impl<'m> Decls<'m> {
     }
 }
 
+/// What a pattern can name, for the exhaustiveness check: the module's enums.
+impl Declared for Decls<'_> {
+    fn variants(&self, name: &str) -> Option<Vec<(String, Vec<Ty>)>> {
+        self.enums.get(name).map(|variants| {
+            variants
+                .iter()
+                .map(|variant| {
+                    let holds = variant.payload.iter().map(|ty| self.ty(ty)).collect();
+                    (variant.name.text.clone(), holds)
+                })
+                .collect()
+        })
+    }
+
+    fn owners(&self, variant: &str) -> Vec<String> {
+        self.enums
+            .iter()
+            .filter(|(_, variants)| variants.iter().any(|v| v.name.text == variant))
+            .map(|(owner, _)| (*owner).to_string())
+            .collect()
+    }
+}
+
 /// A name in scope.
 struct Local {
     name: String,
@@ -383,10 +414,73 @@ struct Walker<'m, 'd> {
     held: Vec<Held>,
     /// Method calls on a receiver of a known type that is not a capability.
     settled: BTreeSet<VarId>,
+    /// `match` arms around this point: with `blocks`, how deep an arm a repair adds is
+    /// indented.
+    arms: usize,
+    /// The pattern of the arm whose whole body is the hole about to be walked.
+    case: Option<String>,
+    /// The holes in bodies, where this walk reports.
+    holes: Vec<Hole>,
 }
 
 fn text(expr: &Expr) -> String {
     format_expression(expr, 0)
+}
+
+/// What a `match` that misses cases says: which, where they can be listed.
+fn uncovered(cases: &[String], of: Option<&str>) -> String {
+    let shown = |names: &[String]| -> String {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match cases {
+        [only] if only == "_" => match of {
+            Some(of) => format!(
+                "this `match` has no catch-all arm, and only one covers every value of {of}: \
+                 a value its arms do not name has no arm"
+            ),
+            None => "this `match` has no catch-all arm: a value its arms do not name has no arm"
+                .to_string(),
+        },
+        [only] => format!("this `match` has no arm for `{only}`"),
+        _ if cases.len() > exhaustive::LISTED => format!(
+            "this `match` has no arm for more than {} cases{}, among them {}",
+            exhaustive::LISTED,
+            of.map(|of| format!(" of {of}")).unwrap_or_default(),
+            shown(&cases[..3])
+        ),
+        _ => format!("this `match` has no arm for {}", shown(cases)),
+    }
+}
+
+/// The span a written type covers.
+fn type_span(written: &Type) -> Span {
+    match written {
+        Type::Named { span, .. } | Type::Ref { span, .. } => *span,
+    }
+}
+
+/// The repair of an arm whose pattern never matches and has no near case: the arm
+/// deleted, with what separates it from the next (or the one before, for the last), so
+/// the `match` still reads.
+fn deleted_arm(arms: &[Arm], index: usize) -> Fix {
+    let arm = &arms[index];
+    let span = if let Some(next) = arms.get(index + 1) {
+        Span::new(arm.span.start as usize, next.span.start as usize)
+    } else if let Some(before) = index.checked_sub(1).and_then(|i| arms.get(i)) {
+        Span::new(before.span.end as usize, arm.span.end as usize)
+    } else {
+        arm.span
+    };
+    Fix {
+        description: "delete the arm: it never runs, so the program does what it did without it"
+            .to_string(),
+        span,
+        replacement: String::new(),
+    }
 }
 
 /// `xs.fold(init, fn(acc, x) { … })` — or `reduce`, with its arguments in either order
@@ -458,6 +552,7 @@ fn fold_as_loop(call: &Expr, base: &Expr, args: &[Arg], depth: usize) -> Option<
                 Stmt::Let {
                     mutable: true,
                     name: total.name.clone(),
+                    ty: None,
                     value: init.clone(),
                     span,
                 },
@@ -615,6 +710,9 @@ impl<'m, 'd> Walker<'m, 'd> {
             definition: String::new(),
             held: Vec::new(),
             settled: BTreeSet::new(),
+            arms: 0,
+            case: None,
+            holes: Vec::new(),
         }
     }
 
@@ -925,6 +1023,9 @@ impl<'m, 'd> Walker<'m, 'd> {
         });
         let body = self.block(block);
         let returning = self.returning.pop();
+        if let (Some(tail), Some(wanted)) = (&block.tail, &declared) {
+            self.wants(tail, wanted);
+        }
         if let (Some(tail), Some(wanted), Some(returning)) = (&block.tail, &declared, &returning) {
             let wants = format!("{} gives back", returning.name);
             self.must_fit(tail, &body, wanted, &wants);
@@ -973,11 +1074,19 @@ impl<'m, 'd> Walker<'m, 'd> {
             Stmt::Let {
                 mutable,
                 name,
+                ty: written,
                 value,
                 ..
             } => {
                 let ty = self.expr(value);
-                if *mutable {
+                if let Some(written) = written {
+                    // `let best: Point = …` (ADR-0027): the value held to the type, and
+                    // the name of that type from then on, `var` or not.
+                    let declared = self.decls.ty(written);
+                    self.declared_let(name, written, value, &ty, &declared);
+                    self.wants(value, &declared);
+                    self.bind(&name.text, declared, None, true);
+                } else if *mutable {
                     self.bind_var(name, &ty);
                 } else {
                     let ty = if ty == Ty::Never { Ty::Unknown } else { ty };
@@ -1191,18 +1300,44 @@ impl<'m, 'd> Walker<'m, 'd> {
                 Ty::list(if item == Ty::Never { Ty::Unknown } else { item })
             }
             Expr::Match {
-                scrutinee, arms, ..
+                scrutinee,
+                arms,
+                span,
             } => {
                 let against = self.expr(scrutinee);
                 let mut ty = Ty::Never;
                 for arm in arms {
                     self.scopes.push(Vec::new());
                     self.bind_pattern(&arm.pattern, &against);
+                    if self.emit && matches!(arm.body, Expr::Hole { .. }) {
+                        self.case = Some(format_pattern(&arm.pattern));
+                    }
+                    self.arms += 1;
                     let arm_ty = self.expr(&arm.body);
+                    self.arms -= 1;
+                    self.case = None;
                     self.scopes.pop();
                     ty = ty.join(&arm_ty);
                 }
+                // A hole that is a whole arm gives back what the other arms do.
+                for arm in arms {
+                    self.wants(&arm.body, &ty);
+                }
+                self.exhaustive(*span, scrutinee, arms, &against);
                 ty
+            }
+            // A hole checks against anything (§6.6): it gives back nothing, because a run
+            // that reaches it stops.
+            Expr::Hole { span } => {
+                if self.emit {
+                    self.holes.push(Hole {
+                        definition: self.definition.clone(),
+                        span: *span,
+                        case: self.case.take(),
+                        wants: None,
+                    });
+                }
+                Ty::Never
             }
             Expr::If {
                 cond,
@@ -1346,6 +1481,143 @@ impl<'m, 'd> Walker<'m, 'd> {
 
     /// `return v`: held to what the function declares, and remembered for a literal
     /// that declares nothing.
+    /// Where `expr` is a hole, the type a fill must give back: `wanted`, where known.
+    fn wants(&mut self, expr: &Expr, wanted: &Ty) {
+        let Expr::Hole { span } = expr else {
+            return;
+        };
+        if !wanted.is_known() {
+            return;
+        }
+        if let Some(hole) = self.holes.iter_mut().rev().find(|hole| hole.span == *span) {
+            hole.wants = Some(wanted.to_string());
+        }
+    }
+
+    /// `let x: T = value` (ADR-0027): the value held to the type the `let` declares
+    /// (`W0214`). Where no conversion makes it one, the repair drops the declared type,
+    /// so the name takes the type of its value, as a `let` without one does.
+    fn declared_let(
+        &mut self,
+        name: &Ident,
+        written: &Type,
+        value: &Expr,
+        given: &Ty,
+        wanted: &Ty,
+    ) {
+        if given.fits(wanted) {
+            return;
+        }
+        let fix = self
+            .conversion(value, given, wanted)
+            .unwrap_or_else(|| Fix {
+                description: format!(
+                    "drop the declared type, so `{}` has the type of what it is given",
+                    name.text
+                ),
+                span: Span::new(name.span.end as usize, type_span(written).end as usize),
+                replacement: String::new(),
+            });
+        self.report(
+            codes::MISMATCHED_TYPE,
+            format!(
+                "`{}` is {}, where `{}` is declared {}",
+                text(value),
+                given.described(),
+                name.text,
+                wanted.described()
+            ),
+            value.span(),
+            Some(fix),
+        );
+    }
+
+    /// Whether a `match` covers every value it can be given, and whether each of its
+    /// patterns can match (ADR-0027). A `match` whose cases the checker cannot list is
+    /// left to the run, which stops with `W3008` when no arm matches.
+    fn exhaustive(&mut self, span: Span, scrutinee: &Expr, arms: &[Arm], against: &Ty) {
+        if !self.emit {
+            return;
+        }
+        let head = Span::new(span.start as usize, scrutinee.span().end as usize);
+        match exhaustive::check(against, arms, self.decls) {
+            Verdict::Covered => {}
+            Verdict::Missing { cases, of } => {
+                let fix = self.missing_arms(span, arms, &cases);
+                self.report(
+                    codes::NON_EXHAUSTIVE_MATCH,
+                    uncovered(&cases, of.as_deref()),
+                    head,
+                    Some(fix),
+                );
+            }
+            Verdict::Never(never) => {
+                let fix = match never.fix {
+                    NeverFix::Replace {
+                        description,
+                        span,
+                        to,
+                    } => Fix {
+                        description,
+                        span,
+                        replacement: to,
+                    },
+                    NeverFix::Delete => deleted_arm(arms, never.arm),
+                };
+                self.report(never.code, never.message, never.span, Some(fix));
+            }
+            Verdict::Undecided(why) => self.leave(
+                Class::Exhaustiveness,
+                head,
+                format!("a `match` whose cases the checker cannot list: {why}"),
+                "a value no arm covers stops the run (`W3008`)",
+            ),
+        }
+    }
+
+    /// The arms a `match` lacks, each a hole to fill: one per missing case, or one
+    /// catch-all where there are more than a repair lists. They go after the last arm, a
+    /// line each, indented as the canonical form indents an arm here, with the comma
+    /// that ends an arm before each: the last arm's own comma, if it has one, then ends
+    /// the last added, so a canonical `match` stays canonical.
+    fn missing_arms(&self, span: Span, arms: &[Arm], cases: &[String]) -> Fix {
+        let one_by_one = cases.len() <= exhaustive::LISTED;
+        let added: Vec<&str> = if one_by_one {
+            cases.iter().map(String::as_str).collect()
+        } else {
+            vec!["_"]
+        };
+        let depth = self.blocks + self.arms;
+        let indent = "    ".repeat(depth + 1);
+        let mut replacement = String::new();
+        let at = if let Some(last) = arms.last() {
+            for case in &added {
+                let _ = write!(replacement, ",\n{indent}{case} -> ???");
+            }
+            last.span.end as usize
+        } else {
+            // No arm at all: before the closing brace, which keeps its line.
+            for case in &added {
+                let _ = write!(replacement, "\n{indent}{case} -> ???,");
+            }
+            let _ = write!(replacement, "\n{}", "    ".repeat(depth));
+            span.end as usize - 1
+        };
+        let description = match added.as_slice() {
+            ["_"] => "add a catch-all arm, its body a hole to fill: `_ -> ???`".to_string(),
+            [one] => format!("add an arm for it, its body a hole to fill: `{one} -> ???`"),
+            [first, ..] => format!(
+                "add an arm for each, its body a hole to fill: `{first} -> ???`, and the rest"
+            ),
+            [] => String::new(),
+        };
+        Fix {
+            description,
+            span: Span::new(at, at),
+            replacement,
+        }
+    }
+
     fn returns(&mut self, value: Option<&Expr>, ty: &Ty) {
         let Some(returning) = self.returning.last_mut() else {
             return;

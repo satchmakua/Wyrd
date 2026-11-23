@@ -4,7 +4,7 @@
 //! does in the world what an interpreted run does, its journal holds the same
 //! interactions with the same provenance, each recording replays the other way, and `why`
 //! names the same code. The same holds for the flagship's routine, and for the published
-//! journal of the fifth G1 run, whose harness is a real program of thirty functions.
+//! journal of the sixth G1 run, whose harness is a real program of thirty functions.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -278,7 +278,7 @@ fn the_flagships_routine_runs_the_same_with_its_core_compiled() {
 }
 
 #[test]
-fn the_fifth_g1_journal_replays_with_its_whole_harness_compiled() {
+fn the_sixth_g1_journal_replays_with_its_whole_harness_compiled() {
     // Every one of the harness's thirty functions runs as compiled code (M20.6), asking
     // the run for its effects: the replay makes the recorded run's interactions, prints
     // its output, and ends with its result. A change to diagnostics stops this journal
@@ -296,13 +296,13 @@ fn the_fifth_g1_journal_replays_with_its_whole_harness_compiled() {
         &[
             "--json",
             "replay",
-            "bench/results/learnability-5.public.wyj",
+            "bench/results/learnability-6.public.wyj",
             "--compiled",
         ],
     );
     let replayed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(replayed["status"], "replayed", "{replayed}");
-    assert_eq!(replayed["interactions"]["answered"], 589, "{replayed}");
+    assert_eq!(replayed["interactions"]["answered"], 622, "{replayed}");
     assert!(
         replayed["native"]["calls"]
             .as_u64()

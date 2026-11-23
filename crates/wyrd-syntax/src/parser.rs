@@ -231,6 +231,7 @@ impl Parser<'_> {
                 | TokenKind::Fn
                 | TokenKind::Pipe
                 | TokenKind::OrOr
+                | TokenKind::Hole
         )
     }
 
@@ -1083,11 +1084,18 @@ impl Parser<'_> {
             mutable = true;
         }
         let name = self.ident();
+        // `let best: Point = …`: a declared type (ADR-0027).
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.type_())
+        } else {
+            None
+        };
         self.expect(&TokenKind::Eq);
         let value = self.expr();
         Stmt::Let {
             mutable,
             name,
+            ty,
             value,
             span: join(start, self.prev_span()),
         }
@@ -1472,6 +1480,9 @@ impl Parser<'_> {
         Some(literal)
     }
 
+    /// One dispatch over every token that can begin an operand, so it is as long as
+    /// that list.
+    #[allow(clippy::too_many_lines)]
     fn primary(&mut self) -> Expr {
         if let Some(literal) = self.function_literal() {
             return literal;
@@ -1499,6 +1510,11 @@ impl Parser<'_> {
             TokenKind::Ident(_) => {
                 let ident = self.ident();
                 Expr::Name { ident, span }
+            }
+            // `???`: a hole in a body, an expression not written yet (§6.6).
+            TokenKind::Hole => {
+                self.bump();
+                Expr::Hole { span }
             }
             // `resume` is a reserved word so it cannot be shadowed, but it is *used*
             // as an ordinary call target inside a handler arm (§9.3).
@@ -1773,6 +1789,7 @@ impl Parser<'_> {
         Stmt::Let {
             mutable: false,
             name,
+            ty: None,
             value,
             span: join(start, self.prev_span()),
         }
@@ -2639,6 +2656,7 @@ fn let_stmt(name: &Ident, value: Expr) -> Stmt {
     Stmt::Let {
         mutable: false,
         name: name.clone(),
+        ty: None,
         span: name.span,
         value,
     }

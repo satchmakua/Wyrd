@@ -33,6 +33,7 @@
 
 mod body;
 mod collect;
+mod exhaustive;
 pub mod grants;
 pub mod habits;
 mod names;
@@ -129,6 +130,23 @@ pub struct Checked {
     /// Where the checker left a check to the run (M25), in source order: what the
     /// obligation report lists, class by class. None of them is a diagnostic.
     pub held: Vec<Held>,
+    /// The holes in bodies (`???`, §6.6), in source order: what `wyrd holes` lists
+    /// beside the functions declared `= ???` (M26).
+    pub holes: Vec<Hole>,
+}
+
+/// A hole in a body (`???`, §6.6): an expression not written yet, such as the arm a
+/// repair adds for a case a `match` did not cover. It checks against anything, and a run
+/// that reaches it stops (`W3011`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Hole {
+    /// The function it is in.
+    pub definition: String,
+    pub span: Span,
+    /// The pattern of the arm it is the whole body of, if it is one.
+    pub case: Option<String>,
+    /// The type a fill must give back, where the checker knows it.
+    pub wants: Option<String>,
 }
 
 impl Checked {
@@ -220,6 +238,7 @@ pub fn check_module(module: &Module) -> Checked {
         diagnostics,
         typed: typing.typed,
         held,
+        holes: typing.holes,
     }
 }
 

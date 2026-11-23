@@ -130,6 +130,18 @@ pub mod codes {
     /// `net.narrow(method: ["GET"])`, or `issues.narrow(rep: "a/b")` where no operation
     /// of `Issues` takes a `rep`. The repair names the nearest thing it can be.
     pub const UNKNOWN_NARROWING: &str = "W0220";
+    /// A `match` that does not cover every value it can be given (ADR-0027): a case of an
+    /// enum, `Option`, `Result`, or `Bool` that no arm covers, or — for a number, text,
+    /// or anything else with no cases a pattern can name — no catch-all arm. The repair
+    /// adds an arm for each missing case, its body a hole to fill (`Risk.High -> ???`).
+    /// `W3008` is the same gap met at run time.
+    pub const NON_EXHAUSTIVE_MATCH: &str = "W0221";
+    /// A pattern that can never match what its `match` is given: a case the type does not
+    /// have, a case of another type, or a case given the wrong number of values. Its arm
+    /// never runs. The repair names the nearest case, or gives the case the values it
+    /// holds, or, where no case is near, deletes the arm, which changes nothing the
+    /// program does.
+    pub const PATTERN_NEVER_MATCHES: &str = "W0222";
 
     // --- Capabilities (W21xx) ---
     /// Code performs an effect for which it holds no authorizing capability — it is
@@ -196,6 +208,9 @@ pub mod codes {
     /// allows (§13.6). The message names the actor and says what went wrong; the span
     /// and the repair are the failure's own.
     pub const ACTOR_FAILED: &str = "W3010";
+    /// The run reached what is not written yet (§6.6): `???` in a body, or a function
+    /// declared `= ???`. `wyrd holes` lists every hole, with what a fill must meet.
+    pub const REACHED_HOLE: &str = "W3011";
 
     // --- Native code (W4xxx) ---
     /// `wyrd run --native` on an entry point that did not compile: outside the integer

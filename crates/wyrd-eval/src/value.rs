@@ -587,8 +587,23 @@ pub enum EvalError {
         how: String,
         error: Box<EvalError>,
     },
+    /// The run reached what is not written yet (§6.6): a function declared `= ???`, or
+    /// `???` in a body, such as the arm a repair added for a case no arm covered.
+    #[error("{}", hole(.function.as_deref()))]
+    Hole {
+        /// The function declared a hole, when it was one that was called.
+        function: Option<String>,
+    },
     #[error("{0}")]
     Other(String),
+}
+
+/// What reaching a hole says.
+fn hole(function: Option<&str>) -> String {
+    match function {
+        Some(name) => format!("`{name}` is a hole (`= ???`) with no body to run"),
+        None => "the run reached a hole (`???`): what it stands for is not written yet".to_string(),
+    }
 }
 
 /// An `Option` or a `Result`, as a runtime error names one.
@@ -692,6 +707,7 @@ impl EvalError {
             EvalError::NarrowsNothing { .. } => codes::GRANT_NARROWS_NOTHING,
             EvalError::PrincipalRefused(_) => codes::PRINCIPAL_REFUSED,
             EvalError::Escalated { .. } => codes::ACTOR_FAILED,
+            EvalError::Hole { .. } => codes::REACHED_HOLE,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)
             | EvalError::EffectOutsideRow { .. }

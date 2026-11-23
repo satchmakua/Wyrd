@@ -134,7 +134,10 @@ replays, and resumes like any other, and every interaction says which actor made
 ([ADR-0025](docs/adr/0025-actors-and-supervision.md)). And Phase 3 has begun (M25):
 `wyrd verify` states what the checker held each definition to, class by class, at its
 true grade, with every check it leaves to the run named by place. Nothing is called
-proved ([ADR-0026](docs/adr/0026-the-obligation-report.md)).
+proved ([ADR-0026](docs/adr/0026-the-obligation-report.md)). Then exhaustiveness (M26):
+a `match` covers every value it can be given, or the checker names each missing case
+and repairs it with an arm whose body is a hole (`???`, now an expression), and a `let`
+may declare its type ([ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)).
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -199,7 +202,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
-| `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`, `not checked`), each check left to the run with where it is and what holds it, and each contract with the tier that could discharge it. Nothing is called proved; exits 1 only if the checker rejects the program |
+| `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, and each contract with the tier that could discharge it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
@@ -217,7 +220,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
 | `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
-| `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations |
+| `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations: functions declared `= ???`, and `???` in a body with the case it stands for and the type a fill gives back |
 | `cargo run --bin wyrd -- bench` | Run WyrdBench; exits 1 below the repair floor |
 | `cargo run --bin wyrd -- hash <file>` | Content hash of a file |
 | `cargo run --bin reeve -- init --repo <owner/name>` | Say which repository Reeve works in, its visibility, and the models it may use (`--dir`, default `.reeve`) |
@@ -227,7 +230,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (678 passing) |
+| `cargo test --all` | Run the tests (693 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -876,12 +879,13 @@ grade the checker holds it ([ADR-0026](docs/adr/0026-the-obligation-report.md)):
   run time` at the sites listed;
 - stated types are `gradual`, held where the checker sees both sides, with the share of
   expressions typed;
-- exhaustiveness is `not checked`, at each `match` with no catch-all arm;
+- exhaustiveness is `total`, or `left to run time` at each `match` whose cases the
+  checker cannot list (since M26);
 - affinity, shapes, and index bounds are not in the language.
 
 Each site says what was left and what holds it when the program runs: a method of a
 value from an imported module (`W3001` if it is missing), a `get` on a value whose type
-the checker cannot see (the row and the broker), a `match` that might miss a case
+the checker cannot see (the row and the broker), a `match` on an imported enum's cases
 (`W3008`). Contracts are sorted into arithmetic and deep, and reported as stated, since
 nothing discharges them yet. `wyrd admit` records each definition's obligations with
 the change.
@@ -890,9 +894,36 @@ Over every Wyrd program in this repository there are 92 functions:
 
 - 4 sites are left to run time;
 - 3,430 of 3,920 expressions are typed;
-- 28 `match`es have no catch-all.
+- every `match` is decided and covers every case: the 28 with no catch-all arm too.
 
 None of that is "proved", and the report never says so.
+
+### Every case has an arm
+
+```bash
+wyrd check program.wy
+```
+
+A `match` covers every value it can be given
+([ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)). The cases come from the
+type of what is matched, or from the arms' own patterns where the type is not known, and
+nested patterns are held case by case. A missing case is refused, and the repair adds an
+arm for it whose body is a hole:
+
+```
+error[W0221]: this `match` has no arm for `Risk.Severe`
+  --> 6:5
+  repair: add an arm for it, its body a hole to fill: `Risk.Severe -> ???`
+```
+
+The repaired program checks. `wyrd holes` lists the hole with the case it stands for and
+the type a fill gives back, and a run that reaches it stops there (`W3011`). A pattern
+that can never match, such as a misspelled case, a case of another type, or the wrong
+number of values, is refused with the case it meant (`W0222`). A `match` on an imported
+enum's cases is left to the run, and `wyrd verify` names it.
+
+A `let` or `var` may declare its type: `var best: Point = points.get(0).unwrap()`. The
+value is held to it where the checker sees both sides, as a parameter's is.
 
 ### Can a model write Wyrd? (G1)
 
@@ -901,11 +932,11 @@ checks within five rounds of the compiler's diagnostics, cold. If not, the surfa
 the defect, and it is simplified before anything is added to it.
 [`bench/learnability.wy`](bench/learnability.wy) measures it, and is itself a Wyrd
 program. For each task in [`bench/learnability-tasks.json`](bench/learnability-tasks.json)
-— WyrdBench's 82 programs (77 broken, five already right), and 12 holes to fill from a
+— WyrdBench's 87 programs (82 broken, five already right), and 12 holes to fill from a
 specification — it asks
 the model for a whole program, checks it with `wyrd.check`, runs it with `wyrd.run` in a
 world that grants nothing, and sends back what is still wrong, repairs included, for up
-to five rounds. A repair has to do more than check: 64 of the 82 tasks state what `main`
+to five rounds. A repair has to do more than check: 69 of the 87 tasks state what `main`
 returns once the program is right, and converge only when it does. Each task runs
 twice: cold, and with a one-page [language card](bench/learnability-card.md).
 
@@ -915,7 +946,7 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
     --grant net=api.anthropic.com \
     --credential x-api-key@api.anthropic.com=ANTHROPIC_API_KEY \
     --env LEARN_CONFIG=bench/learnability-config.json \
-    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-5.wyj
+    --net-timeout 600 --max-steps 100000000 --record bench/results/learnability-6.wyj
 ```
 
 - **The key never enters the run.** The host attaches it; the program never has it,
@@ -935,8 +966,8 @@ wyrd run bench/learnability.wy --as service:wyrdbench --real-clock \
 
 The whole loop runs in CI against a scripted model on a loopback port
 ([`crates/wyrd-cli/tests/learnability.rs`](crates/wyrd-cli/tests/learnability.rs)).
-**Five real runs** (2026-11-17 to -20, `claude-opus-5-5`, $1.61, $1.63, $1.80, $1.98,
-and $2.07): **G1 met** each time. The first: 38 of 38 WyrdBench tasks within five rounds,
+**Six real runs** (2026-11-17 to -23, `claude-opus-5-5`, $1.61, $1.63, $1.80, $1.98,
+$2.07, and $2.30): **G1 met** each time. The first: 38 of 38 WyrdBench tasks within five rounds,
 cold; authoring 10 of 12 cold, 12 of 12 with the card. After M13.5's repairs: 49 of 49
 within three; authoring 12 of 12 within five, cold. After M13.6's types and repairs: 69
 of 69 in the first round, 52 of them held to what the program returns; authoring 12 of
@@ -944,11 +975,15 @@ of 69 in the first round, 52 of them held to what the program returns; authoring
 written `= expr` a body: 78 of 78 in the first round; authoring 3 of 12 right as first
 written, cold, 11 within three and 12 within five. After M18.5 made `=>` an arrow: 82 of
 82 in the first round; authoring 4 of 12 right as first written, cold, 11 within three
-and 12 within five. On the 12 authoring tasks, which never changed, cold took 38
-requests, then 30, then 26, then 25, then 23.
+and 12 within five. After M26 made every `match` cover every case and let a `let`
+declare its type: 87 of 87 in the first round; authoring 4 of 12 right as first written,
+cold, 10 within three and 11 within five. `fixed-dice` never converged: it wrote
+`resume 2`, which the compiler does not read yet, and that is a finding. On the 12
+authoring tasks, which never changed, cold took 38 requests, then 30, then 26, then 25,
+then 23, then 26.
 [`bench/results/README.md`](bench/results/README.md) has the numbers, what they do and do
 not show, an audit of every converged repair, what is still found, and the journals:
-`wyrd replay bench/results/learnability-5.public.wyj` replays the fifth with this
+`wyrd replay bench/results/learnability-6.public.wyj` replays the sixth with this
 toolchain, which recorded it.
 
 ### A taste of the language
@@ -1045,8 +1080,9 @@ That figure is a count, not a proof: nothing is checked where a value of unknown
 meets a declared one, so a program that checks can still stop with a type error
 ([ADR-0010](docs/adr/0010-gradual-static-types.md)).
 
-**Known gaps, stated plainly:** types are gradual and make no soundness claim; patterns
-are not typed and `match` is not checked for exhaustiveness; a module's own functions
+**Known gaps, stated plainly:** types are gradual and make no soundness claim; a literal
+pattern is not held to the type of what it matches, and a `match` on an imported enum's
+cases is checked only as it runs; a module's own functions
 cannot take type parameters, and a function's type cannot be written; `wyrd fmt`
 drops comments, so print to stdout rather than overwriting a file; and strings have no
 interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text

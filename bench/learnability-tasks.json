@@ -552,6 +552,41 @@
       "source": "module m\ncapability Weather {\n    fn temperature(self, site: Str) -> Int uses { io.net }\n}\nfn readings(weather: Weather, sites: List) -> List uses { io.net } {\n    let few = weather.metered(2)\n    var found = []\n    for site in sites { found.push(few.temperature(site)) }\n    found\n}\nfn main(weather: Weather) -> List uses { io.net } {\n    handle readings(weather, [\"PDX\", \"SEA\", \"BOS\"]) {\n        Weather.temperature(site) -> resume(site.len())\n    }\n}"
     },
     {
+      "category": "matches",
+      "expected": "green",
+      "kind": "repair",
+      "name": "missing-case",
+      "source": "module m\nenum Light { Red, Amber, Green }\nfn next(light: Light) -> Light {\n    match light {\n        Light.Red -> Light.Green\n        Light.Green -> Light.Amber\n    }\n}\nfn name(light: Light) -> Str {\n    match light {\n        Light.Red -> \"red\"\n        Light.Amber -> \"amber\"\n        Light.Green -> \"green\"\n    }\n}\nfn main() -> Str { name(next(Light.Red)) }"
+    },
+    {
+      "category": "matches",
+      "expected": "amber",
+      "kind": "repair",
+      "name": "misspelled-case",
+      "source": "module m\nenum Light { Red, Amber, Green }\nfn name(light: Light) -> Str {\n    match light {\n        Light.Red -> \"red\"\n        Light.Ambr -> \"amber\"\n        Light.Green -> \"green\"\n    }\n}\nfn main() -> Str { name(Light.Amber) }"
+    },
+    {
+      "category": "matches",
+      "expected": "hello",
+      "kind": "repair",
+      "name": "option-without-none",
+      "source": "module m\nfn first_word(text: Str) -> Str {\n    match text.split(\" \").get(0) {\n        Some(word) -> word\n    }\n}\nfn main() -> Str { first_word(\"hello world\") }"
+    },
+    {
+      "category": "habits",
+      "expected": "6",
+      "kind": "repair",
+      "name": "typed-let-mut",
+      "source": "module m\nfn total(xs: List[Int]) -> Int {\n    let mut sum: Int = 0\n    for x in xs { sum += x }\n    sum\n}\nfn main() -> Int { total([1, 2, 3]) }"
+    },
+    {
+      "category": "types",
+      "expected": "6",
+      "kind": "repair",
+      "name": "typed-let-text",
+      "source": "module m\nfn main() -> Int {\n    let count: Int = \"3\"\n    count * 2\n}"
+    },
+    {
       "category": "control",
       "kind": "repair",
       "name": "already-correct",

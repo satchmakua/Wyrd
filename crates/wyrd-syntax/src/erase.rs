@@ -253,6 +253,7 @@ impl Eraser {
             Stmt::Let {
                 mutable,
                 name,
+                ty,
                 value,
                 span,
             } => {
@@ -263,6 +264,8 @@ impl Eraser {
                 Stmt::Let {
                     mutable: *mutable,
                     name: renamed(name, placeholder),
+                    // A type reference, kept verbatim like a parameter's.
+                    ty: ty.clone(),
                     value,
                     span: *span,
                 }
@@ -378,9 +381,11 @@ impl Eraser {
                 span: *span,
             },
             Expr::Record { name, fields, span } => self.record(name, fields, *span),
-            Expr::Lit { .. } | Expr::Break { .. } | Expr::Continue { .. } | Expr::Error { .. } => {
-                expr.clone()
-            }
+            Expr::Lit { .. }
+            | Expr::Break { .. }
+            | Expr::Continue { .. }
+            | Expr::Hole { .. }
+            | Expr::Error { .. } => expr.clone(),
         }
     }
 

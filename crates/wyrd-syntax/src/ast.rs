@@ -308,6 +308,7 @@ impl Expr {
             | Expr::Name { .. }
             | Expr::Break { .. }
             | Expr::Continue { .. }
+            | Expr::Hole { .. }
             | Expr::Error { .. } => {}
             Expr::Field { base, .. } => f(base),
             Expr::Call { callee, args, .. } => {
@@ -395,6 +396,7 @@ impl Expr {
             | Expr::Name { .. }
             | Expr::Break { .. }
             | Expr::Continue { .. }
+            | Expr::Hole { .. }
             | Expr::Error { .. } => {}
             Expr::Field { base, .. } => f(base),
             Expr::Call { callee, args, .. } => {
@@ -532,6 +534,7 @@ impl Expr {
             | Expr::As { span, .. }
             | Expr::Grant { span, .. }
             | Expr::Closure { span, .. }
+            | Expr::Hole { span }
             | Expr::Error { span } => *span,
         }
     }
@@ -541,10 +544,15 @@ impl Expr {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stmt {
-    /// `let x = e` (immutable) or `var x = e` (mutable).
+    /// `let x = e` (immutable) or `var x = e` (mutable), with an optional declared type:
+    /// `let best: Point = …` (ADR-0027). A declared type is held where the checker sees
+    /// both sides, as a parameter's is (ADR-0010), and the name has that type from then
+    /// on. A `let` written without one is the same tree as before, with the same hash.
     Let {
         mutable: bool,
         name: Ident,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ty: Option<Type>,
         value: Expr,
         span: Span,
     },
@@ -745,6 +753,12 @@ pub enum Expr {
         body: Block,
         span: Span,
     },
+    /// `???` — a hole in a body: an expression not written yet (§6.6), such as the arm
+    /// a repair adds for a case a `match` did not cover (ADR-0027). It checks against
+    /// any type, `wyrd holes` lists it, and a run that reaches it stops (`W3011`).
+    Hole {
+        span: Span,
+    },
     /// A subtree that failed to parse. The parser emitted a diagnostic and inserted
     /// this so recovery can continue and tooling sees the rest of the tree.
     Error {
@@ -832,6 +846,19 @@ pub enum Pattern {
     },
     /// A literal pattern.
     Lit { value: Lit, span: Span },
+}
+
+impl Pattern {
+    /// The source span of this pattern.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Pattern::Wildcard { span }
+            | Pattern::Ident { span, .. }
+            | Pattern::Ctor { span, .. }
+            | Pattern::Lit { span, .. } => *span,
+        }
+    }
 }
 
 /// Prefix operators.

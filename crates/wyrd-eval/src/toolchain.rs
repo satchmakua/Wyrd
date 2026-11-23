@@ -66,16 +66,21 @@ fn diagnostic(d: &Diagnostic, source: &str) -> Value {
 }
 
 /// `wyrd.check(source)`: `{diagnostics, holes, hole_names, unwritten, definitions}` —
-/// every diagnostic with its place and repair, how many functions are still holes
-/// (`= ???`) and which, the functions nothing has written yet (a hole, or a signature
+/// every diagnostic with its place and repair, how many holes are still open — functions
+/// declared `= ???`, and `???` in a body (M26) — and which functions are holes, the
+/// functions nothing has written yet (a hole, or a signature
 /// with no body at all), and the names the module defines. A source that does not parse
 /// reports its parse diagnostics alone, as `wyrd check` does — unless every one is a
 /// habit read as the Wyrd form it means, which leaves a tree whole enough to check.
 pub(crate) fn check(source: &str) -> Value {
     let parsed = parse(source);
     let mut diagnostics = parsed.diagnostics.clone();
+    // Holes in bodies (`???`, M26): as unwritten as a function declared `= ???`.
+    let mut in_bodies = 0;
     if parsed.is_whole() {
-        diagnostics.extend(check_module(&parsed.module).diagnostics);
+        let checked = check_module(&parsed.module);
+        in_bodies = checked.holes.len();
+        diagnostics.extend(checked.diagnostics);
         diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
     }
     // The functions with a body of the given kind, by name, in source order.
@@ -95,7 +100,7 @@ pub(crate) fn check(source: &str) -> Value {
     let hole_names = named(|body| matches!(body, FnBody::Hole { .. }));
     // A signature with no body is as unwritten as a hole: giving it one empties nothing.
     let unwritten = named(|body| matches!(body, FnBody::Hole { .. } | FnBody::Signature));
-    let holes = hole_names.len();
+    let holes = hole_names.len() + in_bodies;
     let definitions = parsed
         .module
         .items

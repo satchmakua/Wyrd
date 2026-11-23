@@ -17,7 +17,7 @@ use wyrd_syntax::parse;
 const SCHEMA: &str = "wyrd.verify.v0";
 
 /// What gradual types hold nowhere, so no site can be listed for it (ADR-0010).
-const UNTYPED: &str = "patterns are not typed against what they match";
+const UNTYPED: &str = "a literal pattern is not held to the type of what it matches";
 
 /// The obligation report of `source`, or its diagnostics if the checker rejects it.
 /// Returns the report and whether the program was rejected.
@@ -88,7 +88,6 @@ fn grade_key(grade: Grade) -> &'static str {
         Grade::Total => "total",
         Grade::LeftToRunTime => "left_to_run_time",
         Grade::Gradual => "gradual",
-        Grade::NotChecked => "not_checked",
     }
 }
 
@@ -254,7 +253,7 @@ fn function_text(out: &mut String, source: &str, definition: &Definition) {
                 );
                 sites_text(out, source, &graded.held);
             }
-            grade => {
+            grade @ Grade::LeftToRunTime => {
                 let _ = writeln!(out, "  {:<16} {}", graded.class.name(), grade.name());
                 sites_text(out, source, &graded.held);
             }
@@ -325,10 +324,12 @@ fn report_text(path: &str, source: &str, report: &Report) -> String {
         UNTYPED
     );
     let exhaustiveness = match summary.unchecked_matches {
-        0 => "not checked, and no `match` needs it: each has a catch-all arm, or there is none"
+        0 => "total: every `match` covers every case of what it is given".to_string(),
+        1 => "total except 1 `match` whose cases the checker cannot list, left to run time"
             .to_string(),
-        1 => "not checked, where it is at stake: 1 `match` with no catch-all arm".to_string(),
-        n => format!("not checked, where it is at stake: {n} `match`es with no catch-all arm"),
+        n => format!(
+            "total except {n} `match`es whose cases the checker cannot list, left to run time"
+        ),
     };
     let _ = writeln!(out, "             exhaustiveness: {exhaustiveness}");
     let _ = writeln!(

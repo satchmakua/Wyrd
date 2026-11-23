@@ -62,8 +62,8 @@ whom, and against which instruction:
 ```
 ✓ ACCEPTED  patch-2.wy into forecast.wy
   fn     fetch_obs            2ac719ba  replaces 6bc1e696
-  checked:      names, effects, capabilities, handlers, grant contexts, stated types
-  not checked:  unstated types, exhaustiveness, contracts (a type the change does not state is checked as it runs)
+  checked:      names, effects, capabilities, handlers, grant contexts, stated types, exhaustiveness
+  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
   obligations:  fetch_obs: structural: total; types gradual, 18 of 18 expressions typed; arithmetic: none stated; deep: none stated
   author:       model:scripted@1
   for:          agent:patchbot, for human:satchel

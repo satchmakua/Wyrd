@@ -595,8 +595,10 @@ impl<'a> Interpreter<'a> {
             ));
         }
         let FnBody::Block { block } = body else {
-            return Err(other(
-                format!("`{name}` is a hole (`= ???`) with no body to run"),
+            return Err(fail(
+                EvalError::Hole {
+                    function: Some(name.to_string()),
+                },
                 span,
             ));
         };
@@ -2915,6 +2917,7 @@ impl<'a> Interpreter<'a> {
                 "a grant context is elaborated into explicit arguments before a run",
                 *span,
             )),
+            Expr::Hole { span } => Err(fail(EvalError::Hole { function: None }, *span)),
             Expr::Error { span } => Err(other("cannot run a program with parse errors", *span)),
         }
     }

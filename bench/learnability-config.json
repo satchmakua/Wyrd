@@ -13,5 +13,5 @@
   "kinds": ["repair", "author"],
   "tasks": "bench/learnability-tasks.json",
   "card": "bench/learnability-card.md",
-  "out": "bench/results/learnability-5"
+  "out": "bench/results/learnability-6"
 }

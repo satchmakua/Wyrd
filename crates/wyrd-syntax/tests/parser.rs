@@ -101,6 +101,93 @@ fn multi_effect_row_parses() {
 }
 
 #[test]
+fn a_let_may_declare_its_type() {
+    // ADR-0027: `let` and `var` take a declared type; a `let` without one is the same
+    // tree as before.
+    let src = "module m\nfn f(points: List[Point]) -> Int {\n    var best: Point = first(points)\n    let n: List[Int] = [1]\n    let plain = 2\n    plain\n}";
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let Item::Fn {
+        body: FnBody::Block { block },
+        ..
+    } = &parsed.module.items[0]
+    else {
+        panic!("a function");
+    };
+    let declared: Vec<Option<String>> = block
+        .stmts
+        .iter()
+        .map(|stmt| match stmt {
+            Stmt::Let { ty, .. } => ty.as_ref().map(|ty| match ty {
+                Type::Named { path, args, .. } => format!("{}/{}", path.dotted(), args.len()),
+                Type::Ref { .. } => "ref".to_string(),
+            }),
+            _ => panic!("a let"),
+        })
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            Some("Point/0".to_string()),
+            Some("List/1".to_string()),
+            None
+        ]
+    );
+    // The canonical form keeps the type, and reads back the same.
+    let formatted = wyrd_syntax::format_module(&parsed.module);
+    assert!(
+        formatted.contains("    var best: Point = first(points)\n"),
+        "{formatted}"
+    );
+    assert!(
+        formatted.contains("    let n: List[Int] = [1]\n"),
+        "{formatted}"
+    );
+    assert_eq!(
+        wyrd_syntax::format_module(&parse(&formatted).module),
+        formatted
+    );
+}
+
+#[test]
+fn rusts_let_mut_with_a_type_is_one_repair_to_var() {
+    // The fifth G1 run's finding: this cascaded (`W0100`, `W0101`) before a `let` could
+    // declare its type. Now each habit is one repair, and the type stays.
+    let src = "module m\nfn f(points: List[Point]) -> Point {\n    let mut best: Point = points[0];\n    best\n}";
+    let parsed = parse(src);
+    let codes_found: Vec<&str> = parsed.diagnostics.iter().map(|d| d.code).collect();
+    assert_eq!(
+        codes_found,
+        [
+            codes::FOREIGN_SYNTAX,
+            codes::FOREIGN_SYNTAX,
+            codes::FOREIGN_SYNTAX
+        ],
+        "{:#?}",
+        parsed.diagnostics
+    );
+    assert!(parsed.is_whole());
+    let repair = parsed.diagnostics[0].repair.as_ref().expect("a repair");
+    assert_eq!(repair.replacement, "var");
+}
+
+#[test]
+fn a_hole_is_an_expression_too() {
+    // `???` in a body (M26): an arm a repair adds for a case a `match` lacks.
+    let tail = body_tail("module m\nfn f(o) -> Int { match o { Some(n) -> n, None -> ??? } }");
+    let Expr::Match { arms, .. } = tail else {
+        panic!("a match");
+    };
+    assert!(matches!(arms[1].body, Expr::Hole { .. }));
+    // `= ???` is still a function declared a hole, not a body that is one.
+    let m = parse("module m\nfn f() -> Int = ???").module;
+    let Item::Fn { body, .. } = &m.items[0] else {
+        panic!();
+    };
+    assert!(matches!(body, FnBody::Hole { .. }));
+}
+
+#[test]
 fn hole_body_is_recognized() {
     let src = "module m\n\
         fn dedupe(batch: List[Customer]) -> Report uses { io.fs.read } \

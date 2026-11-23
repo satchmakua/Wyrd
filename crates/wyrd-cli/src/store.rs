@@ -39,12 +39,11 @@ fn verification() -> Verification {
             "handlers",
             "grant contexts",
             "stated types",
+            "exhaustiveness",
         ]
         .map(String::from)
         .to_vec(),
-        not_checked: ["unstated types", "exhaustiveness", "contracts"]
-            .map(String::from)
-            .to_vec(),
+        not_checked: ["unstated types", "contracts"].map(String::from).to_vec(),
     }
 }
 

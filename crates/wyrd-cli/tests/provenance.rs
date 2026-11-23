@@ -178,9 +178,14 @@ fn an_accepted_patch_records_its_author_instruction_and_delegation() {
         .verification
         .checked
         .contains(&"stated types".to_string()));
+    // Exhaustiveness is checked since M26.
+    assert!(admission
+        .verification
+        .checked
+        .contains(&"exhaustiveness".to_string()));
     assert_eq!(
         admission.verification.not_checked,
-        ["unstated types", "exhaustiveness", "contracts"]
+        ["unstated types", "contracts"]
     );
     // And each class at its grade, as `wyrd verify` states it (M25).
     let obligations = admission.obligations.as_deref().expect("recorded");

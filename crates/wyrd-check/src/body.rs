@@ -195,6 +195,7 @@ impl<'a> Walker<'a, '_> {
                     name,
                     value,
                     span,
+                    ..
                 } => {
                     // The initializer is evaluated before the name is in scope.
                     self.expr(value);

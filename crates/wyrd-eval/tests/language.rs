@@ -190,10 +190,12 @@ fn main() { [area(Shape.Circle(2)), area(Shape.Rect(3, 4)), area(Shape.Empty)] }
 
 #[test]
 fn a_qualified_pattern_checks_the_enum_too() {
+    // With `v: A` the checker refuses `B.X`, a case of another type (`W0222`). Untyped,
+    // its patterns name two enums, so it is left to the run, which checks the owner.
     let src = "module m
 enum A { X }
 enum B { X }
-fn which(v: A) -> Int { match v { B.X -> 2, A.X -> 1 } }
+fn which(v) -> Int { match v { B.X -> 2, A.X -> 1 } }
 fn main() { which(A.X) }";
     assert_eq!(value(src), Value::int(1));
 }

@@ -318,11 +318,19 @@ fn format_stmt(stmt: &Stmt, ctx: Ctx) -> String {
         Stmt::Let {
             mutable,
             name,
+            ty,
             value,
             ..
         } => {
             let kw = if *mutable { "var" } else { "let" };
-            format!("{kw} {} = {}", name.text, format_expr(value, 0, ctx))
+            let declared = ty
+                .as_ref()
+                .map_or_else(String::new, |ty| format!(": {}", format_type(ty)));
+            format!(
+                "{kw} {}{declared} = {}",
+                name.text,
+                format_expr(value, 0, ctx)
+            )
         }
         Stmt::Expr { expr, .. } => format_statement_expr(expr, ctx),
         Stmt::Assign {
@@ -471,6 +479,7 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
         } => (format_as(principal, body, ctx), PREC_ATOM),
         Expr::Grant { grants, body, .. } => (format_grant(grants, body, ctx), PREC_ATOM),
         Expr::Closure { .. } => (format_closure(expr, ctx), PREC_ATOM),
+        Expr::Hole { .. } => ("???".to_string(), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
 }
@@ -656,7 +665,10 @@ fn format_handle(body: &Expr, arms: &[HandlerArm], ctx: Ctx) -> String {
     out
 }
 
-fn format_pattern(pat: &Pattern) -> String {
+/// Render a pattern in canonical form: what a repair writes for one, and how a report
+/// names the case an arm stands for.
+#[must_use]
+pub fn format_pattern(pat: &Pattern) -> String {
     match pat {
         Pattern::Wildcard { .. } => "_".to_string(),
         Pattern::Ident { ident, .. } => ident.text.clone(),

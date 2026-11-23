@@ -211,6 +211,7 @@ impl Elaboration<'_> {
                 bindings.push(Stmt::Let {
                     mutable: false,
                     name: ident.clone(),
+                    ty: None,
                     value,
                     span: grant.span,
                 });

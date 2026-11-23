@@ -219,8 +219,9 @@ fn first_prompt(task: Map, original: Map) -> Str {
 // What a candidate still gets wrong, as feedback for the next round; empty when it
 // converges: it checks cleanly, keeps every definition the task had, makes none that had
 // a body a hole (a repair — though it may declare a hole for a definition the program
-// never had, or one it had only a signature for: the compiler's own repairs for an
-// undefined name and a missing body) or fills every hole (an authoring task), and —
+// never had, or one it had only a signature for, and leave one as the arm for a case a
+// `match` lacked: the compiler's own repairs for an undefined name, a missing body, and
+// a missing case) or fills every hole (an authoring task), and —
 // where the task states one — produces the expected result in a world that grants
 // nothing. A runtime error reaches the model as the runtime's diagnostic, with its
 // repair.
@@ -234,7 +235,7 @@ fn problems(task: Map, original: Map, candidate: Str) -> List {
     let kind = task.get_or("kind", "repair")
     let holes = checked.get_or("holes", 0)
     if kind == "author" && holes > 0 {
-        found.push("It still has " ++ holes ++ " hole(s) (`= ???`) to fill.")
+        found.push("It still has " ++ holes ++ " hole(s) (`???`) to fill.")
     }
     if kind != "author" {
         let had = original.get_or("definitions", [])
@@ -625,7 +626,7 @@ fn row(name: Str, tally: Map) -> Str {
 // measurement says what it measured.
 fn rules() -> List {
     [
-        "A repair task converges when its program checks, keeps every definition it had, and makes none that had a body a hole; it may declare a hole for a definition it never had, or had only a signature for: the compiler's own repairs for an undefined name (W0207) and a missing body. A repair task that states what main returns is told that value, and also has main return it, in a world that grants nothing.",
+        "A repair task converges when its program checks, keeps every definition it had, and makes none that had a body a hole; it may declare a hole for a definition it never had, or had only a signature for: the compiler's own repairs for an undefined name (W0207) and a missing body; and it may leave a hole (`???`) as the arm for a case a `match` lacked: the compiler's own repair for a missing case (W0221). A repair task that states what main returns is told that value, and also has main return it, in a world that grants nothing.",
         "An authoring task converges when its program checks, fills every hole, keeps every definition, and main returns the expected value in a world that grants nothing.",
         "Feedback is the compiler's diagnostics, each with its repair; a runtime error is sent as the runtime's diagnostic, with its repair where one can be named.",
     ]

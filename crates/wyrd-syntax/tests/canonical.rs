@@ -175,6 +175,21 @@ fn renaming_a_local_does_not_change_the_hash() {
 }
 
 #[test]
+fn a_declared_type_is_part_of_the_definition_and_a_rename_still_is_not() {
+    // ADR-0027: a `let` that states its type is a different definition from one that
+    // does not; renaming the local keeps the hash, as it does without a type.
+    let typed = def_hash("module m\nfn f(p: T) { let x: Int = g(p)  h(x) }");
+    let renamed = def_hash("module m\nfn f(p: T) { let y: Int = g(p)  h(y) }");
+    let untyped = def_hash("module m\nfn f(p: T) { let x = g(p)  h(x) }");
+    assert_eq!(typed, renamed);
+    assert_ne!(typed, untyped);
+    // A hole in a body is part of what is hashed, like any expression.
+    let hole = def_hash("module m\nfn f(p: T) -> Int { match p { Some(n) -> n, None -> ??? } }");
+    let zero = def_hash("module m\nfn f(p: T) -> Int { match p { Some(n) -> n, None -> 0 } }");
+    assert_ne!(hole, zero);
+}
+
+#[test]
 fn renaming_a_parameter_does_not_change_the_hash() {
     let a = def_hash("module m\nfn f(a: T) -> T { g(a) }");
     let b = def_hash("module m\nfn f(z: T) -> T { g(z) }");

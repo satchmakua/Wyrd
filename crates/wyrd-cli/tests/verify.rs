@@ -166,7 +166,8 @@ fn the_canonical_example_reports_the_sites_it_leaves_to_the_run() {
     let report: Value = serde_json::from_slice(&out.stdout).expect("JSON");
     let summary = &report["summary"];
     assert_eq!(summary["left_to_run_time"], 3, "{summary}");
-    assert_eq!(summary["unchecked_matches"], 1, "{summary}");
+    // Its one `match` covers every case it can be given (M26).
+    assert_eq!(summary["unchecked_matches"], 0, "{summary}");
     assert_eq!(summary["deep"], 1, "{summary}");
     let fetch = report["definitions"]
         .as_array()

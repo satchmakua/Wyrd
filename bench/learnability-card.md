@@ -5,16 +5,18 @@ semicolons. `//` starts a comment.
 
 **Functions.** `fn name(a: Int, b: Str) -> Int { body }`. The last expression of a
 block is its value; `return value` leaves early. A function that is declared but not
-written yet is a hole: `fn name(a: Int) -> Int = ???`.
+written yet is a hole: `fn name(a: Int) -> Int = ???`. So is `???` in a body, such as
+the arm a repair adds for a case a `match` lacks: `Shape.Square(_) -> ???`.
 
 **Bindings.** `let x = 1` cannot be reassigned; `var x = 1` can: `x = 2`, `x += 1`,
-`x -= 1`. Values are copied on assignment, so a function never changes its caller's
+`x -= 1`. Either may state its type: `var best: Point = first`. Values are copied on assignment, so a function never changes its caller's
 variables.
 
 **Control flow.** `if c { a } else { b }` is an expression. `while c { … }`,
 `for x in xs { … }`, `break`, `continue`. `range(n)` counts from 0 to n − 1, and
 `range(a, b)` from a to b − 1: `for i in range(1, n + 1) { … }`.
 `match v { Some(x) -> a, None -> b, }` — arms use `->` and are separated by commas.
+A `match` covers every case of what it matches, or ends with a catch-all: `_ -> c`.
 
 **Values.** `Int`, `Float`, `Bool`, `Str`, `List` (`[1, 2]`), `Map`
 (`Map.new()`, `Map.from([["k", 1]])`), `Option` (`Some(x)`, `None`), `Result` (`Ok(x)`,

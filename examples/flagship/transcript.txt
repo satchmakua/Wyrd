@@ -4,11 +4,11 @@ $ wyrd admit forecast.wy --author human:satchel
   fn     fetch_obs            6bc1e696  adopted
   fn     assess               585e8084  adopted
   fn     main                 0a634625  adopted
-  checked:      names, effects, capabilities, handlers, grant contexts, stated types
-  not checked:  unstated types, exhaustiveness, contracts (a type the change does not state is checked as it runs)
+  checked:      names, effects, capabilities, handlers, grant contexts, stated types, exhaustiveness
+  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
   obligations:  fetch_obs: a hole: its signature is checked, and its body is not written; arithmetic: none stated; deep: none stated
-  obligations:  assess: structural: total except 1 `match` with no catch-all, unchecked; types gradual, 10 of 11 expressions typed; arithmetic: none stated; deep: none stated
-  obligations:  main: structural: total except 2 `match`es with no catch-all, unchecked; types gradual, 27 of 30 expressions typed; arithmetic: none stated; deep: none stated
+  obligations:  assess: structural: total; types gradual, 10 of 11 expressions typed; arithmetic: none stated; deep: none stated
+  obligations:  main: structural: total; types gradual, 27 of 30 expressions typed; arithmetic: none stated; deep: none stated
   author:       human:satchel
   recorded:     3 admissions; store head <store>
 
@@ -23,8 +23,8 @@ error[W0207]: `net` is not defined
 $ wyrd admit forecast.wy --patch patch-2.wy --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md
 ✓ ACCEPTED  patch-2.wy into forecast.wy
   fn     fetch_obs            2ac719ba  replaces 6bc1e696
-  checked:      names, effects, capabilities, handlers, grant contexts, stated types
-  not checked:  unstated types, exhaustiveness, contracts (a type the change does not state is checked as it runs)
+  checked:      names, effects, capabilities, handlers, grant contexts, stated types, exhaustiveness
+  not checked:  unstated types, contracts (a type the change does not state is checked as it runs)
   obligations:  fetch_obs: structural: total; types gradual, 18 of 18 expressions typed; arithmetic: none stated; deep: none stated
   author:       model:scripted@1
   for:          agent:patchbot, for human:satchel

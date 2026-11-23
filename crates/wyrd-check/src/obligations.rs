@@ -7,10 +7,10 @@
 //!   stated types, and exhaustiveness, checked by the compiler with no hints. A class is
 //!   `total` on a definition when the checker held all of it there; `left to run time`
 //!   when it held all of it but the sites listed, each with what holds it when the
-//!   program runs; `gradual` for stated types, held where the checker sees both sides
-//!   (ADR-0010); and `not checked` for exhaustiveness, which the checker does not have
-//!   yet, wherever a `match` has no catch-all arm. Affinity and resources, shapes, and
-//!   index bounds are not in the language, and are reported as absent.
+//!   program runs; and `gradual` for stated types, held where the checker sees both
+//!   sides (ADR-0010). Exhaustiveness is checked since M26 (ADR-0027): a `match` whose
+//!   cases the checker cannot list is a site left to run time. Affinity and resources,
+//!   shapes, and index bounds are not in the language, and are reported as absent.
 //! - **Arithmetic-shallow** and **deep**: a definition's `requires` and `ensures`
 //!   clauses, sorted by what could discharge them: a solver for linear arithmetic over
 //!   what the clause names, property tests for the rest. Neither exists yet, and the
@@ -21,11 +21,10 @@
 //! collected as data beside the diagnostics, and none of them is a diagnostic.
 
 use serde::Serialize;
-use wyrd_syntax::ast::{BinOp, Expr, FnBody, FnSig, Item, Lit, Module, Pattern, UnOp};
+use wyrd_syntax::ast::{BinOp, Expr, FnBody, FnSig, Item, Lit, Module, UnOp};
 use wyrd_syntax::format::format_expression;
 use wyrd_syntax::Span;
 
-use crate::body::is_binding_name;
 use crate::{Checked, EffectRow, EffectSource};
 
 /// A check the checker left to the run: in which definition, of which class, where,
@@ -94,7 +93,7 @@ impl Class {
                 "W0210", "W0211", "W0212", "W0213", "W0214", "W0215", "W0216", "W0217", "W0218",
                 "W0219", "W0220",
             ],
-            Class::Exhaustiveness => &[],
+            Class::Exhaustiveness => &["W0221", "W0222"],
         }
     }
 }
@@ -113,8 +112,6 @@ pub enum Grade {
     LeftToRunTime,
     /// Stated types: held where the checker sees both sides.
     Gradual,
-    /// Not checked, at the sites listed.
-    NotChecked,
 }
 
 impl Grade {
@@ -125,7 +122,6 @@ impl Grade {
             Grade::Total => "total",
             Grade::LeftToRunTime => "left to run time",
             Grade::Gradual => "gradual",
-            Grade::NotChecked => "not checked",
         }
     }
 }
@@ -180,7 +176,7 @@ pub struct Definition {
 }
 
 impl Definition {
-    /// The sites of `class` it left to run time, or did not check.
+    /// The sites of `class` it left to run time.
     #[must_use]
     pub fn held(&self, class: Class) -> &[Held] {
         self.classes
@@ -202,16 +198,20 @@ impl Definition {
             }
             kind => return format!("a {kind}: a declaration, with no body to check"),
         }
-        let left: usize = [Class::Names, Class::Effects, Class::Capabilities]
-            .iter()
-            .map(|class| self.held(*class).len())
-            .sum();
-        let matches = self.held(Class::Exhaustiveness).len();
+        let left: usize = [
+            Class::Names,
+            Class::Effects,
+            Class::Capabilities,
+            Class::Exhaustiveness,
+        ]
+        .iter()
+        .map(|class| self.held(*class).len())
+        .sum();
         let (expressions, typed) = self.typed.unwrap_or((0, 0));
         format!(
             "structural: total{}; types gradual, {typed} of {expressions} expressions \
              typed{}; {}",
-            except(left, matches),
+            except(left),
             not_held(self.held(Class::Types).len()),
             contracts_line(&self.contracts)
         )
@@ -236,7 +236,8 @@ pub struct Summary {
     pub left_to_run_time: usize,
     /// Sites where a stated type is not held.
     pub types_not_held: usize,
-    /// `match`es with no catch-all arm, whose exhaustiveness nothing checks.
+    /// `match`es whose cases the checker cannot list, left to run time (M26: until
+    /// then, every `match` with no catch-all arm).
     pub unchecked_matches: usize,
     pub expressions: usize,
     pub typed: usize,
@@ -291,7 +292,7 @@ impl Summary {
             "structural: total over {}{holes}{}; types gradual, {} of {} expressions \
              typed{}; {}; {}",
             counted(self.functions, "function"),
-            except(self.left_to_run_time, self.unchecked_matches),
+            except(self.left_to_run_time + self.unchecked_matches),
             self.typed,
             self.expressions,
             not_held(self.types_not_held),
@@ -309,20 +310,12 @@ fn counted(n: usize, noun: &str) -> String {
     }
 }
 
-/// What a structural `total` is held except for.
-fn except(left: usize, matches: usize) -> String {
-    let mut parts = Vec::new();
-    if left > 0 {
-        parts.push(format!("{} left to run time", counted(left, "site")));
-    }
-    if matches > 0 {
-        let noun = if matches == 1 { "`match`" } else { "`match`es" };
-        parts.push(format!("{matches} {noun} with no catch-all, unchecked"));
-    }
-    if parts.is_empty() {
+/// What a structural `total` is held except for: the sites left to run time.
+fn except(left: usize) -> String {
+    if left == 0 {
         String::new()
     } else {
-        format!(" except {}", parts.join(" and "))
+        format!(" except {} left to run time", counted(left, "site"))
     }
 }
 
@@ -403,28 +396,22 @@ fn definition(item: &Item, checked: &Checked) -> Option<Definition> {
             contracts,
         });
     };
-    let mut matches = Vec::new();
     let mut handler_arms = 0;
     for contract in sig.requires.iter().chain(&sig.ensures) {
-        walk(contract, &name, &mut matches, &mut handler_arms);
+        count_arms(contract, &mut handler_arms);
     }
-    block.for_each_expr(&mut |expr| walk(expr, &name, &mut matches, &mut handler_arms));
+    block.for_each_expr(&mut |expr| count_arms(expr, &mut handler_arms));
     let classes = Class::ALL
         .iter()
         .map(|&class| {
-            let held: Vec<Held> = if class == Class::Exhaustiveness {
-                matches.clone()
-            } else {
-                checked
-                    .held
-                    .iter()
-                    .filter(|h| h.definition == name && h.class == class)
-                    .cloned()
-                    .collect()
-            };
+            let held: Vec<Held> = checked
+                .held
+                .iter()
+                .filter(|h| h.definition == name && h.class == class)
+                .cloned()
+                .collect();
             let grade = match class {
                 Class::Types => Grade::Gradual,
-                Class::Exhaustiveness if !held.is_empty() => Grade::NotChecked,
                 _ if !held.is_empty() => Grade::LeftToRunTime,
                 _ => Grade::Total,
             };
@@ -448,33 +435,12 @@ fn definition(item: &Item, checked: &Checked) -> Option<Definition> {
     })
 }
 
-/// Every `match` with no catch-all arm in `expr`, and every handler arm.
-fn walk(expr: &Expr, definition: &str, matches: &mut Vec<Held>, handler_arms: &mut usize) {
-    match expr {
-        Expr::Match { arms, span, .. } if !arms.iter().any(|arm| catches_all(&arm.pattern)) => {
-            matches.push(Held {
-                definition: definition.to_string(),
-                class: Class::Exhaustiveness,
-                span: *span,
-                what: "a `match` with no catch-all arm: nothing checks that its arms cover \
-                       every value it can be given"
-                    .to_string(),
-                at_run_time: "the run stops with `W3008` when no arm matches".to_string(),
-            });
-        }
-        Expr::Handle { arms, .. } => *handler_arms += arms.len(),
-        _ => {}
+/// Every handler arm in `expr`.
+fn count_arms(expr: &Expr, handler_arms: &mut usize) {
+    if let Expr::Handle { arms, .. } = expr {
+        *handler_arms += arms.len();
     }
-    expr.for_each_child(&mut |child| walk(child, definition, matches, handler_arms));
-}
-
-/// Whether a pattern matches every value: `_`, or a name it binds.
-fn catches_all(pattern: &Pattern) -> bool {
-    match pattern {
-        Pattern::Wildcard { .. } => true,
-        Pattern::Ident { ident, .. } => is_binding_name(&ident.text),
-        Pattern::Ctor { .. } | Pattern::Lit { .. } => false,
-    }
+    expr.for_each_child(&mut |child| count_arms(child, handler_arms));
 }
 
 /// A function's contract clauses, each with the tier that could discharge it.
@@ -637,7 +603,6 @@ mod tests {
         let graded = f.classes.iter().find(|g| g.class == class).unwrap();
         let expected = match class {
             Class::Types => Grade::Gradual,
-            Class::Exhaustiveness => Grade::NotChecked,
             _ => Grade::LeftToRunTime,
         };
         assert_eq!(graded.grade, expected, "{src}");
@@ -702,10 +667,11 @@ mod tests {
             Class::Types,
             "{\n    var x = n\n    x = x + 1\n}",
         );
+        // A `match` on an imported enum's cases: the checker cannot list them.
         let site = one_site(
-            "module m\nfn f(o) {\n    match o {\n        Some(x) -> x,\n        None -> 0,\n    }\n}\n",
+            "module m\nuse core.{Level}\nfn f(o) {\n    match o {\n        Level.Low -> 1,\n        Level.High -> 2,\n    }\n}\n",
             Class::Exhaustiveness,
-            "match o {\n        Some(x) -> x,\n        None -> 0,\n    }",
+            "match o",
         );
         assert!(site.at_run_time.contains("W3008"), "{site:?}");
     }
@@ -717,11 +683,19 @@ mod tests {
             "module m\nfn f() {\n    let m = Map.from([[\"k\", 1]])\n    m.get(\"k\")\n}\n",
         );
         assert!(report.definitions[0].held(Class::Effects).is_empty());
-        // A `match` with a catch-all needs no exhaustiveness check.
-        let report = reported(
-            "module m\nfn f(o) {\n    match o {\n        Some(x) -> x,\n        other -> 0,\n    }\n}\n",
-        );
-        assert!(report.definitions[0].held(Class::Exhaustiveness).is_empty());
+        // A `match` whose arms cover every case is total, catch-all or not.
+        for arms in [
+            "Some(x) -> x,\n        other -> 0,",
+            "Some(x) -> x,\n        None -> 0,",
+        ] {
+            let report = reported(&format!(
+                "module m\nfn f(o) {{\n    match o {{\n        {arms}\n    }}\n}}\n"
+            ));
+            let f = &report.definitions[0];
+            assert!(f.held(Class::Exhaustiveness).is_empty(), "{arms}");
+            let graded = f.classes.iter().find(|g| g.class == Class::Exhaustiveness);
+            assert_eq!(graded.map(|g| g.grade), Some(Grade::Total), "{arms}");
+        }
     }
 
     #[test]
@@ -743,12 +717,7 @@ mod tests {
 
     #[test]
     fn nothing_a_report_can_say_is_proved() {
-        let grades = [
-            Grade::Total,
-            Grade::LeftToRunTime,
-            Grade::Gradual,
-            Grade::NotChecked,
-        ];
+        let grades = [Grade::Total, Grade::LeftToRunTime, Grade::Gradual];
         for text in grades
             .iter()
             .map(|grade| grade.name())

@@ -424,13 +424,25 @@ The load-bearing data structures, all rooted in content addressing:
 - **The obligation report** (`wyrd-check`, §11.1;
   [ADR-0026](docs/adr/0026-the-obligation-report.md)) — for each definition, each
   structural class (names, effects, capabilities, handlers, bodies, stated types,
-  exhaustiveness) at its grade: `total`, `left to run time`, `gradual`, or `not checked`.
+  exhaustiveness) at its grade: `total`, `left to run time`, or `gradual`.
   The sites the checker leaves to the run are collected where it leaves them, as data
   beside the diagnostics (`Checked.held`), each with what holds it at run time. Contract
   clauses are sorted into arithmetic-shallow and deep by their syntax, and reported as
   stated. `wyrd verify` prints the report, and `wyrd admit` records each definition's
   line with the change. Affinity, shapes, and index bounds are listed as not in the
   language, and nothing is reported as proved.
+- **Exhaustiveness, holes in bodies, and a typed `let`** (`wyrd-check`, §9.1, §6.6;
+  [ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)) — a `match` covers every
+  value it can be given. The cases come from the type of what is matched where the
+  checker knows it (a declared enum, `Option`, `Result`, `Bool`, `()`), and from the
+  arms' patterns where it does not; nested patterns are held case by case
+  (`exhaustive.rs`). A missing case is `W0221`, repaired with an arm for each, its body a
+  hole; a pattern that can never match is `W0222` (a qualified case the enum lacks,
+  `W0209`), repaired to the nearest case or by deleting the arm. A `match` whose cases
+  the checker cannot list (an imported enum's) is a site left to the run, held by
+  `W3008`. `???` is an expression: it checks against anything, a run that reaches it
+  stops with `W3011`, and `wyrd holes` lists it with the case it stands for and the type
+  a fill gives back. A `let` or `var` may declare its type, held as a parameter's is.
 - **Actors and supervision** (`wyrd-eval`, §13.6;
   [ADR-0025](docs/adr/0025-actors-and-supervision.md)) — a service of the run, not a
   primitive. An actor is a name, a behavior (a function value called with its state and
@@ -533,8 +545,9 @@ for adversarial review (§20.3). The ones that bear on early building:
   statically.
 - **What gradual types leave open.** The checker holds a declared type only where it
   can see both sides, and inserts no check where it cannot: a program that checks can
-  still stop with a type error, which then carries its run-time code. Patterns are not
-  typed and `match` is not checked for exhaustiveness; a struct literal missing a
+  still stop with a type error, which then carries its run-time code. A case a pattern
+  names is held to the type of what is matched (ADR-0027), but a literal pattern is not,
+  and a `match` on an imported enum's cases is left to the run; a struct literal missing a
   field, and a prelude method given the wrong number of arguments, are found by the
   run. An unknown method on a typed receiver is reported, with a repair only where one
   can be named. On an untyped receiver it is still the run's to find, and a capability

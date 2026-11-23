@@ -1733,27 +1733,122 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   patterns, not typed against what they match, are stated in prose. Contracts are
   stated, not evaluated or discharged. Exhaustiveness is reported until M26 checks it.
 
+- [x] **M26 — Exhaustiveness, holes in bodies, and a typed `let`.** A `match` covers
+  every value it can be given, or the checker says which cases it misses and repairs it.
+  The fifth G1 run's open question is decided with it: a `let` may declare its type.
+  - **The cases** come from the type of what is matched where the checker knows it (an
+    enum the module declares, `Option`, `Result`, `Bool`, `()`), and from the arms' own
+    patterns where it does not. A number, text, a record, or a list has none a pattern
+    can name: only a catch-all covers it. Nested patterns are held case by case
+    (`Some(Risk.High)`).
+  - **`W0221`**, a `match` that misses a case: the repair adds an arm for each, its body
+    a hole (`Risk.Severe -> ???`), written as the canonical form writes arms; past twelve
+    cases, one catch-all arm.
+  - **`W0222`**, a pattern that can never match (a case the type lacks, a case of
+    another type, the wrong number of values): the repair names the nearest case, gives
+    the case its values, or deletes the arm, which never runs. A qualified case the enum
+    lacks is `W0209`, as in an expression.
+  - **What the checker cannot list is left to the run**: a `match` on an imported enum's
+    cases, or on cases of more than one type, is a site in the obligation report, held by
+    `W3008`. No diagnostic.
+  - **`???` is an expression**: it checks against anything, a run that reaches it stops
+    with **`W3011`** (as a call to a function declared `= ???` now does), and `wyrd holes`
+    lists it with the case it stands for, the type a fill gives back, and the function's
+    effect row (`in_bodies`, added to `wyrd.holes.v0`). `wyrd.check` counts it among its
+    holes.
+  - **A typed `let`**: `let best: Point = …`, `var total: Int = 0`. The value is held to
+    the type where both sides are known (`W0214`: a conversion, or the type dropped), the
+    name has it from then on, and a typed `var`'s assignments are held to it. No cast. A
+    `let` without a type keeps its tree and hash. Rust's `let mut x: T` is one `W0104`.
+  - **Reports**: exhaustiveness is `total` where every `match` is decided; `wyrd admit`
+    lists it among what is checked.
+
+  **Test:**
+  - Every Wyrd program in the repository still checks, and its report says how many of
+    its `match`es are decided.
+  - A missing case, a misspelled case, a case of another type, a wrong count of values,
+    a nested case, and an imported enum each give the diagnostic or the site above. Each
+    repair converges, and leaves a canonical program canonical.
+  - The repaired program's hole is listed by `wyrd holes`, and a run that reaches it
+    stops there with `W3011`, interpreted or tiered.
+  - `farthest-point`'s first line from the fifth G1 run is three `W0104`s, one per habit,
+    and converges with its type kept.
+  - WyrdBench gains tasks for each new diagnostic. G1 is measured a sixth time (the
+    diagnostics changed), and that run's journal replays.
+
+  **How it is built** ([ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)):
+  - `crates/wyrd-check/src/exhaustive.rs`: the cases of a column, from its type or its
+    patterns; each pattern classified against them; the rows specialised by each case,
+    and what no row covers listed.
+  - The type walker calls it on each `match`, with the scrutinee's type, and writes the
+    repair: the arms after the last one, at the depth of the blocks and arms around it.
+    It records each hole (`Checked.holes`), with the case its arm stands for and the type
+    the other arms give back.
+  - `Stmt::Let` has an optional `ty`, skipped in JSON when absent; the parser reads `:
+    Type` after the name; the formatter writes it. `Expr::Hole` is `???` in an
+    expression's place; `= ???` stays `FnBody::Hole`. The interpreter's `EvalError::Hole`
+    is `W3011`.
+
+  **Shown** (2026-11-23):
+  - `crates/wyrd-check/src/exhaustive.rs` (7 tests). Every case named, or a catch-all,
+    covers. A missing case of an enum, an `Option`, and a `Bool` is listed, and only `_`
+    for a number. The cases are read from the patterns where the type is unknown. Nested
+    cases are held, and a case named beside one not named both report what they miss. An
+    imported enum's cases, and cases of two types, are left to the run. Each kind of
+    pattern that never matches has its repair, and past twelve the listing stops.
+  - `crates/wyrd-cli/tests/exhaustive.rs` (4 tests), through the binary:
+    - `W0221` and its repair, which `wyrd fmt` leaves as it is. The repaired program
+      checks, `wyrd holes` lists its hole (`Risk.Severe`, giving back `Str`), and a run
+      that reaches it stops with `W3011` at 9:24, interpreted and tiered.
+    - `W0209` and `W0222`, each repaired to the case meant, after which the program
+      returns `ambergreen`.
+    - A `match` on an imported enum is a site in `wyrd verify`.
+    - `farthest-point`'s line is three `W0104`s that converge with the type kept. A later
+      assignment of text to a typed `var` is refused (`W0214`).
+  - The parser's and canonical form's tests: a `let`'s declared type is parsed,
+    formatted, and read back; `???` can be an arm's body; the hash keeps a declared type
+    and ignores a rename.
+  - Every Wyrd program in the repository checks unchanged, and every `match` in them is
+    decided. Exhaustiveness is `total` on all 92 functions, the 28 `match`es with no
+    catch-all arm included. Definition hashes are unchanged: the flagship's transcript
+    keeps every one.
+  - WyrdBench: 87 of 87 tasks converge by the compiler's own repairs (69 by what `main`
+    returns), and 88 of 88 diagnostics carry a repair.
+  - **G1, a sixth time** (`bench/results/README.md`): G1 is met.
+    - WyrdBench: 87 of 87 in the first round, cold and with the card.
+    - Authoring, cold: 4 of 12 right first, 10 within three rounds, 11 within five.
+      With the card, 12 of 12 first.
+    - The run took 212 requests and cost $2.30.
+    - `fixed-dice` did not converge: `resume 2` is not read yet (a finding).
+    - 164 of 174 converged repairs are the compiler's own fix; the other ten, read by
+      hand, are correct.
+    - Its journal, `learnability-6.public.wyj`, replays as the same 622 interactions,
+      interpreted and with the harness compiled. The fifth now stops at event 289.
+
+  **What it is not:**
+  - The cases come from what the module declares, so a `match` on an imported enum's
+    cases is checked only as it runs.
+  - A literal pattern of the wrong type is not reported, nor is an arm that an earlier
+    arm covers.
+  - A hole's type is reported only where the checker knows it.
+  - A shadowed case name can be refused as never matching: a module enum with a case
+    called `Ok`, `Err`, `Some`, or `None`, matched unqualified against a value of unknown
+    type.
+  - Exhaustiveness says each value has an arm, not that the arm is right.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
-  1. **M26 — Exhaustiveness.** A `match` over an enum, `Option`, `Result`, or `Bool`
-     covers every case or has a catch-all. It is judged from the scrutinee's type where
-     the checker knows it, and from the arms' own constructors where it does not. The
-     repair adds an arm for each missing case, its body a hole (`Risk.High -> ???`), so
-     `???` becomes an expression, and `wyrd holes` lists it (§6.6). The fifth G1 run's
-     finding is decided with it, as a language decision: accept a typed `let`, held
-     where both sides are known, or keep refusing it with a repair in one diagnostic.
-     Both change diagnostics, so G1 is measured a sixth time.
-  2. **M27 — Property tests for contracts (the deep tier).** `wyrd test` generates
+  1. **M27 — Property tests for contracts (the deep tier).** `wyrd test` generates
      inputs a function's `requires` admits, checks its `ensures`, and shrinks what fails
      to a smallest counterexample. The report says `deep: N property-tested at K cases,
      0 failures`, never more.
-  3. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
+  2. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
      code hashes, principals, grants and their use, model calls, and each interaction
      as an argument hash and a result hash. It is enough for `why`, not for replay. G3
      is measured against it on an I/O-bound agent workload: Reeve's.
-  4. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
+  3. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes
      of the active policies go in every journal entry.
-  5. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
+  4. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
      report rendered before anything runs (§16.1). The gate is measured: structural
      checks total across the standard library, and T0's overhead within budget.
 

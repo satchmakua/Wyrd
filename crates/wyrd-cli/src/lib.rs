@@ -71,7 +71,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25); next: exhaustiveness (M26)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26); next: property tests for contracts (M27)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -1225,6 +1225,7 @@ pub fn holes_report(path: &str, source: &str, json: bool) -> (String, bool) {
                 "schema": "wyrd.holes.v0",
                 "file": path,
                 "holes": [],
+                "in_bodies": [],
                 "diagnostics": parsed.diagnostics,
             });
             return (value.to_string(), true);
@@ -1253,6 +1254,7 @@ pub fn holes_report(path: &str, source: &str, json: bool) -> (String, bool) {
         let at = sig.span.locate(source);
         holes.push((sig, row, at));
     }
+    let (inside, inside_text) = body_holes(&checked, source);
 
     if json {
         let entries: Vec<_> = holes
@@ -1282,6 +1284,7 @@ pub fn holes_report(path: &str, source: &str, json: bool) -> (String, bool) {
             "schema": "wyrd.holes.v0",
             "file": path,
             "holes": entries,
+            "in_bodies": inside,
             "diagnostics": checked.diagnostics,
         });
         return (value.to_string(), checked.has_errors());
@@ -1310,12 +1313,51 @@ pub fn holes_report(path: &str, source: &str, json: bool) -> (String, bool) {
             );
         }
     }
-    let _ = writeln!(out, "\n{}", count(holes.len(), "open hole"));
+    out.push_str(&inside_text);
+    let _ = writeln!(out, "\n{}", count(holes.len() + inside.len(), "open hole"));
     for diag in &checked.diagnostics {
         out.push_str(&diag.render(source));
         out.push('\n');
     }
     (out, checked.has_errors())
+}
+
+/// The holes inside bodies (`???`, M26), as `wyrd holes` lists them: an entry each for
+/// JSON, and the lines of text. Each says where it is, the case it stands for when it is
+/// a whole arm, what a fill gives back where the checker knows it, and what a fill may
+/// do: the row of the function it is in.
+fn body_holes(checked: &wyrd_check::Checked, source: &str) -> (Vec<serde_json::Value>, String) {
+    let mut entries = Vec::new();
+    let mut text = String::new();
+    for hole in &checked.holes {
+        let row = checked
+            .effects_of(&hole.definition)
+            .map(wyrd_check::EffectRow::to_vec)
+            .unwrap_or_default();
+        let at = hole.span.locate(source);
+        let mut line = format!("{}:{}  ??? in fn {}", at.line, at.col, hole.definition);
+        if let Some(case) = &hole.case {
+            let _ = write!(line, ", the arm for `{case}`");
+        }
+        if let Some(wants) = &hole.wants {
+            let _ = write!(line, ", giving back `{wants}`");
+        }
+        let effects = if row.is_empty() {
+            "(none)".to_string()
+        } else {
+            row.join(", ")
+        };
+        let _ = writeln!(text, "{line}\n    effects: {effects}  (the function's)");
+        entries.push(serde_json::json!({
+            "function": hole.definition,
+            "case": hole.case,
+            "wants": hole.wants,
+            "effects": row,
+            "line": at.line,
+            "column": at.col,
+        }));
+    }
+    (entries, text)
 }
 
 /// Run `WyrdBench` and report its two numbers (§7.1, §18 G9).
