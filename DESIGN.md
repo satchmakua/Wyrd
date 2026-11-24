@@ -431,6 +431,18 @@ The load-bearing data structures, all rooted in content addressing:
   stated. `wyrd verify` prints the report, and `wyrd admit` records each definition's
   line with the change. Affinity, shapes, and index bounds are listed as not in the
   language, and nothing is reported as proved.
+- **Property tests for contracts** (`wyrd-eval`, §11.1's deep tier;
+  [ADR-0028](docs/adr/0028-property-tests-for-contracts.md)) — `property.rs` runs each
+  function that states a `requires` or an `ensures`, a body, and an empty effect row, on
+  inputs generated from its parameters' declared types (seeded `SplitMix64`, one seed a
+  function; sizes growing with the inputs drawn; edges one draw in twenty). The
+  `requires` turns inputs away; the call is made in an interpreter with nothing granted
+  and an empty effect bound; each `ensures` is checked with `result` bound. A broken
+  `ensures`, a call that stops on an admitted input, or a clause that stops fails the
+  contract, and the input is shrunk greedily to a smallest one that still fails. `wyrd
+  test` reports it (`wyrd.test.v0`); `wyrd verify` and `wyrd admit` carry the result
+  through `obligations::PropertyTest`, which the checker leaves for its caller to fill,
+  since the checker runs nothing. No run evaluates a contract.
 - **Exhaustiveness, holes in bodies, and a typed `let`** (`wyrd-check`, §9.1, §6.6;
   [ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)) — a `match` covers every
   value it can be given. The cases come from the type of what is matched where the

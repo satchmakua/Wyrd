@@ -231,6 +231,19 @@ impl Value {
         }
     }
 
+    /// The value as a program writes it, text in quotes wherever it is: how a
+    /// counterexample is shown (M27), so it can be pasted back into a call.
+    #[must_use]
+    pub fn written(&self) -> String {
+        struct Written<'v>(&'v Value);
+        impl fmt::Display for Written<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.render(f, true)
+            }
+        }
+        Written(self).to_string()
+    }
+
     /// Render for display. A string is shown raw at the top level and quoted inside a
     /// collection, so `[1, "1"]` stays unambiguous.
     fn render(&self, f: &mut fmt::Formatter<'_>, nested: bool) -> fmt::Result {

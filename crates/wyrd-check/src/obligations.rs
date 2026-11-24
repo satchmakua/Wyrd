@@ -13,8 +13,10 @@
 //!   shapes, and index bounds are not in the language, and are reported as absent.
 //! - **Arithmetic-shallow** and **deep**: a definition's `requires` and `ensures`
 //!   clauses, sorted by what could discharge them: a solver for linear arithmetic over
-//!   what the clause names, property tests for the rest. Neither exists yet, and the
-//!   interpreter does not evaluate a contract, so every clause is reported as stated.
+//!   what the clause names, property tests for the rest. There is no solver yet, so no
+//!   clause is discharged. Property tests (M27, ADR-0028) run a function on inputs its
+//!   `requires` admits and check its `ensures`; their result is the function's, filled
+//!   in by the caller that ran them ([`PropertyTest`]), since the checker runs nothing.
 //!
 //! Nothing here is reported as proved (§11.1's honesty requirement). The sites a class
 //! leaves to the run are found where the checker leaves them, not estimated: they are
@@ -156,6 +158,19 @@ pub struct Contract {
     pub span: Span,
 }
 
+/// What property tests found of a function's contract (M27), as the caller that ran
+/// them reports it. A result about the function at the inputs it was run on, never a
+/// proof.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropertyTest {
+    /// Its `ensures` held, and it gave back, at `cases` inputs its `requires` admitted.
+    Held { cases: u32 },
+    /// It failed: at which input, each parameter as a program writes it, and how.
+    Failed { at: String, how: String },
+    /// It was not run, and why.
+    NotRun { why: String },
+}
+
 /// One definition's obligations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
@@ -173,6 +188,8 @@ pub struct Definition {
     /// The handler arms the definition installs.
     pub handler_arms: usize,
     pub contracts: Vec<Contract>,
+    /// What property tests found of its contract, where they were run (M27).
+    pub tested: Option<PropertyTest>,
 }
 
 impl Definition {
@@ -210,11 +227,28 @@ impl Definition {
         let (expressions, typed) = self.typed.unwrap_or((0, 0));
         format!(
             "structural: total{}; types gradual, {typed} of {expressions} expressions \
-             typed{}; {}",
+             typed{}; {}{}",
             except(left),
             not_held(self.held(Class::Types).len()),
-            contracts_line(&self.contracts)
+            contracts_line(&self.contracts),
+            tested_line(self.tested.as_ref())
         )
+    }
+}
+
+/// What property tests found, as a definition's line ends: nothing where they were not
+/// run on it.
+fn tested_line(tested: Option<&PropertyTest>) -> String {
+    match tested {
+        None => String::new(),
+        Some(PropertyTest::Held { cases }) => {
+            format!(
+                "; property-tested: held at {}",
+                counted(*cases as usize, "case")
+            )
+        }
+        Some(PropertyTest::Failed { at, .. }) => format!("; property-tested: failed at {at}"),
+        Some(PropertyTest::NotRun { why }) => format!("; not property-tested: {why}"),
     }
 }
 
@@ -241,9 +275,15 @@ pub struct Summary {
     pub unchecked_matches: usize,
     pub expressions: usize,
     pub typed: usize,
-    /// Contract clauses, by tier. None is discharged or property-tested yet.
+    /// Contract clauses, by tier. None is discharged: there is no solver yet.
     pub arithmetic: usize,
     pub deep: usize,
+    /// Functions whose contract property tests held, failed, or did not run (M27).
+    pub property_held: usize,
+    pub property_failed: usize,
+    pub property_not_run: usize,
+    /// The fewest and most cases a held contract was tested at.
+    pub held_cases: Option<(u32, u32)>,
 }
 
 impl Report {
@@ -273,6 +313,18 @@ impl Report {
                     Tier::Deep => summary.deep += 1,
                 }
             }
+            match &definition.tested {
+                Some(PropertyTest::Held { cases }) => {
+                    summary.property_held += 1;
+                    summary.held_cases = Some(match summary.held_cases {
+                        Some((fewest, most)) => (fewest.min(*cases), most.max(*cases)),
+                        None => (*cases, *cases),
+                    });
+                }
+                Some(PropertyTest::Failed { .. }) => summary.property_failed += 1,
+                Some(PropertyTest::NotRun { .. }) => summary.property_not_run += 1,
+                None => {}
+            }
         }
         summary
     }
@@ -290,7 +342,7 @@ impl Summary {
         };
         format!(
             "structural: total over {}{holes}{}; types gradual, {} of {} expressions \
-             typed{}; {}; {}",
+             typed{}; {}; {}{}",
             counted(self.functions, "function"),
             except(self.left_to_run_time + self.unchecked_matches),
             self.typed,
@@ -298,6 +350,29 @@ impl Summary {
             not_held(self.types_not_held),
             arithmetic_line(self.arithmetic),
             deep_line(self.deep),
+            self.property_line(),
+        )
+    }
+
+    /// What property tests found, as the summary ends: nothing where none ran.
+    fn property_line(&self) -> String {
+        if self.property_held + self.property_failed + self.property_not_run == 0 {
+            return String::new();
+        }
+        let held = match (self.property_held, self.held_cases) {
+            (0, _) | (_, None) => "0 held".to_string(),
+            (held, Some((fewest, most))) if fewest == most => {
+                format!("{held} held at {}", counted(fewest as usize, "case"))
+            }
+            (held, Some((fewest, most))) => format!("{held} held at {fewest} to {most} cases"),
+        };
+        let not_run = match self.property_not_run {
+            0 => String::new(),
+            n => format!(", {n} not run"),
+        };
+        format!(
+            "; property tests: {held}, {} failed{not_run}",
+            self.property_failed
         )
     }
 }
@@ -339,7 +414,7 @@ fn deep_line(n: usize) -> String {
     if n == 0 {
         "deep: none stated".to_string()
     } else {
-        format!("deep: {n} stated, 0 property-tested")
+        format!("deep: {n} stated")
     }
 }
 
@@ -376,6 +451,7 @@ fn definition(item: &Item, checked: &Checked) -> Option<Definition> {
             typed: None,
             handler_arms: 0,
             contracts: Vec::new(),
+            tested: None,
         });
     };
     let contracts = contracts(sig);
@@ -394,6 +470,7 @@ fn definition(item: &Item, checked: &Checked) -> Option<Definition> {
             typed: None,
             handler_arms: 0,
             contracts,
+            tested: None,
         });
     };
     let mut handler_arms = 0;
@@ -432,6 +509,7 @@ fn definition(item: &Item, checked: &Checked) -> Option<Definition> {
         typed,
         handler_arms,
         contracts,
+        tested: None,
     })
 }
 

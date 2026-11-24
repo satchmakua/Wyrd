@@ -226,8 +226,10 @@ pub fn admit_report(admit: &Admit, json: bool) -> Admitted {
         return Admitted::refused(refusal(admit, json, what, &diagnostics, &candidate));
     }
     let changes = changes(admit, &before.module, &after.module, &log);
-    // Each definition is recorded with the obligations the checker held it to (M25).
-    let report = wyrd_check::obligations::report(&after.module, &checked);
+    // Each definition is recorded with the obligations the checker held it to (M25), and
+    // what property tests found of its contract (M27).
+    let mut report = wyrd_check::obligations::report(&after.module, &checked);
+    crate::property::attach(&mut report, &after.module);
     accepted(
         admit,
         log,

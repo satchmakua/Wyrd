@@ -29,6 +29,7 @@ fn stdout(out: &Output) -> String {
 const PROGRAMS: &[&str] = &[
     "examples/actors.wy",
     "examples/broker.wy",
+    "examples/contracts.wy",
     "examples/dedupe.wy",
     "examples/delegate.wy",
     "examples/dice.wy",

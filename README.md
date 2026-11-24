@@ -138,6 +138,11 @@ proved ([ADR-0026](docs/adr/0026-the-obligation-report.md)). Then exhaustiveness
 a `match` covers every value it can be given, or the checker names each missing case
 and repairs it with an arm whose body is a hole (`???`, now an expression), and a `let`
 may declare its type ([ADR-0027](docs/adr/0027-exhaustiveness-and-typed-let.md)).
+Then property tests for contracts (M27): `wyrd test` runs each function that states a
+`requires` or an `ensures` on generated inputs its `requires` admits, checks its `ensures`,
+and shrinks a failure to a smallest counterexample. A contract that held is reported at
+the inputs it held at, never as proved
+([ADR-0028](docs/adr/0028-property-tests-for-contracts.md)).
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -170,6 +175,7 @@ cargo run -q --bin wyrd -- run    examples/actors.wy --grant fs.read=examples/da
 cargo run -q --bin wyrd -- elaborate examples/delegate.wy     # the grant context, written out as arguments
 cargo run -q --bin wyrd -- check  examples/capability.wy      # every diagnostic, each with a repair
 cargo run -q --bin wyrd -- verify examples/forecast.wy        # each obligation at its grade, and what is left to the run
+cargo run -q --bin wyrd -- test   examples/contracts.wy       # each contract on generated inputs, a failure shrunk
 cargo run -q --bin wyrd -- tokens examples/forecast.wy         # lex the canonical example
 cargo run -q --bin wyrd -- parse  examples/forecast.wy         # parse it to a module AST
 cargo run -q --bin wyrd -- fmt    examples/forecast.wy         # render the canonical form (§6.1)
@@ -202,7 +208,8 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
-| `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, and each contract with the tier that could discharge it. Nothing is called proved; exits 1 only if the checker rejects the program |
+| `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
+| `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
@@ -230,7 +237,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (693 passing) |
+| `cargo test --all` | Run the tests (704 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -924,6 +931,42 @@ enum's cases is left to the run, and `wyrd verify` names it.
 
 A `let` or `var` may declare its type: `var best: Point = points.get(0).unwrap()`. The
 value is held to it where the checker sees both sides, as a parameter's is.
+
+### Contracts, tested
+
+```bash
+wyrd test examples/contracts.wy
+```
+
+A function can say what it needs and what it gives back:
+
+```wyrd
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{ … }
+```
+
+`wyrd test` runs each function that states a contract on inputs generated from its
+parameters' types ([ADR-0028](docs/adr/0028-property-tests-for-contracts.md)). It keeps
+the inputs the `requires` admits, and checks each `ensures` on what the call gives back,
+with `result` bound. A call that stops on an admitted input fails too. The inputs come
+from a seeded generator, so the same seed draws the same ones on any machine; they
+include the largest and smallest numbers, where arithmetic overflows. A failure is
+shrunk to the smallest input found that still fails:
+
+```
+4:1  fn total
+    ensures  result >= 0
+  FAILED after holding at 4 inputs, at xs = [-1]
+  `ensures result >= 0` does not hold: the call gave back -1
+  (the smallest input found that still fails, after 3 smaller ones)
+```
+
+Only functions that perform no effects are run, and each one that is not run is
+reported with why. `wyrd verify` runs the same tests, and `wyrd admit` records what they
+found with the change. A contract that held is reported as holding at the inputs it was
+run on: tested, not proved.
 
 ### Can a model write Wyrd? (G1)
 

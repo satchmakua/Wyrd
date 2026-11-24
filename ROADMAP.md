@@ -1836,19 +1836,89 @@ T0, the cheap tier that is always on, and G3 is measured against it.
     type.
   - Exhaustiveness says each value has an arm, not that the arm is right.
 
+- [x] **M27 — Property tests for contracts (the deep tier).** `wyrd test` runs each
+  function that states a contract on generated inputs its `requires` admits, checks its
+  `ensures` on what it gives back, and shrinks a failure to a smallest counterexample.
+  The report says what was tested, at how many inputs, and what failed, never "proved".
+  - **What is run**: a function with a `requires` or an `ensures`, a body, and an empty
+    effect row. Effects, holes, untyped parameters, and types that cannot be generated
+    (capabilities, principals, another module's) are reported as not run, with why.
+  - **Inputs** from the declared types: `Int`, `Float`, `Bool`, `Str`, `Unit`, lists,
+    maps, options, results, and the module's structs and enums, recursive ones
+    included. Sizes grow with the inputs drawn. One draw in twenty is an edge (0, ±1,
+    the largest and smallest `Int`). The generator is seeded and portable, with one seed
+    per function (`--seed`, `--cases`).
+  - **A case**: the `requires`, in order (the first `false` turns the input away); the
+    call; then the `ensures`, with `result` bound. It fails when an `ensures` is
+    `false`, when the call stops on an admitted input, or when a clause stops.
+  - **Shrinking**, greedy: toward zero, shorter, `None`, an earlier case, field by
+    field.
+  - **Faces**: `wyrd test` (`wyrd.test.v0`; exits 1 on a failure); `wyrd verify` runs
+    the same tests and reports each function's, ending its summary `property tests: N
+    held at K cases, F failed, U not run`; `wyrd admit` records each definition's
+    result. A failure is recorded, not refused.
+  - No diagnostic changes, and no run evaluates a contract, so the sixth G1 journal
+    still replays and no measurement is needed.
+
+  **Test:**
+  - A contract that holds is reported at the inputs it held at. A wrong `ensures` is
+    shown at a smallest counterexample, with what the call gave back. A call that
+    overflows on an admitted input fails. A `requires` keeps inputs it does not admit
+    away. Records, enums, options, and maps are generated and shrunk. What is not run
+    says why. The same seed gives the same report.
+  - An example program's contracts hold through the binary, and `verify` and `admit`
+    carry the results.
+  - The JSON round-trips through `serde_json`.
+
+  **How it is built** ([ADR-0028](docs/adr/0028-property-tests-for-contracts.md)):
+  - `crates/wyrd-eval/src/property.rs`: `test_module` runs on a sized thread, with one
+    `Tester` a function. `case()` builds an interpreter with nothing granted and an
+    empty effect bound, and `Interpreter::clause` evaluates a clause with the
+    parameters and `result` bound. `Types` holds what can be generated, what is smallest,
+    and what shrinks to what.
+  - `crates/wyrd-check/src/obligations.rs`: `PropertyTest` and `Definition.tested`,
+    which the caller fills in, since the checker runs nothing.
+  - `crates/wyrd-cli/src/property.rs`: `wyrd test`, and `attach`, which writes the
+    results into `verify`'s and `admit`'s report.
+
+  **Shown** (2026-11-24):
+  - `crates/wyrd-eval/src/property.rs` (7 tests):
+    - `clamp` holds at 100 inputs.
+    - A sum promised never negative fails at `[-1]`.
+    - A magnitude overflows at the smallest `Int` (`W3006`).
+    - `requires d > 0` keeps a division whole.
+    - A record holding an option of a recursive enum and a map shrinks to
+      `Labelled { label: "", shape: Some(Shape.Square(0)), counts: {} }`.
+    - Five kinds of function are not run, each with why.
+    - The same seed gives the same outcome, and another seed the same shrunk
+      counterexample.
+  - `crates/wyrd-cli/tests/property.rs` (4 tests), through the binary:
+    - `examples/contracts.wy`: six contracts hold at 100 inputs, and `roll` is not run.
+      The same JSON comes back byte for byte, and seed 7 at 300 inputs holds too.
+    - The broken fixture exits 1 at `xs = [-1]`, and at the smallest `Int` with `W3006`.
+    - A program the checker rejects is not run.
+    - `verify` ends its summary `property tests: 6 held at 100 cases, 0 failed, 1 not
+      run`.
+    - `admit` records `property-tested: failed at xs = [-1]`.
+  - The sixth G1 journal still replays, as the same 622 interactions.
+
+  **What it is not:**
+  - Tested, not proved.
+  - Generation is uniform in size, with no coverage guidance. Floats are thousandths and
+    a few edges, never NaN or infinite.
+  - `requires` is assumed, not checked at call sites.
+  - No `old(…)` and no `implies`.
+  - A contract over effects is not run.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
-  1. **M27 — Property tests for contracts (the deep tier).** `wyrd test` generates
-     inputs a function's `requires` admits, checks its `ensures`, and shrinks what fails
-     to a smallest counterexample. The report says `deep: N property-tested at K cases,
-     0 failures`, never more.
-  2. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
+  1. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
      code hashes, principals, grants and their use, model calls, and each interaction
      as an argument hash and a result hash. It is enough for `why`, not for replay. G3
      is measured against it on an I/O-bound agent workload: Reeve's.
-  3. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
+  2. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes
      of the active policies go in every journal entry.
-  4. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
+  3. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
      report rendered before anything runs (§16.1). The gate is measured: structural
      checks total across the standard library, and T0's overhead within budget.
 

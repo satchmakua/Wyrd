@@ -357,7 +357,9 @@ fn format_statement_expr(expr: &Expr, ctx: Ctx) -> String {
 
 // --- Types ----------------------------------------------------------------------
 
-fn format_type(ty: &Type) -> String {
+/// Render a type as it is written: what a report names a parameter's type with.
+#[must_use]
+pub fn format_type(ty: &Type) -> String {
     match ty {
         Type::Named { path, args, .. } => {
             if args.is_empty() {

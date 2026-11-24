@@ -17,6 +17,8 @@
 //! - `wyrd check   <file>` — every diagnostic, each with its repair (§6.3).
 //! - `wyrd verify  <file>` — the obligation report: each class at its grade, and every
 //!   check left to the run (§11.1).
+//! - `wyrd test    <file>` — property tests of each contract: inputs its `requires`
+//!   admits, its `ensures` checked, a failure shrunk to a smallest counterexample.
 //! - `wyrd run     <file>` — run it, with the authority `--grant` gives it and no
 //!   more (§9.4), as the principal `--as` names (§9.5); effects go to installed
 //!   handlers (§9.3). `--record` journals it. A run that called a model says what its
@@ -39,6 +41,7 @@ mod component;
 mod durable;
 mod journal;
 mod preview;
+mod property;
 mod session;
 mod spend;
 mod store;
@@ -47,6 +50,7 @@ mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
 pub use preview::{execute_report, execution_credentials};
+pub use property::test_report;
 pub use session::{session_command, SessionArgs};
 pub use spend::ModelUse;
 pub use store::{admit_report, authors_report, Admit, Admitted};
@@ -71,7 +75,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26); next: property tests for contracts (M27)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27); next: the T0 Ledger (M28)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -136,6 +140,20 @@ pub enum Command {
     Verify {
         /// Path to a `.wy` file.
         file: String,
+    },
+    /// Property-test a `.wy` file's contracts (§11.1's deep tier): each function that
+    /// states a `requires` or an `ensures` is run on generated inputs its `requires`
+    /// admits, each `ensures` is checked on what it gave back, and a failure is shrunk to
+    /// a smallest counterexample. Exits 1 when a contract fails.
+    Test {
+        /// Path to a `.wy` file.
+        file: String,
+        /// How many inputs each contract is tested at.
+        #[arg(long, default_value_t = wyrd_eval::property::DEFAULT_CASES)]
+        cases: u32,
+        /// The seed inputs are drawn from: the same seed draws the same inputs.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
     },
     /// Compile a `.wy` file's integer core to native code with Cranelift (§16.2), and
     /// say which functions compiled and, for each that did not, why.
@@ -831,6 +849,11 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Effects { file } => on_source(file, cli.json, effects_report),
         Command::Check { file } => on_source(file, cli.json, check_report),
         Command::Verify { file } => on_source(file, cli.json, obligations_report),
+        Command::Test { file, cases, seed } => {
+            let source =
+                std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+            Ok(test_report(file, &source, *cases, *seed, cli.json))
+        }
         Command::Build { file } => on_source(file, cli.json, build_report),
     }
 }

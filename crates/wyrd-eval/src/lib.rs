@@ -30,6 +30,7 @@ pub mod grants;
 pub mod host;
 mod ops;
 pub mod outcome;
+pub mod property;
 pub mod pure;
 mod repair;
 mod stdlib;

@@ -1,0 +1,95 @@
+// contracts: functions that say what they need (`requires`) and what they give back
+// (`ensures`), and the property tests that hold them to it (M27).
+//
+//     wyrd test examples/contracts.wy
+//     wyrd verify examples/contracts.wy
+//
+// `wyrd test` runs each function on inputs generated from its parameters' types, keeps
+// those its `requires` admits, and checks its `ensures` on what it gives back. A
+// contract that holds is reported at the inputs it held at: tested, not proved. `roll`
+// draws randomness, so it is not run, and the report says why.
+
+module examples.contracts
+
+struct Reading { site: Str, value: Int }
+
+enum Light { Red, Amber, Green }
+
+// A value kept within a range: never below it, never above it.
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+    requires lo <= hi
+    ensures result >= lo && result <= hi
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+// The reading with the highest value: no reading is higher.
+fn hottest(readings: List[Reading]) -> Reading
+    requires !readings.is_empty()
+    ensures readings.filter(fn(r) { r.value > result.value }).is_empty()
+{
+    var best = readings.get(0).unwrap()
+    for r in readings {
+        if r.value > best.value {
+            best = r
+        }
+    }
+    best
+}
+
+// How often each word appears: never more words counted than were given.
+fn tally(words: List[Str]) -> Map[Str, Int]
+    ensures result.len() <= words.len()
+{
+    var counts = Map.new()
+    for w in words {
+        counts.set(w, counts.get_or(w, 0) + 1)
+    }
+    counts
+}
+
+// The first number, or the fallback for an empty list: one the list holds, if any.
+fn first_or(xs: List[Int], fallback: Int) -> Int
+    ensures xs.is_empty() || xs.contains(result)
+{
+    match xs.first() {
+        Some(x) -> x,
+        None -> fallback,
+    }
+}
+
+// The light after this one: never the same.
+fn next(light: Light) -> Light
+    ensures result != light
+{
+    match light {
+        Light.Red -> Light.Green,
+        Light.Green -> Light.Amber,
+        Light.Amber -> Light.Red,
+    }
+}
+
+// Text without the space around it: never longer.
+fn trimmed(text: Str) -> Str
+    ensures result.len() <= text.len()
+{
+    text.trim()
+}
+
+// A roll of a die: between one and its sides. It draws randomness, so it is not run.
+fn roll(sides: Int) -> Int uses { random }
+    requires sides > 0
+    ensures result >= 1 && result <= sides
+{
+    random.next_int(sides) + 1
+}
+
+fn main() -> Int {
+    clamp(first_or([42, 7], 0), 0, 10)
+}

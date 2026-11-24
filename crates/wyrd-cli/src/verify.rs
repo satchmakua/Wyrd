@@ -1,7 +1,8 @@
 //! `wyrd verify <file>` (M25): the obligation report (§11.1). For each definition, each
 //! structural class at the grade the checker holds it, with every site it leaves to the
-//! run, and each contract clause with the tier that could discharge it. A program the
-//! checker rejects is not verified: its diagnostics come first.
+//! run, each contract clause with the tier that could discharge it, and what property
+//! tests found of each contract (M27, `wyrd test`). A program the checker rejects is not
+//! verified: its diagnostics come first.
 //!
 //! Nothing it prints is called proved. A report with sites left to the run is still a
 //! report, and the command exits 0; it exits 1 only when the program is rejected.
@@ -9,7 +10,9 @@
 use std::fmt::Write as _;
 
 use serde_json::{json, Value};
-use wyrd_check::obligations::{self, Class, Definition, Grade, Held, Report, Tier, ABSENT};
+use wyrd_check::obligations::{
+    self, Class, Definition, Grade, Held, PropertyTest, Report, Tier, ABSENT,
+};
 use wyrd_check::{check_module, EffectSource};
 use wyrd_syntax::parse;
 
@@ -53,7 +56,8 @@ pub fn obligations_report(path: &str, source: &str, json: bool) -> (String, bool
         );
         return (out, true);
     };
-    let report = obligations::report(&parsed.module, &checked);
+    let mut report = obligations::report(&parsed.module, &checked);
+    crate::property::attach(&mut report, &parsed.module);
     if json {
         (report_json(path, source, &report).to_string(), false)
     } else {
@@ -160,8 +164,18 @@ fn definition_json(source: &str, definition: &Definition) -> Value {
         })),
         "handler_arms": definition.handler_arms,
         "contracts": contracts,
+        "property_test": definition.tested.as_ref().map(property_json),
         "summary": definition.line(),
     })
+}
+
+/// What property tests found of a function's contract, as JSON gives it.
+fn property_json(tested: &PropertyTest) -> Value {
+    match tested {
+        PropertyTest::Held { cases } => json!({ "status": "held", "cases": cases }),
+        PropertyTest::Failed { at, how } => json!({ "status": "failed", "at": at, "how": how }),
+        PropertyTest::NotRun { why } => json!({ "status": "not_run", "why": why }),
+    }
 }
 
 fn report_json(path: &str, source: &str, report: &Report) -> Value {
@@ -189,7 +203,9 @@ fn report_json(path: &str, source: &str, report: &Report) -> Value {
             "arithmetic": summary.arithmetic,
             "deep": summary.deep,
             "discharged": 0,
-            "property_tested": 0,
+            "property_tested": summary.property_held,
+            "property_failed": summary.property_failed,
+            "property_not_run": summary.property_not_run,
             "line": summary.line(),
         },
     })
@@ -262,13 +278,36 @@ fn function_text(out: &mut String, source: &str, definition: &Definition) {
     for contract in &definition.contracts {
         let status = match contract.tier {
             Tier::Arithmetic => "arithmetic: stated, not discharged",
-            Tier::Deep => "deep: stated, not property-tested",
+            Tier::Deep => "deep: stated",
         };
         let _ = writeln!(
             out,
             "  {:<16} {}   {status}",
             contract.clause, contract.text
         );
+    }
+    match &definition.tested {
+        None => {}
+        Some(PropertyTest::Held { cases }) => {
+            let admitted = if definition.contracts.iter().any(|c| c.clause == "requires") {
+                " its `requires` admits"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "  {:<16} held at {}{admitted} (`wyrd test`)",
+                "property tests",
+                counted(*cases as usize, "input")
+            );
+        }
+        Some(PropertyTest::Failed { at, how }) => {
+            let _ = writeln!(out, "  {:<16} FAILED at {at}", "property tests");
+            let _ = writeln!(out, "  {:<16} {how}", "");
+        }
+        Some(PropertyTest::NotRun { why }) => {
+            let _ = writeln!(out, "  {:<16} not run: {why}", "property tests");
+        }
     }
 }
 
@@ -342,11 +381,29 @@ fn report_text(path: &str, source: &str, report: &Report) -> String {
         "arithmetic   {} stated, 0 discharged (no solver yet)",
         summary.arithmetic
     );
-    let _ = writeln!(
-        out,
-        "deep         {} stated, 0 property-tested (no property tests yet)",
-        summary.deep
-    );
+    let _ = writeln!(out, "deep         {} stated", summary.deep);
+    let tested = summary.property_held + summary.property_failed + summary.property_not_run;
+    if tested > 0 {
+        let held = match summary.held_cases {
+            Some((fewest, most)) if fewest == most => format!(
+                "{} held at {}",
+                summary.property_held,
+                counted(fewest as usize, "input")
+            ),
+            Some((fewest, most)) => format!(
+                "{} held at {fewest} to {most} inputs",
+                summary.property_held
+            ),
+            None => "0 held".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "property     {} with a contract: {held}, {} failed, {} not run (`wyrd test`)",
+            counted(tested, "function"),
+            summary.property_failed,
+            summary.property_not_run
+        );
+    }
     if summary.arithmetic + summary.deep > 0 {
         let _ = writeln!(
             out,
