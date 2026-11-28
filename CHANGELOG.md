@@ -68,10 +68,16 @@ is in an [ADR](docs/adr).
 
 `wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
 `verify`, `test`, `admit`, `authors`, `replay`, `why`, `journal verify|show|redact`,
-`durable resume`, `session`, `bench`, `hash`, `tokens`, `parse`, and `version`. Each
-has a `--json` face with a versioned schema, tested by round-tripping it. `wyrd fmt`
+`durable resume`, `session`, `lsp`, `bench`, `hash`, `tokens`, `parse`, and `version`.
+Each has a `--json` face with a versioned schema, tested by round-tripping it, except
+`lsp`, whose interface is the protocol it speaks. `wyrd fmt`
 keeps every comment: comments stay beside the tree and are woven back into the
-canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030).
+canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030);
+`--write` writes the result back to the file.
+
+`wyrd lsp` serves an editor over the Language Server Protocol: `check`'s diagnostics as
+the code changes, each repair as a quick fix, formatting, and an outline.
+`editors/vscode` highlights Wyrd in VS Code (M28.7, ADR-0031).
 
 ### Reeve
 

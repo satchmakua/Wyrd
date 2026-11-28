@@ -192,49 +192,54 @@ pub enum TokenKind {
     Eof,
 }
 
+/// Every keyword, with the token it is: the table the lexer reads, and the words an
+/// editor's grammar has to highlight (`editors/vscode`, held to this by a test).
+pub const KEYWORDS: &[(&str, TokenKind)] = &[
+    ("module", TokenKind::Module),
+    ("use", TokenKind::Use),
+    ("fn", TokenKind::Fn),
+    ("struct", TokenKind::Struct),
+    ("enum", TokenKind::Enum),
+    ("trait", TokenKind::Trait),
+    ("let", TokenKind::Let),
+    ("var", TokenKind::Var),
+    ("mut", TokenKind::Mut),
+    ("pub", TokenKind::Pub),
+    ("match", TokenKind::Match),
+    ("uses", TokenKind::Uses),
+    ("requires", TokenKind::Requires),
+    ("ensures", TokenKind::Ensures),
+    ("invariant", TokenKind::Invariant),
+    ("effect", TokenKind::Effect),
+    ("capability", TokenKind::Capability),
+    ("handle", TokenKind::Handle),
+    ("resume", TokenKind::Resume),
+    ("grant", TokenKind::Grant),
+    ("as", TokenKind::As),
+    ("in", TokenKind::In),
+    ("durable", TokenKind::Durable),
+    ("policy", TokenKind::Policy),
+    ("return", TokenKind::Return),
+    ("if", TokenKind::If),
+    ("else", TokenKind::Else),
+    ("while", TokenKind::While),
+    ("for", TokenKind::For),
+    ("break", TokenKind::Break),
+    ("continue", TokenKind::Continue),
+    ("unsafe", TokenKind::Unsafe),
+    ("true", TokenKind::True),
+    ("false", TokenKind::False),
+];
+
 impl TokenKind {
     /// Classify an identifier-shaped lexeme as a keyword, or `None` if it is a
     /// plain identifier.
     #[must_use]
     pub fn keyword(lexeme: &str) -> Option<TokenKind> {
-        let kw = match lexeme {
-            "module" => TokenKind::Module,
-            "use" => TokenKind::Use,
-            "fn" => TokenKind::Fn,
-            "struct" => TokenKind::Struct,
-            "enum" => TokenKind::Enum,
-            "trait" => TokenKind::Trait,
-            "let" => TokenKind::Let,
-            "var" => TokenKind::Var,
-            "mut" => TokenKind::Mut,
-            "pub" => TokenKind::Pub,
-            "match" => TokenKind::Match,
-            "uses" => TokenKind::Uses,
-            "requires" => TokenKind::Requires,
-            "ensures" => TokenKind::Ensures,
-            "invariant" => TokenKind::Invariant,
-            "effect" => TokenKind::Effect,
-            "capability" => TokenKind::Capability,
-            "handle" => TokenKind::Handle,
-            "resume" => TokenKind::Resume,
-            "grant" => TokenKind::Grant,
-            "as" => TokenKind::As,
-            "in" => TokenKind::In,
-            "durable" => TokenKind::Durable,
-            "policy" => TokenKind::Policy,
-            "return" => TokenKind::Return,
-            "if" => TokenKind::If,
-            "else" => TokenKind::Else,
-            "while" => TokenKind::While,
-            "for" => TokenKind::For,
-            "break" => TokenKind::Break,
-            "continue" => TokenKind::Continue,
-            "unsafe" => TokenKind::Unsafe,
-            "true" => TokenKind::True,
-            "false" => TokenKind::False,
-            _ => return None,
-        };
-        Some(kw)
+        KEYWORDS
+            .iter()
+            .find(|(word, _)| *word == lexeme)
+            .map(|(_, kind)| kind.clone())
     }
 
     /// A short, stable label for this kind — used in `--json` output and tests.

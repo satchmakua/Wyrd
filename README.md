@@ -81,12 +81,15 @@ cargo build --release -p wyrd-cli
 WYRD="$PWD/target/release/wyrd" sh examples/flagship/flagship.sh   # the demonstration above, end to end
 ```
 
-A release carries archives for Linux and Windows on x86-64, with `wyrd`, `reeve`, and the
-examples: unpack one and run the same commands with `./wyrd`. The Python SDK installs
+A release carries archives for Linux and Windows on x86-64, with `wyrd`, `reeve`, the
+examples, and the editor support: unpack one and run the same commands with `./wyrd`. The Python SDK installs
 with pip from [`sdk/python`](sdk/python/README.md) (package `wyrd-weft`), and finds
 `wyrd` through `WYRD` or on `PATH`.
 
-The **[guide](docs/guide.md)** covers every command and every part of the runtime.
+In an editor, `wyrd lsp` shows the checker's diagnostics as the code is written and
+applies each repair as a quick fix; [`editors/`](editors/README.md) has highlighting for
+VS Code and the settings for Neovim and Helix. The **[guide](docs/guide.md)** covers
+every command and every part of the runtime.
 
 ## A taste of the language
 

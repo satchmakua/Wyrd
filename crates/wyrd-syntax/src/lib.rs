@@ -28,5 +28,5 @@ pub use erase::{definition_hash, erase_locals};
 pub use format::{format_item, format_module, format_source};
 pub use lexer::{comments, lex, Comment, Lexed};
 pub use parser::{parse, Parsed};
-pub use token::{LineCol, Span, Token, TokenKind};
+pub use token::{LineCol, Span, Token, TokenKind, KEYWORDS};
 pub use wyrd_store::ContentHash;

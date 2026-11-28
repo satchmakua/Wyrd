@@ -5,7 +5,7 @@
     python -I scripts/package.py notes <version>
 
 `archive` puts the release builds of `wyrd` and `reeve` (target/release), with the
-README, the changelog, the license and notice, and the examples, into
+README, the changelog, the license and notice, the examples, and the editor support, into
 wyrd-<version>-<target>.zip for Windows and wyrd-<version>-<target>.tar.gz elsewhere,
 each beside a .sha256 file. `component` does the same for the WebAssembly component
 (`wyrd run --component`), built for wasm32-unknown-unknown. `notes` prints the
@@ -45,8 +45,9 @@ def sha256(path: Path) -> Path:
     return beside
 
 
-def examples() -> list[Path]:
-    return sorted(p for p in (ROOT / "examples").rglob("*") if p.is_file())
+def tree(name: str) -> list[Path]:
+    """Every file beneath a directory of the repository, in order."""
+    return sorted(p for p in (ROOT / name).rglob("*") if p.is_file())
 
 
 def archive(target: str, out: Path) -> Path:
@@ -59,7 +60,8 @@ def archive(target: str, out: Path) -> Path:
     name = f"wyrd-{version()}-{target}"
     entries = [(binary, binary.name) for binary in binaries]
     entries += [(ROOT / f, f) for f in FILES]
-    entries += [(p, p.relative_to(ROOT).as_posix()) for p in examples()]
+    for directory in ("examples", "editors"):
+        entries += [(p, p.relative_to(ROOT).as_posix()) for p in tree(directory)]
     out.mkdir(parents=True, exist_ok=True)
     if windows:
         path = out / f"{name}.zip"

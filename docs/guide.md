@@ -63,7 +63,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- version` | Print version and current phase |
 | `cargo run --bin wyrd -- tokens <file>` | Tokenize a `.wy` source file |
 | `cargo run --bin wyrd -- parse <file>` | Parse a `.wy` file to a module AST |
-| `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form |
+| `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form, its comments kept; `--write` writes it back to the file |
 | `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
@@ -85,6 +85,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
+| `cargo run --bin wyrd -- lsp` | Serve an editor over the Language Server Protocol: `check`'s diagnostics as the code changes, each repair as a quick fix, formatting, and an outline ([editors](../editors/README.md)) |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
 | `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations: functions declared `= ???`, and `???` in a body with the case it stands for and the type a fill gives back |
@@ -100,6 +101,17 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo test --all` | Run the tests (715 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
+
+### In an editor
+
+`wyrd lsp` speaks the Language Server Protocol on standard input and output, so an editor
+shows each diagnostic `wyrd check` would give, where it would give it, as the code is
+written, and applies the diagnostic's repair as a quick fix. It also formats a document
+in canonical form, with its comments, and outlines its definitions
+([ADR-0031](../docs/adr/0031-editor-support.md)). [`editors/`](../editors/README.md) has
+highlighting for VS Code, a grammar whose keywords a test holds to the lexer's, and the
+settings for Neovim and Helix. VS Code reaches a language server through an extension of
+its own, which is not there yet, so in VS Code the grammar gives highlighting only.
 
 ### What a run may touch
 

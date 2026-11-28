@@ -2101,6 +2101,55 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   lines inside blocks are not kept; there are no block comments; `wyrd elaborate`
   renders the tree alone.
 
+- [x] **M28.7 — Editor support: `wyrd lsp`, a grammar, and `fmt --write`.** Phase 0
+  listed an LSP skeleton, and it was never built.
+  - **`wyrd lsp`** speaks the Language Server Protocol (3.17) on standard input and
+    output, with the text synced in full. Each document is checked as `wyrd check`
+    checks a file (`diagnostics_of`), and its diagnostics are published with code,
+    severity, and the repair named in the message. `textDocument/codeAction` answers
+    each repair as a `quickfix`, with the repair's own edit. `textDocument/formatting`
+    gives the canonical form, comments kept, as one edit. `textDocument/documentSymbol`
+    gives an outline.
+  - **The protocol's rules:** columns in UTF-16; a request before `initialize` is
+    refused (`-32002`), one after `shutdown` too (`-32600`), and an unknown method gets
+    `-32601`. `exit` ends with 0 after `shutdown`, and with 1 without one.
+  - **`editors/vscode`:** a TextMate grammar, a language configuration, and a manifest,
+    with no code. The lexer's keywords are now a table, `KEYWORDS`, which the grammar's
+    keywords must equal. `editors/README.md` gives the settings for Neovim and Helix.
+    The release archives carry `editors/`.
+  - **`wyrd fmt --write`** writes the canonical form back to the file and leaves one
+    that does not parse untouched; `wyrd.fmt.v0` gains `written`.
+
+  **Test:**
+  - Driven over the binary's standard input and output, as an editor drives it:
+    - `initialize` gives the capabilities.
+    - Opening a program with `let mut` publishes `W0104` at line 2, columns 4 to 11,
+      with its repair named in the message.
+    - The code action at that range is the repair, and applied, the program checks
+      clean: the next publish is empty.
+    - Formatting gives `format_source`'s text, comments kept, and nothing once the
+      text is canonical.
+    - The outline names the function, `hover` is refused as not served, and closing
+      the document clears its diagnostics.
+  - A column after `😀` is counted in UTF-16.
+  - A request before `initialize` is refused, and `exit` without `shutdown` gives 1.
+  - The grammar's keywords equal the lexer's, and with one removed the test fails. The
+    manifest's files exist, and its version is the toolchain's.
+  - `fmt --write` writes the canonical form with its comments, and a second run writes
+    nothing and says so. A file that does not parse is left as it is.
+
+  **How it is built** ([ADR-0031](docs/adr/0031-editor-support.md)):
+  - `crates/wyrd-cli/src/lsp.rs`: `serve`, `Server`, and `Document`, by hand over
+    `serde_json`.
+  - `lib.rs`: `diagnostics_of`, shared with `check_report`, `Command::Lsp`, and
+    `fmt_command`.
+  - `crates/wyrd-syntax/src/token.rs`: `KEYWORDS`.
+  - `editors/`.
+
+  **What it is not:** no hover, completion, go-to-definition, or rename; no VS Code
+  language client, so in VS Code the grammar gives highlighting only; the Neovim and
+  Helix settings are untried here; one document at a time.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
   1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes

@@ -1,0 +1,33 @@
+{
+  "name": "wyrd",
+  "displayName": "Wyrd",
+  "description": "Highlighting, brackets, and comments for Wyrd (.wy) programs.",
+  "version": "0.1.0",
+  "publisher": "satchmakua",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/satchmakua/Wyrd"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "wyrd",
+        "aliases": ["Wyrd", "wyrd"],
+        "extensions": [".wy"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "wyrd",
+        "scopeName": "source.wyrd",
+        "path": "./syntaxes/wyrd.tmLanguage.json"
+      }
+    ]
+  }
+}

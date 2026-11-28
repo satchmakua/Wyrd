@@ -41,6 +41,7 @@ mod component;
 mod durable;
 mod journal;
 mod ledger;
+mod lsp;
 mod preview;
 mod property;
 mod session;
@@ -106,10 +107,14 @@ pub enum Command {
         /// Path to a `.wy` file.
         file: String,
     },
-    /// Render a `.wy` file in canonical form (§6.1).
+    /// Render a `.wy` file in canonical form (§6.1), its comments kept (ADR-0030).
     Fmt {
         /// Path to a `.wy` file.
         file: String,
+        /// Write the canonical form back to the file, rather than print it. A file that
+        /// does not parse is left as it is.
+        #[arg(long)]
+        write: bool,
     },
     /// Print a program as it runs: each grant context written out as the explicit
     /// arguments it stands for (§9.4).
@@ -171,6 +176,10 @@ pub enum Command {
     /// output (`wyrd.session.v0`): its calls brokered under the grants given, and
     /// journaled or replayed at call granularity (§15.4).
     Session(SessionArgs),
+    /// Serve an editor over the Language Server Protocol, on standard input and output:
+    /// `wyrd check`'s diagnostics as the code is written, each repair as a quick fix,
+    /// formatting in canonical form, and an outline of the module's definitions.
+    Lsp,
     /// Run a recorded run again, offline, answering every interaction from its
     /// journal, and say where it parts from the record if it does (§13.1).
     Replay {
@@ -594,6 +603,60 @@ fn on_source(
     Ok((report, i32::from(failed)))
 }
 
+/// What `wyrd check` reports of a source: the parser's diagnostics and, when the parse
+/// is whole, the checker's, in the order of where they are. The language server shows
+/// the same list (M28.7).
+pub(crate) fn diagnostics_of(source: &str) -> Vec<wyrd_syntax::Diagnostic> {
+    checked_diagnostics(source).0
+}
+
+/// The diagnostics, and what the checker made of the module if it ran.
+fn checked_diagnostics(
+    source: &str,
+) -> (Vec<wyrd_syntax::Diagnostic>, Option<wyrd_check::Checked>) {
+    let parsed = parse(source);
+    let mut diagnostics = parsed.diagnostics.clone();
+    let checked = parsed.is_whole().then(|| check_module(&parsed.module));
+    if let Some(checked) = &checked {
+        diagnostics.extend(checked.diagnostics.iter().cloned());
+    }
+    diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+    (diagnostics, checked)
+}
+
+/// `wyrd fmt`: the canonical form printed, or with `--write` written back to the file,
+/// comments kept (ADR-0030). A file that does not parse is reported, and not touched.
+fn fmt_command(file: &str, write: bool, json: bool) -> Result<(String, i32)> {
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let parsed = parse(&source);
+    if !write || parsed.has_errors() {
+        let (report, failed) = fmt_report(file, &source, json);
+        return Ok((report, i32::from(failed)));
+    }
+    let formatted = format_source(&parsed.module, &source);
+    let changed = formatted != source;
+    if changed {
+        std::fs::write(file, formatted.as_bytes()).with_context(|| format!("writing {file}"))?;
+    }
+    if json {
+        let value = serde_json::json!({
+            "schema": "wyrd.fmt.v0",
+            "file": file,
+            "formatted": formatted,
+            "changed": changed,
+            "written": changed,
+            "diagnostics": [],
+        });
+        return Ok((value.to_string(), 0));
+    }
+    let said = if changed {
+        format!("formatted {file}")
+    } else {
+        format!("{file}: already in canonical form")
+    };
+    Ok((said, 0))
+}
+
 /// `wyrd authors`.
 fn authors_command(
     module: &str,
@@ -816,7 +879,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         }
         Command::Tokens { file } => on_source(file, cli.json, tokens_report),
         Command::Parse { file } => on_source(file, cli.json, parse_report),
-        Command::Fmt { file } => on_source(file, cli.json, fmt_report),
+        Command::Fmt { file, write } => fmt_command(file, *write, cli.json),
         Command::Elaborate { file } => on_source(file, cli.json, elaborate_report),
         Command::Defs { file } => on_source(file, cli.json, defs_report),
         Command::Run(args) => run_command(args, cli.json),
@@ -825,6 +888,13 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             let code = session_command(args, &mut stdin.lock(), &mut stdout.lock())?;
+            Ok((String::new(), code))
+        }
+        Command::Lsp => {
+            // So does the language server: its output is the protocol's.
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            let code = lsp::serve(&mut stdin.lock(), &mut stdout.lock())?;
             Ok((String::new(), code))
         }
         Command::Replay {
@@ -915,13 +985,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
 /// Returns the report and whether any diagnostic was produced.
 #[must_use]
 pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
-    let parsed = parse(source);
-    let mut diagnostics = parsed.diagnostics.clone();
-    let checked = parsed.is_whole().then(|| check_module(&parsed.module));
-    if let Some(checked) = &checked {
-        diagnostics.extend(checked.diagnostics.iter().cloned());
-    }
-    diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+    let (diagnostics, checked) = checked_diagnostics(source);
     let with_repair = diagnostics.iter().filter(|d| d.repair.is_some()).count();
     let failed = !diagnostics.is_empty();
     // How much was typed, where the checker ran: (expressions, of them known).

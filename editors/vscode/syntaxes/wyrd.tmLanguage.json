@@ -1,0 +1,110 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Wyrd",
+  "scopeName": "source.wyrd",
+  "fileTypes": ["wy"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#hole" },
+    { "include": "#number" },
+    { "include": "#effect-row" },
+    { "include": "#function-definition" },
+    { "include": "#type-definition" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#type" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.wyrd",
+      "match": "//.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.wyrd",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.wyrd",
+          "match": "\\\\(?:[\"\\\\nrt0]|u\\{[0-9A-Fa-f]+\\})"
+        }
+      ]
+    },
+    "hole": {
+      "name": "keyword.other.hole.wyrd",
+      "match": "\\?\\?\\?"
+    },
+    "number": {
+      "name": "constant.numeric.wyrd",
+      "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?\\b"
+    },
+    "effect-row": {
+      "begin": "\\b(uses)\\s*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.uses.wyrd" },
+        "2": { "name": "punctuation.section.braces.begin.wyrd" }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.braces.end.wyrd" }
+      },
+      "patterns": [
+        {
+          "name": "entity.name.tag.effect.wyrd",
+          "match": "[a-z_][A-Za-z0-9_]*(?:\\.[a-z_][A-Za-z0-9_]*)*"
+        }
+      ]
+    },
+    "function-definition": {
+      "match": "\\b(fn)\\s+([a-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.function.wyrd" },
+        "2": { "name": "entity.name.function.wyrd" }
+      }
+    },
+    "type-definition": {
+      "match": "\\b(struct|enum|trait|capability|module)\\s+([A-Za-z_][A-Za-z0-9_.]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.type.wyrd" },
+        "2": { "name": "entity.name.type.wyrd" }
+      }
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.wyrd",
+          "match": "\\b(?:if|else|match|while|for|in|break|continue|return|handle|resume)\\b"
+        },
+        {
+          "name": "keyword.declaration.wyrd",
+          "match": "\\b(?:module|use|fn|struct|enum|trait|capability|effect|policy|let|var|mut|pub|durable|unsafe)\\b"
+        },
+        {
+          "name": "keyword.other.authority.wyrd",
+          "match": "\\b(?:uses|grant|as|requires|ensures|invariant)\\b"
+        }
+      ]
+    },
+    "constant": {
+      "name": "constant.language.boolean.wyrd",
+      "match": "\\b(?:true|false)\\b"
+    },
+    "type": {
+      "name": "entity.name.type.wyrd",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "call": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.wyrd" }
+      }
+    },
+    "operator": {
+      "name": "keyword.operator.wyrd",
+      "match": "->|=>|\\+\\+|==|!=|<=|>=|&&|\\|\\||\\+=|-=|[-+*/%<>=!?@]"
+    }
+  }
+}
