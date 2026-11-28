@@ -77,7 +77,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27); next: the T0 Ledger (M28)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28); next: policy (M29)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]

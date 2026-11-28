@@ -1,0 +1,123 @@
+"""Package a release of Wyrd for one platform, and its notes.
+
+    python -I scripts/package.py archive <target> <out dir>
+    python -I scripts/package.py component <out dir>
+    python -I scripts/package.py notes <version>
+
+`archive` puts the release builds of `wyrd` and `reeve` (target/release), with the
+README, the changelog, the license and notice, and the examples, into
+wyrd-<version>-<target>.zip for Windows and wyrd-<version>-<target>.tar.gz elsewhere,
+each beside a .sha256 file. `component` does the same for the WebAssembly component
+(`wyrd run --component`), built for wasm32-unknown-unknown. `notes` prints the
+changelog's section for a version, which a release is published with.
+
+The release workflow (.github/workflows/release.yml) runs these; so can anyone, from the
+repository's root, after `cargo build --release --locked -p wyrd-cli -p reeve`.
+Standard library only.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FILES = ["README.md", "CHANGELOG.md", "LICENSE", "NOTICE"]
+
+
+def version() -> str:
+    manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    section = manifest.split("[workspace.package]", 1)[1]
+    found = re.search(r'^version = "([^"]+)"', section, re.MULTILINE)
+    if not found:
+        raise SystemExit("Cargo.toml's [workspace.package] names no version")
+    return found.group(1)
+
+
+def sha256(path: Path) -> Path:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    beside = path.with_name(path.name + ".sha256")
+    beside.write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
+    return beside
+
+
+def examples() -> list[Path]:
+    return sorted(p for p in (ROOT / "examples").rglob("*") if p.is_file())
+
+
+def archive(target: str, out: Path) -> Path:
+    windows = "windows" in target
+    exe = ".exe" if windows else ""
+    binaries = [ROOT / "target" / "release" / f"{name}{exe}" for name in ("wyrd", "reeve")]
+    for binary in binaries:
+        if not binary.is_file():
+            raise SystemExit(f"{binary} is not built: cargo build --release --locked -p wyrd-cli -p reeve")
+    name = f"wyrd-{version()}-{target}"
+    entries = [(binary, binary.name) for binary in binaries]
+    entries += [(ROOT / f, f) for f in FILES]
+    entries += [(p, p.relative_to(ROOT).as_posix()) for p in examples()]
+    out.mkdir(parents=True, exist_ok=True)
+    if windows:
+        path = out / f"{name}.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zipped:
+            for source, inside in entries:
+                zipped.write(source, f"{name}/{inside}")
+    else:
+        path = out / f"{name}.tar.gz"
+        with tarfile.open(path, "w:gz") as tarred:
+            for source, inside in entries:
+                info = tarred.gettarinfo(str(source), f"{name}/{inside}")
+                info.mode = 0o755 if source in binaries else 0o644
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                with source.open("rb") as data:
+                    tarred.addfile(info, data)
+    return path
+
+
+def component(out: Path) -> Path:
+    built = ROOT / "target" / "wasm32-unknown-unknown" / "release" / "weft_component.wasm"
+    if not built.is_file():
+        raise SystemExit(
+            f"{built} is not built: cargo build --release --locked -p weft-component "
+            "--target wasm32-unknown-unknown"
+        )
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"weft_component-{version()}.wasm"
+    shutil.copyfile(built, path)
+    return path
+
+
+def notes(wanted: str) -> str:
+    wanted = wanted.removeprefix("v")
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    sections = re.split(r"^## ", text, flags=re.MULTILINE)
+    for section in sections[1:]:
+        heading = section.split("\n", 1)[0]
+        if heading.split()[0] == wanted:
+            return "\n".join(section.split("\n")[1:]).strip() + "\n"
+    raise SystemExit(f"CHANGELOG.md has no section for {wanted}")
+
+
+def main() -> None:
+    match sys.argv[1:]:
+        case ["archive", target, out]:
+            path = archive(target, Path(out))
+            print(path)
+            print(sha256(path))
+        case ["component", out]:
+            path = component(Path(out))
+            print(path)
+            print(sha256(path))
+        case ["notes", wanted]:
+            sys.stdout.write(notes(wanted))
+        case _:
+            raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,98 @@
+# Release — build `wyrd` and `reeve` for each platform, and the WebAssembly component, and
+# put them on a draft GitHub release when a version tag (v0.1.0, …) is pushed. A draft is
+# published by hand, once its notes and files have been looked at. Run it by hand
+# (workflow_dispatch) to build the files without a release; they are kept as the run's
+# artifacts.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build
+        run: cargo build --release --locked -p wyrd-cli -p reeve
+
+      - name: Package
+        run: python scripts/package.py archive ${{ matrix.target }} dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wyrd-${{ matrix.target }}
+          path: dist/*
+
+  component:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build the component
+        run: cargo build --release --locked -p weft-component --target wasm32-unknown-unknown
+
+      - name: Package
+        run: python scripts/package.py component dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: weft-component
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, component]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python scripts/package.py notes "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Wyrd ${GITHUB_REF_NAME#v}" --notes-file notes.md

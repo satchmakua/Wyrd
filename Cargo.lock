@@ -779,7 +779,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libweft"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "weft-host",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "reeve"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1606,7 +1606,7 @@ dependencies = [
 
 [[package]]
 name = "weft-component"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "weft-host"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -1628,7 +1628,7 @@ dependencies = [
 
 [[package]]
 name = "weft-journal"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "weft-wasmtime"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-bench"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1855,7 +1855,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-check"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "wyrd-syntax",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-eval"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-native"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-store"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "blake3",
  "serde",
@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "wyrd-syntax"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror",

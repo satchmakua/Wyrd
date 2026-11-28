@@ -1,0 +1,105 @@
+# Changelog
+
+What changed in Wyrd, Weft, and Reeve, release by release. Before 1.0 a minor version
+may change anything. Diagnostic codes and the `--json` schemas (`wyrd.<cmd>.v0`) are
+versioned on their own, and say so when they change.
+
+## 0.1.0 — not yet released
+
+The first version: the language, the runtime it runs on, and the first application
+built with them. It is everything through milestone M28 of the
+[roadmap](ROADMAP.md): Phases 0 to 2, with each of their gates met, and Phase 3 under
+way. Each milestone's tests and measured results are in the roadmap, and each decision
+is in an [ADR](docs/adr).
+
+### Wyrd, the language
+
+- **Programs for real work:** records, enums, lists, maps, `Result` and `Option` with
+  `?`, `for` and `while`, function literals, string and integer operations with
+  overflow checked, and a standard library (M7, M7.6).
+- **Effects in the type.** Each function's effect row is inferred, or stated and
+  checked, and counts everything it performs, function values included (M3, M7.5).
+  Effects are answered by one-shot handlers that resume or abort (M4, M7).
+- **Authority as values.** A program reads files, makes HTTP requests, and asks a
+  model only through capability parameters (`Fs`, `Net`, `Model`, or a module's own
+  capability declared over them). It can narrow one by where it reaches, by what it
+  may be given, and by a budget (M6, M15, M16; ADR-0011, ADR-0012).
+- **Gradual static types**, checked wherever a program states them (M13.6,
+  ADR-0010); a `let` may state its type (M26).
+- **Every `match` covers every case**, or the checker names what is missing and adds
+  arms whose body is a hole, `???` (M26, ADR-0027).
+- **Contracts** (`requires`, `ensures`), property-tested on generated inputs and
+  shrunk to a smallest counterexample when one fails (M27, ADR-0028).
+- **`durable fn`**, actors, and supervision (M22, M24).
+- **Diagnostics are data.** Every rejection, at compile time or at run time, carries a
+  code, and a machine-applicable repair wherever one can be named. The compiler also
+  reads habits from other languages (Rust ranges, a Koka handler, `=>`, `xs[i]`) and
+  repairs them (M7.5 to M18.5).
+
+### Weft, the runtime
+
+- **A broker for every interaction.** Nothing is granted by default. The operator
+  grants by flag, a capability can be cut down and never widened, budgets are metered
+  in uses, tokens, and dollars, and a credential is attached by the host per authority,
+  never seen by the program (M6, M8, M15; ADR-0007).
+- **Principals with delegation lineage.** Every run acts as one (`human:satchel`, an
+  agent for them, a model for that), and every interaction records which (M10).
+- **The journal.** `--record` writes a hash-chained record of every interaction. A run
+  replays offline from it, `wyrd why` gives the causal answer for any output, and
+  `wyrd journal redact` makes a copy fit to publish (M9, M12, M13; ADR-0005).
+- **The T0 ledger, on every run.** The journal's events with each payload named by its
+  hash and none written. With no journal named, `wyrd why` asks the ledgers (M28,
+  ADR-0029).
+- **Preview and execute.** A preview makes a run's observations and only lists its
+  acts. An execution makes exactly those acts, or stops before the first that differs
+  (M17, ADR-0013).
+- **Durable runs.** Each act is written down before it is made, and every record is
+  synced. A run killed anywhere resumes from its journal on the code it started with
+  (M22, ADR-0023).
+- **Native code.** Cranelift compiles a module's functions. A tiered run calls them,
+  and everything they do not do themselves they ask the interpreter for, so every
+  effect still goes through the broker (M19 to M20.6; ADR-0018 to ADR-0021).
+- **A WebAssembly component** of the pure crates, importing only the world a run
+  reaches, run under Wasmtime (M23, ADR-0024).
+- **Weft for any process.** `wyrd session` serves Weft over JSON lines, and a Python
+  SDK uses it (M11, ADR-0008).
+
+### The toolchain
+
+`wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
+`verify`, `test`, `admit`, `authors`, `replay`, `why`, `journal verify|show|redact`,
+`durable resume`, `session`, `bench`, `hash`, `tokens`, `parse`, and `version`. Each
+has a `--json` face with a versioned schema, tested by round-tripping it.
+
+### Reeve
+
+An agent that works in a repository under a warrant a person approves (M18,
+ADR-0015). A planner writes the plan from the request alone. The warrant is derived
+from the plan's own signature. A preview shows every act before any is made, and an
+approval binds the routine's content hashes. On this repository it opened six issues,
+labelled them through a model, commented on them, and closed them, each exactly as
+previewed (M18, M18.5).
+
+### Measured
+
+- **Learnability (G1)**, six times, with one model. In the sixth, cold, every one of
+  87 WyrdBench repair tasks converged in the first round, and 11 of 12 authoring tasks
+  reached the right answer within five rounds. Each published journal replays offline,
+  with the toolchain that recorded it ([results](bench/results/README.md)).
+- **Diagnostics with a repair (G9):** 88 of 88 across WyrdBench, gated in CI.
+- **Native code:** 246 to 358 times the interpreter's speed on the integer core.
+- **A durable step (G4):** 1.7 to 2.4 ms on one machine's disk.
+- **The ledger (G3):** 0.020% of a run on Reeve's own workload, reading the real GitHub
+  API ([results](crates/reeve/results/README.md)).
+- **Authority safety (G6):** a theorem on paper, every lemma citing the code and tests
+  that hold it ([docs/authority-safety.md](docs/authority-safety.md)). It is not yet
+  mechanized.
+
+### Known limits
+
+- Types are gradual, with no soundness claim.
+- The journal and the ledger are tamper-evident, not signed.
+- There are no data labels yet, so nothing tracks where a value flows (Phase 4).
+- `wyrd fmt` drops comments.
+- Runs on one machine: no distribution, no fiber mode, no `weftd`.
+- The roadmap's "What it is not" lists, milestone by milestone, the rest.

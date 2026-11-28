@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="312" viewBox="0 0 980 312" role="img" aria-label="How a run works: the checker rejects with a repair; every interaction goes through the broker, which holds it to the operator's grants and the principal; what reaches the world is written to the ledger and, when asked, the journal, which wyrd why and wyrd replay read">
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
+.box { fill: #f6f8fa; stroke: #d0d7de; } .world { fill: #ffffff; stroke: #8c959f; stroke-dasharray: 4 3; }
+.rec { fill: #ddf4ff; stroke: #54aeff; } .line { stroke: #57606a; fill: none; stroke-width: 1.6; }
+.head { fill: #57606a; } .deny { fill: #cf222e; } .denyline { stroke: #cf222e; fill: none; stroke-width: 1.4; }
+.denyhead { fill: #cf222e; } .small { font-size: 12px; fill: #59636e; } .title { font-size: 15px; font-weight: 700; }
+.grant { fill: #1a7f37; } .grantline { stroke: #1a7f37; fill: none; stroke-width: 1.4; } .granthead { fill: #1a7f37; }
+@media (prefers-color-scheme: dark) {
+  text { fill: #e6edf3; } .box { fill: #161b22; stroke: #30363d; } .world { fill: #0d1117; stroke: #6e7681; }
+  .rec { fill: #0c2d6b; stroke: #1f6feb; } .line { stroke: #8b949e; } .head { fill: #8b949e; }
+  .deny { fill: #ff7b72; } .denyline { stroke: #ff7b72; } .denyhead { fill: #ff7b72; } .small { fill: #9198a1; }
+  .grant { fill: #3fb950; } .grantline { stroke: #3fb950; } .granthead { fill: #3fb950; }
+}
+</style>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="head" d="M0 0 L10 5 L0 10 z"/></marker>
+<marker id="d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="denyhead" d="M0 0 L10 5 L0 10 z"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="granthead" d="M0 0 L10 5 L0 10 z"/></marker>
+</defs>
+<rect class="box" x="14" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="81.0" y="142" text-anchor="middle">program</text>
+<text class="small" x="81.0" y="161" text-anchor="middle">a module of</text>
+<text class="small" x="81.0" y="176" text-anchor="middle">definitions</text>
+<rect class="box" x="179" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="246.0" y="142" text-anchor="middle">checker</text>
+<text class="small" x="246.0" y="161" text-anchor="middle">names · types · effects</text>
+<text class="small" x="246.0" y="176" text-anchor="middle">capabilities · cases</text>
+<path class="line" d="M150 151.0 H176" marker-end="url(#a)"/>
+<rect class="box" x="344" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="411.0" y="142" text-anchor="middle">the run</text>
+<text class="small" x="411.0" y="161" text-anchor="middle">interpreter, with</text>
+<text class="small" x="411.0" y="176" text-anchor="middle">native code</text>
+<path class="line" d="M315 151.0 H341" marker-end="url(#a)"/>
+<rect class="box" x="509" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="576.0" y="142" text-anchor="middle">broker</text>
+<text class="small" x="576.0" y="161" text-anchor="middle">grants · principal</text>
+<text class="small" x="576.0" y="176" text-anchor="middle">limits · budgets</text>
+<path class="line" d="M480 151.0 H506" marker-end="url(#a)"/>
+<rect class="box" x="674" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="741.0" y="142" text-anchor="middle">host</text>
+<text class="small" x="741.0" y="161" text-anchor="middle">files · HTTP</text>
+<text class="small" x="741.0" y="176" text-anchor="middle">models · clock</text>
+<path class="line" d="M645 151.0 H671" marker-end="url(#a)"/>
+<rect class="world" x="839" y="116" width="134" height="70" rx="8"/>
+<text class="title" x="906.0" y="156.0" text-anchor="middle">the world</text>
+<path class="line" d="M810 151.0 H836" marker-end="url(#a)"/>
+<path class="denyline" d="M246.0 186 V224" marker-end="url(#d)"/>
+<text class="deny" x="246.0" y="242" text-anchor="middle" font-size="13">rejected:</text>
+<text class="deny" x="246.0" y="258" text-anchor="middle" font-size="13">a code + a repair</text>
+<path class="denyline" d="M576.0 186 V224" marker-end="url(#d)"/>
+<text class="deny" x="576.0" y="242" text-anchor="middle" font-size="13">denied:</text>
+<text class="deny" x="576.0" y="258" text-anchor="middle" font-size="13">a code + a repair</text>
+<path class="grantline" d="M576.0 72 V112" marker-end="url(#g)"/>
+<text class="grant" x="576.0" y="50" text-anchor="middle" font-size="13">the operator's grants</text>
+<text class="grant" x="576.0" y="66" text-anchor="middle" font-size="13">--grant · --as</text>
+<path class="line" d="M741.0 186 V211" marker-end="url(#a)"/>
+<rect class="rec" x="674" y="214" width="299" height="84" rx="8"/>
+<text class="title" x="823.5" y="237" text-anchor="middle">written down</text>
+<text class="small" x="823.5" y="256" text-anchor="middle">the ledger, on every run</text>
+<text class="small" x="823.5" y="271" text-anchor="middle">the journal, with --record</text>
+<text class="small" x="823.5" y="286" text-anchor="middle">read by wyrd why · wyrd replay</text>
+<text class="small" x="14" y="22">Every interaction a program has with the world goes through one broker, as the principal the run acts as, within what the operator granted.</text>
+</svg>

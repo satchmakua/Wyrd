@@ -1,0 +1,27 @@
+# The Python SDK for Weft: a process's calls brokered, journaled, and replayed through
+# `wyrd session`. It is standard library only; what it needs besides is the `wyrd` binary,
+# found through the WYRD environment variable or on PATH.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wyrd-weft"
+version = "0.1.0"
+description = "Weft for a Python process: its calls brokered under grants, journaled, and replayed offline"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Satchel Hamilton" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+]
+
+[project.urls]
+Repository = "https://github.com/satchmakua/Wyrd"
+Documentation = "https://github.com/satchmakua/Wyrd/tree/main/sdk/python"
+
+[tool.setuptools]
+packages = ["weft"]

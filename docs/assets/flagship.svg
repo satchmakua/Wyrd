@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="694" viewBox="0 0 920 694" role="img" aria-label="The flagship demonstration: a change rejected by grant, repaired from the diagnostic, admitted on the record, run recorded, replayed offline, and explained by wyrd why">
+<style>
+text { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; fill: #c9d1d9; white-space: pre; }
+.prompt { fill: #7ee787; font-weight: 700; } .cmd { fill: #e6edf3; font-weight: 600; }
+.bad { fill: #ff7b72; font-weight: 700; } .good { fill: #7ee787; font-weight: 700; }
+.repair { fill: #d2a8ff; font-weight: 700; } .note { fill: #79c0ff; }
+.caption { fill: #8b949e; font-style: italic; }
+.title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #8b949e; }
+</style>
+<rect x="0.5" y="0.5" width="919" height="693" rx="10" fill="#0d1117" stroke="#30363d"/>
+<path d="M0.5 32 H919.5" stroke="#30363d"/>
+<circle cx="20" cy="16" r="5.5" fill="#ff5f56"/>
+<circle cx="38" cy="16" r="5.5" fill="#ffbd2e"/>
+<circle cx="56" cy="16" r="5.5" fill="#27c93f"/>
+<text class="title" x="460.0" y="20" text-anchor="middle">the flagship, end to end · abridged from examples/flagship/transcript.txt</text>
+<text class="caption" x="22" y="60" xml:space="preserve"># 1  rejected: the change reaches for the network, and its routine holds only an Fs</text>
+<text x="22" y="79.5" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd admit forecast.wy --patch patch-1.wy \</tspan></text>
+<text x="22" y="99.0" xml:space="preserve"><tspan class="cmd">    --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md</tspan></text>
+<text x="22" y="118.5" xml:space="preserve"><tspan class="bad">✗ REJECTED  the module, patched, does not check; nothing was recorded or changed</tspan></text>
+<text x="22" y="138.0" xml:space="preserve"><tspan class="bad">error[W0207]</tspan>: `net` is not defined</text>
+<text x="22" y="157.5" xml:space="preserve">  <tspan class="repair">repair:</tspan> authority arrives as a value: add `net: Net` as a parameter of `fetch_obs`</text>
+<text class="caption" x="22" y="187.0" xml:space="preserve"># 2  revised from the diagnostic, admitted, and on the record with its author's chain</text>
+<text x="22" y="206.5" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd admit forecast.wy --patch patch-2.wy \</tspan></text>
+<text x="22" y="226.0" xml:space="preserve"><tspan class="cmd">    --author human:satchel/agent:patchbot/model:scripted@1 --instruction ticket.md</tspan></text>
+<text x="22" y="245.5" xml:space="preserve"><tspan class="good">✓ ACCEPTED  patch-2.wy into forecast.wy</tspan></text>
+<text x="22" y="265.0" xml:space="preserve">  fn     fetch_obs            2ac719ba  replaces 6bc1e696</text>
+<text x="22" y="284.5" xml:space="preserve">  author:       model:scripted@1</text>
+<text x="22" y="304.0" xml:space="preserve">  for:          agent:patchbot, for human:satchel</text>
+<text class="caption" x="22" y="333.5" xml:space="preserve">#    nothing is granted by default</text>
+<text x="22" y="353.0" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd run forecast.wy --as human:satchel</tspan></text>
+<text x="22" y="372.5" xml:space="preserve"><tspan class="bad">error[W2108]</tspan>: `main` takes `fs: Fs`, and this run was not granted `Fs`</text>
+<text x="22" y="392.0" xml:space="preserve">  <tspan class="repair">repair:</tspan> grant it when running: `--grant fs=&lt;path&gt;`</text>
+<text class="caption" x="22" y="421.5" xml:space="preserve"># 3  run under the operator's grant, recorded</text>
+<text x="22" y="441.0" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd run forecast.wy --grant fs.read=data --grant fs.write=out --as human:satchel --record run.wyj</tspan></text>
+<text x="22" y="460.5" xml:space="preserve">main -&gt; PDX: freezing (4 readings)  (2 effect performances, seed 0, as human:satchel)</text>
+<text x="22" y="480.0" xml:space="preserve"><tspan class="note">recorded</tspan> run.wyj: 6 interactions, head …</text>
+<text class="caption" x="22" y="509.5" xml:space="preserve"># 4  replayed offline, to the same result</text>
+<text x="22" y="529.0" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd replay run.wyj</tspan></text>
+<text x="22" y="548.5" xml:space="preserve"><tspan class="note">replayed</tspan> run.wyj: the same 6 interactions, output, and result as the recorded run</text>
+<text class="caption" x="22" y="578.0" xml:space="preserve"># 5  the causal answer for the output</text>
+<text x="22" y="597.5" xml:space="preserve"><tspan class="prompt">$</tspan><tspan class="cmd"> wyrd why run.wyj --output out/forecast.txt</tspan></text>
+<text x="22" y="617.0" xml:space="preserve">    fn  fetch_obs  2ac719ba21c6e4b4  by interaction 2  patch by human:satchel/agent:patchbot/model:scripted@1</text>
+<text x="22" y="636.5" xml:space="preserve">    fn  main       0a634625533c4f7d  by interaction 2  adopted by human:satchel</text>
+<text x="22" y="656.0" xml:space="preserve">  #0 `Fs` granted for data (read), out (write)</text>
+</svg>

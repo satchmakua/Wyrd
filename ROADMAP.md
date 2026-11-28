@@ -2017,6 +2017,52 @@ T0, the cheap tier that is always on, and G3 is measured against it.
     execution's report does.
   - Its writes are on the run's path: a disk that stalls stalls the run.
 
+- [x] **M28.5 — The first release (0.1.0), and a front page.** What someone who has never
+  seen the project needs for a first result: a version, a changelog, archives to
+  download, and a README that leads with what has been shown.
+  - **Version 0.1.0** for every crate; `wyrd version` says where the phases stand.
+    Journals record the version that wrote them; the sixth G1 journal, written by 0.0.0,
+    still replays.
+  - **[CHANGELOG.md](CHANGELOG.md)**, a section per release.
+  - **`scripts/package.py`** packs the release builds of `wyrd` and `reeve` with the
+    README, the changelog, the license and notice, and the examples: a zip for Windows, a
+    tar.gz elsewhere, each with a SHA-256 file. It packs the WebAssembly component too,
+    and prints a version's notes from the changelog.
+    **`.github/workflows/release.yml`** runs it on Linux and Windows (x86-64) and for the
+    component. For a version tag it drafts a GitHub release with the archives, and a
+    draft is published by hand.
+  - **The front page.** The README leads with what has been shown: Reeve's work on this
+    repository, G1, G3, native code, and durable runs. Then come the flagship as an image,
+    how a run works as a diagram, a quickstart, a taste of the language, and what it is
+    not. The reference the README held is now the guide, [`docs/guide.md`](docs/guide.md).
+    `scripts/render_assets.py` makes the images from the repository's own records:
+    - the flagship card, from the transcript CI holds, failing if a line it shows is gone;
+    - the diagram, in light and dark;
+    - a 1280×640 image for a link's preview.
+  - **The Python SDK** has a `pyproject.toml` (`wyrd-weft` 0.1.0).
+
+  **Test:**
+  - An archive packed from the release build, unpacked in an empty directory, runs the
+    quickstart. A run is refused with its repair, a granted run writes its ledger, and
+    `why` answers from it: 1.1 s from unzipping to the answer. The flagship's five beats
+    run from it too.
+  - The tar.gz keeps the binaries executable (0755) and names no owner.
+  - The SDK's source distribution builds with its metadata, and the SDK drives the
+    release binary: a read through the broker, a refusal outside the grant, and a
+    journal that verifies.
+  - The README's quickstart, run as written from the repository's root, does what it
+    says. Every relative link in the README, the guide, and the changelog resolves.
+  - The workflow parses.
+
+  **What it is not:**
+  - Not released. No tag has been pushed, so the workflow has not run on GitHub; a
+    release is drafted when one is.
+  - No macOS archive: macOS has never been built or tested. Other platforms build from
+    source.
+  - The SDK is not on PyPI, and `pip install` of it was not run here, since the offline
+    build has no `wheel` package.
+  - The ten-minute test from a clean machine, download included, is still to do.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
   1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes
