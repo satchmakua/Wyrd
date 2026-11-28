@@ -268,6 +268,14 @@ impl Block {
 }
 
 impl Stmt {
+    /// The source span covering this statement.
+    #[must_use]
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Let { span, .. } | Stmt::Expr { span, .. } | Stmt::Assign { span, .. } => *span,
+        }
+    }
+
     /// Call `f` on each expression in this statement, in source order. An assignment
     /// contributes its target and then its value.
     pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {

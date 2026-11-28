@@ -18,13 +18,20 @@
 //! across lines at the surrounding indentation; everything else renders on one line.
 //! Wrapping very long single-line expressions is a later refinement — it affects line
 //! length, never determinism or round-tripping.
+//!
+//! Comments are not in the tree. [`format_source`], which `wyrd fmt` uses, weaves the
+//! source's comments back in at the printer's stops (ADR-0030); everything else here,
+//! the hash and every repair included, renders the tree alone, as it always has.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 
 use crate::ast::{
     Arg, Arm, Block, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Lit, Module,
     Param, Pattern, Stmt, Type, UnOp, Variant,
 };
+use crate::lexer::Comment;
+use crate::token::Span;
 
 /// One indentation level.
 const INDENT: &str = "    ";
@@ -41,20 +48,41 @@ const PREC_PREFIX: u8 = 11;
 /// `return value` takes everything to its right, so as an operand it needs parens.
 const PREC_LOWEST: u8 = 0;
 
-/// Rendering context: the indentation of the line being built, and whether this
-/// position forbids a bare record literal — the parser's rule, mirrored, so that a
-/// record in an `if` condition comes back out parenthesized and still re-parses.
+/// Rendering context: the indentation of the line being built, whether this position
+/// forbids a bare record literal — the parser's rule, mirrored, so that a record in an
+/// `if` condition comes back out parenthesized and still re-parses — and the comments
+/// being woven back in, when the tree came with its source.
 #[derive(Clone, Copy)]
-struct Ctx {
+struct Ctx<'w> {
     indent: usize,
     no_struct: bool,
+    weave: Option<&'w Weave<'w>>,
 }
 
-impl Ctx {
+impl Ctx<'_> {
     fn at(indent: usize) -> Self {
         Ctx {
             indent,
             no_struct: false,
+            weave: None,
+        }
+    }
+
+    /// One level deeper, where a record literal is unambiguous again: a block's lines,
+    /// an arm's body.
+    fn inner(self) -> Self {
+        Ctx {
+            indent: self.indent + 1,
+            no_struct: false,
+            ..self
+        }
+    }
+
+    /// The same indentation, where a record literal is unambiguous again.
+    fn plain(self) -> Self {
+        Ctx {
+            no_struct: false,
+            ..self
         }
     }
 
@@ -75,10 +103,114 @@ impl Ctx {
     }
 }
 
+/// The comments of a module's source, being woven back into its canonical form by
+/// [`format_source`], and how far through them the printer has got.
+///
+/// The printer walks the tree in source order and stops before each item, statement,
+/// and arm, and at the end of each block. A comment is written at the first stop past
+/// it: on its own line before what it precedes, before the closing brace of the block
+/// it ends, or on the line of the statement it follows. A comment inside a declaration
+/// is written before the declaration, and one in an expression the printer has no stop
+/// inside, such as a call's arguments, moves to the next stop. None is dropped: the
+/// cursor only moves forward, and whatever is left is written at the end.
+struct Weave<'w> {
+    source: &'w str,
+    comments: &'w [Comment],
+    next: Cell<usize>,
+}
+
+impl Weave<'_> {
+    fn peek(&self) -> Option<&Comment> {
+        self.comments.get(self.next.get())
+    }
+
+    fn advance(&self) {
+        self.next.set(self.next.get() + 1);
+    }
+
+    /// Whether a comment not yet written starts before `at`.
+    fn before(&self, at: u32) -> bool {
+        self.peek().is_some_and(|comment| comment.span.start < at)
+    }
+
+    /// Whether a comment not yet written lies inside `span`.
+    fn within(&self, span: Span) -> bool {
+        self.comments[self.next.get()..]
+            .iter()
+            .take_while(|comment| comment.span.start < span.end)
+            .any(|comment| comment.span.start >= span.start)
+    }
+
+    /// Write every comment not yet written that starts before `at`, each on its own
+    /// line at `indent`. With `blanks`, a comment the source parted from what follows it
+    /// by a blank line keeps one after it.
+    fn lead(&self, out: &mut String, at: u32, indent: &str, blanks: bool) {
+        while let Some(comment) = self.peek() {
+            if comment.span.start >= at {
+                break;
+            }
+            let _ = writeln!(out, "{indent}{}", comment.text);
+            let end = comment.span.end as usize;
+            self.advance();
+            if blanks {
+                let next = self
+                    .peek()
+                    .map_or(at, |following| following.span.start.min(at));
+                let between = self.source.get(end..next as usize).unwrap_or("");
+                if between.matches('\n').count() >= 2 {
+                    out.push('\n');
+                }
+            }
+        }
+    }
+
+    /// After something that ends at `end`: a comment that starts later on the same line
+    /// is written on that line.
+    fn trail(&self, out: &mut String, end: u32) {
+        if let Some(comment) = self.peek() {
+            let gap = self.source.get(end as usize..comment.span.start as usize);
+            if comment.span.start >= end && gap.is_some_and(|gap| !gap.contains('\n')) {
+                let _ = write!(out, " {}", comment.text);
+                self.advance();
+            }
+        }
+    }
+}
+
 /// Render a module in canonical form. The result ends with a newline.
 #[must_use]
 pub fn format_module(module: &Module) -> String {
-    let mut out = format!("module {}\n", module.name.dotted());
+    module_with(module, None)
+}
+
+/// Render a module in canonical form with the comments of `source`, the text it was
+/// parsed from, woven back in: what `wyrd fmt` writes. With no comments it is exactly
+/// [`format_module`]; with them, the same tree, so the same hashes (ADR-0030).
+#[must_use]
+pub fn format_source(module: &Module, source: &str) -> String {
+    let comments = crate::lexer::comments(source);
+    let weave = Weave {
+        source,
+        comments: &comments,
+        next: Cell::new(0),
+    };
+    module_with(module, Some(&weave))
+}
+
+fn module_with(module: &Module, weave: Option<&Weave>) -> String {
+    let mut out = String::new();
+    if let Some(weave) = weave {
+        weave.lead(&mut out, module.span.start, "", true);
+    }
+    let _ = write!(out, "module {}", module.name.dotted());
+    if let Some(weave) = weave {
+        weave.trail(&mut out, module.name.span.end);
+    }
+    out.push('\n');
+    let ctx = Ctx {
+        weave,
+        ..Ctx::at(0)
+    };
     for (i, item) in module.items.iter().enumerate() {
         if i == 0 {
             out.push('\n'); // blank line after the header
@@ -89,15 +221,42 @@ pub fn format_module(module: &Module) -> String {
                 out.push('\n'); // blank line between non-grouped items
             }
         }
-        out.push_str(&format_item(item, 0));
+        if let Some(weave) = weave {
+            // The comments above the item, then any inside its declaration: a
+            // function's before its body, which has stops of its own.
+            weave.lead(&mut out, item.span().start, "", true);
+            let reach = match item {
+                Item::Fn {
+                    body: FnBody::Block { block },
+                    ..
+                } => block.span.start,
+                _ => item.span().end,
+            };
+            weave.lead(&mut out, reach, "", false);
+        }
+        out.push_str(&item_in(item, ctx));
+        if let Some(weave) = weave {
+            weave.trail(&mut out, item.span().end);
+        }
     }
     out.push('\n');
+    if let Some(weave) = weave {
+        if weave.before(u32::MAX) {
+            out.push('\n');
+            weave.lead(&mut out, u32::MAX, "", true);
+        }
+    }
     out
 }
 
 /// Render a single item at `indent` levels of nesting, without a trailing newline.
 #[must_use]
 pub fn format_item(item: &Item, indent: usize) -> String {
+    item_in(item, Ctx::at(indent))
+}
+
+fn item_in(item: &Item, ctx: Ctx) -> String {
+    let indent = ctx.indent;
     match item {
         Item::Use { path, group, .. } => {
             if group.is_empty() {
@@ -142,7 +301,7 @@ pub fn format_item(item: &Item, indent: usize) -> String {
                 false,
             )
         }
-        Item::Fn { sig, body, .. } => format_fn(sig, body, indent),
+        Item::Fn { sig, body, .. } => format_fn(sig, body, ctx),
     }
 }
 
@@ -194,7 +353,8 @@ fn format_variant(variant: &Variant) -> String {
     }
 }
 
-fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
+fn format_fn(sig: &FnSig, body: &FnBody, ctx: Ctx) -> String {
+    let indent = ctx.indent;
     let mut out = fn_sig_head(sig);
     let clause_ind = pad(indent + 1);
     let has_clauses =
@@ -206,7 +366,7 @@ fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
     if sig.is_effect_annotated() {
         let _ = write!(out, "\n{clause_ind}{}", uses_clause(sig));
     }
-    let clause_ctx = Ctx::at(indent + 1).bodyless();
+    let clause_ctx = ctx.inner().bodyless();
     for req in &sig.requires {
         let _ = write!(
             out,
@@ -225,9 +385,9 @@ fn format_fn(sig: &FnSig, body: &FnBody, indent: usize) -> String {
     match body {
         FnBody::Block { block } => {
             if has_clauses {
-                let _ = write!(out, "\n{}{}", pad(indent), format_block(block, indent));
+                let _ = write!(out, "\n{}{}", pad(indent), format_block(block, ctx.plain()));
             } else {
-                let _ = write!(out, " {}", format_block(block, indent));
+                let _ = write!(out, " {}", format_block(block, ctx.plain()));
             }
         }
         FnBody::Hole { .. } => {
@@ -296,21 +456,53 @@ fn format_param_binding(param: &Param) -> String {
     }
 }
 
-fn format_block(block: &Block, indent: usize) -> String {
-    if block.stmts.is_empty() && block.tail.is_none() {
+/// `{`, a line for each statement and the tail, `}`, with the block's brace at
+/// `ctx.indent`.
+fn format_block(block: &Block, ctx: Ctx) -> String {
+    let weave = ctx.weave;
+    let commented = weave.is_some_and(|weave| weave.before(block.span.end));
+    if block.stmts.is_empty() && block.tail.is_none() && !commented {
         return "{}".to_string();
     }
-    let inner = pad(indent + 1);
-    let ctx = Ctx::at(indent + 1);
+    let inner = ctx.inner();
+    let indent = pad(inner.indent);
     let mut out = String::from("{\n");
     for stmt in &block.stmts {
-        let _ = writeln!(out, "{inner}{}", format_stmt(stmt, ctx));
+        line(&mut out, weave, &indent, stmt.span(), || {
+            format_stmt(stmt, inner)
+        });
     }
     if let Some(tail) = &block.tail {
-        let _ = writeln!(out, "{inner}{}", format_statement_expr(tail, ctx));
+        line(&mut out, weave, &indent, tail.span(), || {
+            format_statement_expr(tail, inner)
+        });
     }
-    let _ = write!(out, "{}}}", pad(indent));
+    if let Some(weave) = weave {
+        weave.lead(&mut out, block.span.end, &indent, false);
+    }
+    let _ = write!(out, "{}}}", pad(ctx.indent));
     out
+}
+
+/// One line of a block or of a list of arms: the comments before it, then the line,
+/// rendered only once they are written so that the line's own inner stops cannot take
+/// them, then a comment that followed it on its line.
+fn line(
+    out: &mut String,
+    weave: Option<&Weave>,
+    indent: &str,
+    span: Span,
+    render: impl FnOnce() -> String,
+) {
+    if let Some(weave) = weave {
+        weave.lead(out, span.start, indent, false);
+    }
+    let text = render();
+    let _ = write!(out, "{indent}{text}");
+    if let Some(weave) = weave {
+        weave.trail(out, span.end);
+    }
+    out.push('\n');
 }
 
 fn format_stmt(stmt: &Stmt, ctx: Ctx) -> String {
@@ -441,12 +633,12 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
         }
         Expr::Record { name, fields, .. } => (format_record(name, fields, ctx), PREC_ATOM),
         Expr::If { .. } => (format_if(expr, ctx), PREC_ATOM),
-        Expr::Block { block, .. } => (format_block(block, ctx.indent), PREC_ATOM),
+        Expr::Block { block, .. } => (format_block(block, ctx.plain()), PREC_ATOM),
         Expr::While { cond, body, .. } => (
             format!(
                 "while {} {}",
                 format_expr(cond, 0, ctx.bodyless()),
-                format_block(body, ctx.indent)
+                format_block(body, ctx.plain())
             ),
             PREC_ATOM,
         ),
@@ -462,7 +654,7 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
                 if *mutable { "var " } else { "" },
                 var.text,
                 format_expr(iter, 0, ctx.bodyless()),
-                format_block(body, ctx.indent)
+                format_block(body, ctx.plain())
             ),
             PREC_ATOM,
         ),
@@ -473,9 +665,11 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
         Expr::Break { .. } => ("break".to_string(), PREC_ATOM),
         Expr::Continue { .. } => ("continue".to_string(), PREC_ATOM),
         Expr::Match {
-            scrutinee, arms, ..
-        } => (format_match(scrutinee, arms, ctx), PREC_ATOM),
-        Expr::Handle { body, arms, .. } => (format_handle(body, arms, ctx), PREC_ATOM),
+            scrutinee,
+            arms,
+            span,
+        } => (format_match(scrutinee, arms, *span, ctx), PREC_ATOM),
+        Expr::Handle { body, arms, span } => (format_handle(body, arms, *span, ctx), PREC_ATOM),
         Expr::As {
             principal, body, ..
         } => (format_as(principal, body, ctx), PREC_ATOM),
@@ -491,7 +685,7 @@ fn format_as(principal: &Expr, body: &Block, ctx: Ctx) -> String {
     format!(
         "as {} {}",
         format_expr(principal, 0, ctx.bodyless()),
-        format_block(body, ctx.indent)
+        format_block(body, ctx.plain())
     )
 }
 
@@ -507,7 +701,7 @@ fn format_grant(grants: &[FieldInit], body: &Block, ctx: Ctx) -> String {
     } else {
         format!("{{ {} }}", grants.join(", "))
     };
-    format!("grant {grants} in {}", format_block(body, ctx.indent))
+    format!("grant {grants} in {}", format_block(body, ctx.plain()))
 }
 
 /// `fn(x, y) -> T { body }`. A body that is one expression fitting on a line stays on
@@ -532,16 +726,18 @@ fn format_closure(closure: &Expr, ctx: Ctx) -> String {
     if uses_span.is_some() {
         let _ = write!(ret, " {}", uses_row(uses));
     }
+    // A comment inside the body keeps it a block, so the comment has a line to be on.
+    let commented = ctx.weave.is_some_and(|weave| weave.within(body.span));
     let rendered = match (body.stmts.as_slice(), &body.tail) {
-        ([], Some(tail)) => {
-            let line = format_statement_expr(tail, Ctx::at(ctx.indent + 1));
+        ([], Some(tail)) if !commented => {
+            let line = format_statement_expr(tail, ctx.inner());
             if line.contains('\n') {
-                format_block(body, ctx.indent)
+                format_block(body, ctx.plain())
             } else {
                 format!("{{ {line} }}")
             }
         }
-        _ => format_block(body, ctx.indent),
+        _ => format_block(body, ctx.plain()),
     };
     format!("fn({}){ret} {rendered}", params.join(", "))
 }
@@ -597,7 +793,7 @@ fn format_if(expr: &Expr, ctx: Ctx) -> String {
     let mut out = format!(
         "if {} {}",
         format_expr(cond, 0, ctx.bodyless()),
-        format_block(then_block, ctx.indent)
+        format_block(then_block, ctx.plain())
     );
     match else_branch.as_deref() {
         None => {}
@@ -605,7 +801,7 @@ fn format_if(expr: &Expr, ctx: Ctx) -> String {
             let _ = write!(out, " else {}", format_if(nested, ctx));
         }
         Some(Expr::Block { block, .. }) => {
-            let _ = write!(out, " else {}", format_block(block, ctx.indent));
+            let _ = write!(out, " else {}", format_block(block, ctx.plain()));
         }
         // The parser only builds a block or an `if` here; a tree assembled some other
         // way still gets a well-formed block around its else branch.
@@ -614,7 +810,7 @@ fn format_if(expr: &Expr, ctx: Ctx) -> String {
                 out,
                 " else {{\n{}{}\n{}}}",
                 pad(ctx.indent + 1),
-                format_expr(other, 0, Ctx::at(ctx.indent + 1)),
+                format_expr(other, 0, ctx.inner()),
                 pad(ctx.indent)
             );
         }
@@ -624,44 +820,65 @@ fn format_if(expr: &Expr, ctx: Ctx) -> String {
 
 /// `match s {` with one `pattern -> body,` per line. The trailing comma keeps a reparse
 /// from running one arm's body into the next arm's pattern.
-fn format_match(scrutinee: &Expr, arms: &[Arm], ctx: Ctx) -> String {
+fn format_match(scrutinee: &Expr, arms: &[Arm], span: Span, ctx: Ctx) -> String {
     let head = format!("match {}", format_expr(scrutinee, 0, ctx.bodyless()));
-    if arms.is_empty() {
-        return format!("{head} {{}}");
-    }
-    let inner = Ctx::at(ctx.indent + 1);
-    let mut out = format!("{head} {{\n");
-    for arm in arms {
-        let _ = writeln!(
-            out,
-            "{}{} -> {},",
-            pad(ctx.indent + 1),
-            format_pattern(&arm.pattern),
-            format_expr(&arm.body, 0, inner)
-        );
-    }
-    let _ = write!(out, "{}}}", pad(ctx.indent));
-    out
+    let rows: Vec<(Span, Box<dyn FnOnce() -> String + '_>)> = arms
+        .iter()
+        .map(|arm| {
+            let row: Box<dyn FnOnce() -> String> = Box::new(move || {
+                format!(
+                    "{} -> {},",
+                    format_pattern(&arm.pattern),
+                    format_expr(&arm.body, 0, ctx.inner())
+                )
+            });
+            (arm.span, row)
+        })
+        .collect();
+    arm_list(&head, rows, span, ctx)
 }
 
 /// `handle body {` with one `effect.op(p) -> arm,` per line.
-fn format_handle(body: &Expr, arms: &[HandlerArm], ctx: Ctx) -> String {
+fn format_handle(body: &Expr, arms: &[HandlerArm], span: Span, ctx: Ctx) -> String {
     let head = format!("handle {}", format_expr(body, 0, ctx.bodyless()));
-    if arms.is_empty() {
+    let rows: Vec<(Span, Box<dyn FnOnce() -> String + '_>)> = arms
+        .iter()
+        .map(|arm| {
+            let row: Box<dyn FnOnce() -> String> = Box::new(move || {
+                let params: Vec<_> = arm.params.iter().map(|p| p.text.as_str()).collect();
+                format!(
+                    "{}({}) -> {},",
+                    arm.operation.dotted(),
+                    params.join(", "),
+                    format_expr(&arm.body, 0, ctx.inner())
+                )
+            });
+            (arm.span, row)
+        })
+        .collect();
+    arm_list(&head, rows, span, ctx)
+}
+
+/// `head {`, a line for each arm, `}`: the arms of a `match` or a `handle`, each with
+/// the comments before it and after it, and those before the closing brace.
+fn arm_list(
+    head: &str,
+    rows: Vec<(Span, Box<dyn FnOnce() -> String + '_>)>,
+    span: Span,
+    ctx: Ctx,
+) -> String {
+    let weave = ctx.weave;
+    let commented = weave.is_some_and(|weave| weave.within(span));
+    if rows.is_empty() && !commented {
         return format!("{head} {{}}");
     }
-    let inner = Ctx::at(ctx.indent + 1);
+    let indent = pad(ctx.indent + 1);
     let mut out = format!("{head} {{\n");
-    for arm in arms {
-        let params: Vec<_> = arm.params.iter().map(|p| p.text.as_str()).collect();
-        let _ = writeln!(
-            out,
-            "{}{}({}) -> {},",
-            pad(ctx.indent + 1),
-            arm.operation.dotted(),
-            params.join(", "),
-            format_expr(&arm.body, 0, inner)
-        );
+    for (at, row) in rows {
+        line(&mut out, weave, &indent, at, row);
+    }
+    if let Some(weave) = weave {
+        weave.lead(&mut out, span.end, &indent, false);
     }
     let _ = write!(out, "{}}}", pad(ctx.indent));
     out

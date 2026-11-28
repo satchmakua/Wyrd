@@ -125,8 +125,8 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
   values.
 - **Not yet about data flow.** Wyrd bounds what a run may touch, not where a value goes
   once read; that needs data labels (Phase 4).
-- **One machine,** with learnability measured on one model, and `wyrd fmt` still drops
-  comments. Every milestone in the [roadmap](ROADMAP.md) says what it is not.
+- **One machine,** with learnability measured on one model. Every milestone in the
+  [roadmap](ROADMAP.md) says what it is not.
 
 ## Documentation
 

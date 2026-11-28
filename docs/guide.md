@@ -47,8 +47,12 @@ sh examples/flagship/flagship.sh                              # the flagship dem
 Lexing and parsing both recover from errors, and every diagnostic carries a
 machine-applicable repair (the *repair law*, design §6.3) — feed it a truncated file
 and you'll get a structured `W0100 expected }` with a suggested edit and exit code 1.
-`fmt` is idempotent on canonical code; `defs` hashes each definition by its
-name-erased canonical tree, so a local rename never changes a definition's hash. `run`
+`fmt` keeps every comment and is idempotent on canonical code
+([ADR-0030](../docs/adr/0030-comments-beside-the-tree.md)): a comment stays above what it
+precedes or at the end of the line it was on, and one inside an expression or a
+declaration moves to the nearest line the canonical form has. `defs` hashes each
+definition by its name-erased canonical tree, so a local rename never changes a
+definition's hash. `run`
 checks before it runs, and answers `clock` / `random` / `io.print` through installed
 handlers rather than ambient globals — so the same `--seed` reproduces a run exactly.
 
@@ -1023,9 +1027,8 @@ meets a declared one, so a program that checks can still stop with a type error
 **Known gaps, stated plainly:** types are gradual and make no soundness claim; a literal
 pattern is not held to the type of what it matches, and a `match` on an imported enum's
 cases is checked only as it runs; a module's own functions
-cannot take type parameters, and a function's type cannot be written; `wyrd fmt`
-drops comments, so print to stdout rather than overwriting a file; and strings have no
-interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text
+cannot take type parameters, and a function's type cannot be written; and strings
+have no interpolation, so build them with `++`. At the boundary: HTTP is GET and POST of text
 only; a `net` grant names an exact host, with no wildcard for subdomains; proxies are
 not supported; and HTTPS is built in but the tests, which never touch the public
 internet, do not verify a real certificate chain. File confinement holds against the

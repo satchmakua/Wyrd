@@ -69,7 +69,9 @@ is in an [ADR](docs/adr).
 `wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
 `verify`, `test`, `admit`, `authors`, `replay`, `why`, `journal verify|show|redact`,
 `durable resume`, `session`, `bench`, `hash`, `tokens`, `parse`, and `version`. Each
-has a `--json` face with a versioned schema, tested by round-tripping it.
+has a `--json` face with a versioned schema, tested by round-tripping it. `wyrd fmt`
+keeps every comment: comments stay beside the tree and are woven back into the
+canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030).
 
 ### Reeve
 
@@ -100,6 +102,7 @@ previewed (M18, M18.5).
 - Types are gradual, with no soundness claim.
 - The journal and the ledger are tamper-evident, not signed.
 - There are no data labels yet, so nothing tracks where a value flows (Phase 4).
-- `wyrd fmt` drops comments.
+- `wyrd fmt` moves a comment inside an expression or a declaration to the nearest
+  line the canonical form has.
 - Runs on one machine: no distribution, no fiber mode, no `weftd`.
 - The roadmap's "What it is not" lists, milestone by milestone, the rest.

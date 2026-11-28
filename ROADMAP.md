@@ -2055,13 +2055,51 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   - The workflow parses.
 
   **What it is not:**
-  - Not released. No tag has been pushed, so the workflow has not run on GitHub; a
-    release is drafted when one is.
+  - Not released: no tag has been pushed. The workflow has run once, by hand
+    (2026-11-28, in 15 minutes): the Linux and Windows archives and the component built
+    and were packaged, and the release job, which needs a tag, did not run.
   - No macOS archive: macOS has never been built or tested. Other platforms build from
     source.
   - The SDK is not on PyPI, and `pip install` of it was not run here, since the offline
     build has no `wheel` package.
   - The ten-minute test from a clean machine, download included, is still to do.
+
+- [x] **M28.6 — `wyrd fmt` keeps comments.** The canonical form dropped every comment,
+  which was safe only while nothing wrote `fmt`'s output back, and that is what `fmt` is
+  for. Comments stay beside the tree: `wyrd_syntax::comments` finds them in the gaps
+  between tokens, and `format_source` weaves them back in at the printer's stops.
+  - **The stops:** before each item, statement, tail, and arm; at the end of each block
+    and each list of arms; and on the line of a statement, item, or arm that a comment
+    follows.
+  - **What moves:** a comment inside a declaration is written before it; one in an
+    expression with no stop moves to the next stop; a function literal with a comment
+    in its body stays a block.
+  - **What does not:** the cursor only moves forward, so none is dropped and their order
+    is kept. At the top level, a blank line after a comment is kept where the source had
+    one.
+  - **The tree is untouched,** so every hash, diagnostic, and repair is too. With no
+    comments, `format_source` is `format_module`.
+
+  **Test:**
+  - Every Wyrd program in the repository formats with every comment kept in order, the
+    same tree, and the same hash for each definition, and reformats to itself: 20
+    programs, 270 comments.
+  - Each stop places what it should. A comment in a call's arguments moves to the next
+    line and is not lost. A struct field's comment is written before the struct. A
+    function literal with a comment stays a block. A `//` in a string is text. A comment
+    between grouped `use` items keeps the group.
+  - The sixth G1 journal still replays, as the same 622 interactions, and WyrdBench is
+    unchanged: 87 of 87 converge, and 88 of 88 diagnostics carry a repair.
+
+  **How it is built** ([ADR-0030](docs/adr/0030-comments-beside-the-tree.md)):
+  `crates/wyrd-syntax/src/lexer.rs` (`Comment`, `comments`); `format.rs` (`Weave`, a
+  forward cursor carried in `Ctx`; `format_source`; `line` and `arm_list`, which write a
+  line's comments before rendering it, so the line's inner stops cannot take them);
+  `Stmt::span`. `wyrd fmt` uses `format_source`.
+
+  **What it is not:** a comment is not kept at its column inside an expression; blank
+  lines inside blocks are not kept; there are no block comments; `wyrd elaborate`
+  renders the tree alone.
 
 - **Later in Phase 3, in this order** (drafted, not yet specified):
   1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,

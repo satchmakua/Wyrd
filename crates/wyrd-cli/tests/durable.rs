@@ -241,19 +241,58 @@ fn next(seed: &mut u64) -> u64 {
     *seed >> 33
 }
 
+/// Run the program durably in `dir`, and say when its journal first held a record and
+/// when the run ended, in milliseconds from its start.
+fn timed(dir: &Path) -> (u64, u64) {
+    let journal = dir.join("run.wyj");
+    let started = Instant::now();
+    let mut child = Command::new(binary())
+        .current_dir(dir)
+        .args(["run", "prog.wy"])
+        .args(GRANTS)
+        .args(["--durable", "run.wyj"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut begun = None;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if begun.is_none() && fs::metadata(&journal).is_ok_and(|m| m.len() > 0) {
+            begun = Some(started.elapsed());
+        }
+        std::thread::sleep(Duration::from_micros(250));
+    };
+    assert!(status.success(), "the reference run did not finish");
+    let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX / 2);
+    let span = ms(started.elapsed()).max(20);
+    (ms(begun.unwrap_or_default()).min(span), span)
+}
+
 #[test]
 fn a_durable_run_killed_at_random_resumes_to_the_same_end() {
     let count = 12;
     let (total, files) = expected(count);
-    // How long a whole run takes here, to aim the kills inside it. Every round runs in
-    // the same directory, so the paths it resolves are the same.
-    let reference = sandbox("killed", count);
-    let started = Instant::now();
-    assert!(durably(&reference, "run.wyj").status.success());
-    let span = u64::try_from(started.elapsed().as_millis())
-        .unwrap_or(u64::MAX / 2)
-        .max(20);
-    let want = events(&reference.join("run.wyj"));
+    // When a whole run here has written its first record, and when it ends, to aim the
+    // kills between the two: a kill before the journal begins finds a run that never
+    // began, and one after the end kills nothing. A fast machine spends most of a run
+    // starting up, so kills aimed at the whole of it can all miss the journaled part.
+    // The fastest of three runs is the aim: a first run slowed by a cold start would
+    // stretch it past where every later run has ended. Every round runs in the same
+    // directory, so the paths it resolves are the same.
+    let mut aim = (0, u64::MAX);
+    let mut want = Vec::new();
+    for _ in 0..3 {
+        let reference = sandbox("killed", count);
+        let (opens, span) = timed(&reference);
+        if span < aim.1 {
+            aim = (opens, span);
+        }
+        want = events(&reference.join("run.wyj"));
+    }
+    let (opens, span) = aim;
 
     let mut seed = 22;
     let mut killed_mid_run = 0;
@@ -280,7 +319,7 @@ fn a_durable_run_killed_at_random_resumes_to_the_same_end() {
                     .args(["--durable", "run.wyj"]);
             }
             let mut child = command.spawn().unwrap();
-            let delay = Duration::from_millis(next(&mut seed) % (span + 1));
+            let delay = Duration::from_millis(opens + next(&mut seed) % (span - opens + 1));
             std::thread::sleep(delay);
             let ended = child.try_wait().unwrap().is_some();
             if !ended {

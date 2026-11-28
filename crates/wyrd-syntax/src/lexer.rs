@@ -24,6 +24,50 @@ impl Lexed {
     }
 }
 
+/// A `//` comment. The lexer reads none, so each lies in a gap between two tokens, and
+/// the tree never holds one: no hash and no diagnostic can see a comment. `wyrd fmt`
+/// weaves them back into the canonical form (`format::format_source`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    /// From the `//` to the end of its line, not including the line break.
+    pub span: Span,
+    /// The comment as written, `//` included, with trailing whitespace removed.
+    pub text: String,
+}
+
+/// Every `//` comment in `source`, in order. A `//` inside a string literal is part of
+/// a token, and only whitespace and comments lie between tokens, so each gap holds
+/// exactly the comments there are.
+#[must_use]
+pub fn comments(source: &str) -> Vec<Comment> {
+    let mut found = Vec::new();
+    let mut from = 0usize;
+    for token in lex(source).tokens {
+        let to = (token.span.start as usize).min(source.len());
+        comments_in(source, from, to, &mut found);
+        from = from.max(token.span.end as usize);
+    }
+    comments_in(source, from, source.len(), &mut found);
+    found
+}
+
+/// The comments in `source[from..to]`, a gap between tokens.
+fn comments_in(source: &str, from: usize, to: usize, found: &mut Vec<Comment>) {
+    let Some(gap) = source.get(from..to) else {
+        return;
+    };
+    let mut offset = 0;
+    while let Some(at) = gap[offset..].find("//") {
+        let start = offset + at;
+        let end = gap[start..].find('\n').map_or(gap.len(), |n| start + n);
+        found.push(Comment {
+            span: Span::new(from + start, from + end),
+            text: gap[start..end].trim_end().to_string(),
+        });
+        offset = end;
+    }
+}
+
 /// Tokenize `source`. Never fails: lexical problems surface as diagnostics.
 #[must_use]
 pub fn lex(source: &str) -> Lexed {
@@ -139,7 +183,8 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Skip whitespace and `//` line comments.
+    /// Skip whitespace and `//` line comments. A comment is not a token; [`comments`]
+    /// finds each one in the gaps this leaves between tokens.
     fn skip_trivia(&mut self) {
         loop {
             match self.peek() {

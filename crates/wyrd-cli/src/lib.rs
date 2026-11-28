@@ -70,7 +70,9 @@ use wyrd_eval::{Grants, Host, Ungranted};
 use wyrd_store::{ContentHash, Store};
 use wyrd_syntax::ast::{Expr, FnBody, Item, Lit, Module, Type};
 use wyrd_syntax::diagnostic::codes;
-use wyrd_syntax::{erase_locals, format_item, format_module, lex, parse, Span, TokenKind};
+use wyrd_syntax::{
+    erase_locals, format_item, format_module, format_source, lex, parse, Span, TokenKind,
+};
 
 /// The current build's version, from Cargo.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1160,7 +1162,8 @@ pub fn fmt_report(path: &str, source: &str, json: bool) -> (String, bool) {
         return (out, true);
     }
 
-    let formatted = format_module(&parsed.module);
+    // The source's comments, woven back in beside the tree (ADR-0030).
+    let formatted = format_source(&parsed.module, source);
     if json {
         let value = serde_json::json!({
             "schema": "wyrd.fmt.v0",

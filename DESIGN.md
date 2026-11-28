@@ -610,10 +610,12 @@ for adversarial review (§20.3). The ones that bear on early building:
   Authorship exists only for what came in through `wyrd admit`; an edit made around it
   shows as not on the record rather than as anyone's. Reachability in `wyrd authors`
   follows names, so it can only over-count.
-- **`wyrd fmt` drops comments.** The canonical form is currently comment-free, so
-  `fmt` prints a file's code without its comments. Attaching comments to the tree as
-  trivia, so they survive formatting, is required before `fmt` can safely rewrite
-  files in place.
+- **Comments stay beside the tree** ([ADR-0030](docs/adr/0030-comments-beside-the-tree.md)).
+  The lexer reads none; `wyrd fmt` finds them in the gaps between tokens and weaves them
+  back in as it prints, at its stops: before an item, a statement, or an arm, at the end
+  of a block, and on the line of what a comment follows. The tree never holds one, so no
+  hash and no diagnostic can see a comment. One inside an expression or a declaration
+  moves to the nearest line the canonical form has, and none is dropped.
 - **Whether to build the Weft kernel at all (§20.2.8): decided — build, on one machine**
   ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). The kernel's four
   services already work end to end, and they stand behind the `Host` trait, an interface
