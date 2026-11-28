@@ -57,6 +57,12 @@ tmp/
 # ...and the journal the Golem experiment's agent recorded, which holds no secret
 !experiments/golem/results/*.wyj
 
+# Run ledgers (`wyrd run` writes one unless told not to): every payload by its hash
+# only, but the hash of a short payload can be found by trying values, so none is
+# committed by accident
+.wyrd/ledger/
+*.wyl
+
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json
 

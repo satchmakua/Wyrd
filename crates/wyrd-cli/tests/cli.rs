@@ -6,6 +6,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The binary. A run made from the crate's directory passes `--no-ledger`, so that no
+/// ledger is written into the source tree (M28).
 fn wyrd() -> Command {
     Command::new(env!("CARGO_BIN_EXE_wyrd"))
 }
@@ -277,7 +279,7 @@ fn wordfreq_counts_words_and_prints_the_top_entries() {
     // The roadmap's M7 test: a loop and a map over real text, sorted by frequency with
     // ties broken alphabetically.
     let out = wyrd()
-        .args(["run", "--json"])
+        .args(["run", "--json", "--no-ledger"])
         .arg(example_named("wordfreq.wy"))
         .output()
         .expect("spawn wyrd");
@@ -317,7 +319,11 @@ fn a_runtime_error_is_reported_with_its_code_and_repair() {
         "module m\nfn add(var m) {\n    m.insert(\"a\", 1)\n    m\n}\nfn main() -> Map {\n    add(Map.new())\n}\n",
     )
     .unwrap();
-    let out = wyrd().args(["run", "--json"]).arg(&path).output().unwrap();
+    let out = wyrd()
+        .args(["run", "--json", "--no-ledger"])
+        .arg(&path)
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["status"], "error");
@@ -327,7 +333,11 @@ fn a_runtime_error_is_reported_with_its_code_and_repair() {
     assert_eq!(v["repair"]["line"], 3);
     assert_eq!(v["repair"]["column"], 7);
     assert_eq!(v["repair"]["end_column"], 13);
-    let text = wyrd().arg("run").arg(&path).output().unwrap();
+    let text = wyrd()
+        .args(["run", "--no-ledger"])
+        .arg(&path)
+        .output()
+        .unwrap();
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(
         text.contains("runtime error[W3001]: `.insert` is not a method of Map"),

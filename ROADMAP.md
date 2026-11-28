@@ -1910,15 +1910,118 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   - No `old(…)` and no `implies`.
   - A contract over effects is not run.
 
+- [x] **M28 — The T0 ledger, always on.** Every `wyrd run` writes a ledger unless told
+  not to: the journal's header and events, every payload named by its hash and none
+  written, a secret one by nothing at all (§13.3). It is enough for `wyrd why`, not for
+  replay. G3 is measured against it on Reeve's workload.
+  - **Where**: the next `run-<n>.wyl` in `.wyrd/ledger/`, created exclusively;
+    `--ledger FILE`; `--no-ledger`. A run that cannot create its ledger does not start.
+  - **Beneath the other hosts** for a run, a recorded or durable one, and a preview, so
+    a preview's acts are not in it and its header says it is a preview's. **Above**
+    `Execute` for an execution, as its journal is. What ran before an operation that
+    never reaches the ledger is carried to the next one that does.
+  - **Written out** before and after an act or a model call, and at the end;
+    observations wait between. An act is not made unless what led to it is written. A
+    ledger that cannot be written stops the run.
+  - **Faces**: the run report's `ledger`; `journal verify`/`show` say what it is;
+    `replay`, `run --execute`, and `durable resume` refuse it; `wyrd why` takes a journal
+    or a ledger, and with none named asks the ledgers, newest first, for the run whose
+    write the file holds now, by hash. Reeve keeps each run's ledger beside its journal
+    and reports both costs.
+
+  **Test:**
+  - A run writes a ledger that holds no payload: not the file read, not the file
+    written, only their hashes, which are the hashes the journal of the same run keeps
+    them under, event by event, with the same provenance.
+  - `verify` and `show` say it is a ledger; replay, execute, and resume refuse it, each
+    saying what to use instead.
+  - `why` with no journal answers from the run whose write the file holds, even when a
+    newer run wrote something else; says when the file changed or is gone; answers the
+    result by hash; refuses a file no run wrote, and a directory with no ledger.
+  - A preview's ledger holds no act and says it is a preview's, and still lists all that
+    ran; an execution's holds the run as it met it.
+  - An act waits for what led to it to be written, and is not made when it cannot be.
+  - G3: the ledger's cost on Reeve's workload, and against the journal on the loopback
+    and local-file benchmark.
+  - The JSON round-trips through `serde_json`.
+
+  **How it is built** ([ADR-0029](docs/adr/0029-the-t0-ledger.md)):
+  - `crates/weft-journal/src/record.rs`: `Recorder::ledger` and `ledger_of_preview`;
+    the `Ledgered` payloads (a hash, or `SECRET`); `noted`, which carries what ran;
+    `reaching`, the write-out before an act or a model call. `chain.rs`: a ledger holds
+    no blob; `blob_hash` is public. `execute.rs`: a ledger is not executed.
+  - `crates/wyrd-cli/src/ledger.rs`: where a ledger goes (`LedgerAt`, `open`,
+    `newest_first`) and what a report says of it. `lib.rs`: `run_report` puts the ledger
+    beneath the run (`run_on`, `ran_report`); `preview.rs` puts it above an execution
+    (`execute_on`). `why.rs`: `from_ledgers`, and a ledger's result by hash.
+  - `crates/reeve/src/lib.rs`: `--ledger` beside each journal (`ledger_beside`), and
+    `journal_cost` with the ledger's share.
+
+  **Shown** (2026-11-28):
+  - `crates/weft-journal/tests/journal.rs` (5 ledger tests):
+    - A ledger holds what the journal of the same run does, every payload by its hash;
+      the token, the text read, and the response are not in it, not even by hash for
+      the secret ones.
+    - One that holds a payload is broken.
+    - When the file was written, the reads, the variable, and the request before it had
+      already reached the disk; nothing had before.
+    - On a disk that fails, the write is not made and the run stops saying why.
+    - Beneath a preview, the POST it answered is not in the ledger, and `note`, which ran
+      only before it, still is. With the carry switched off, the test fails.
+  - `crates/wyrd-cli/tests/ledger.rs` (6 tests), through the binary:
+    - `report.wy` writes `.wyrd/ledger/run-1.wyl`, then `run-2`. Neither the data's
+      text nor the report's is in it; their hashes are. `--ledger` names the file and
+      `--no-ledger` writes none.
+    - The ledger and the journal of one run hold the same operations with the same
+      provenance, and the same hashes for the text read and written.
+    - `replay`, `run --execute`, and `durable resume` refuse a ledger, each saying why.
+    - `why --output out/report.txt` with no journal: from the run whose write the file
+      holds; from the older of two runs when the file is put back as it left it;
+      `changed` after an edit by hand, `missing` once deleted; `--result` by hash; a file
+      no run wrote, and a directory with no ledger, refused.
+    - A preview's ledger holds five observations and no write, says it is a preview's,
+      and lists the same five definitions as the preview's journal. The execution's
+      ledger holds all six interactions, and `why` answers from it.
+    - A ledger that cannot be created stops the run before it starts.
+  - Reeve's tests: each preview's, execution's, and planner's ledger is beside its
+    journal, and its cost is reported.
+  - The flagship transcript gains one line on its recorded run:
+    `ledger .wyrd/ledger/run-1.wyl: 6 interactions`.
+  - **G3 on Reeve's workload**, release build: a read-only plan, `g3-reads`, run under
+    its warrant against the real GitHub API. It lists closed and open issues, then reads
+    each of the six closed ones again by number, so 8 GETs a run. Over 20 rounds, each
+    one run with the ledger and one without, alternating:
+    - The ledger took a median **0.47 ms** (0.42–1.79 ms) of a median **2.37 s** run:
+      **0.020%** (quartiles 0.019–0.023%, at most 0.079%). G3 asks for low single-digit
+      percent.
+    - The wall clock cannot see it. Runs without the ledger took 2.30–2.99 s, and the
+      difference with it had a median of −4.6 ms (quartiles −113 to +48 ms).
+    - Reeve's own previews of the plan report `journal 0.7 ms, ledger 0.5 ms`. One, made
+      seconds after a release build finished writing, spent 499.5 ms in its ledger's
+      write (16.8%); the two after it, 0.48 and 0.41 ms.
+    - The benchmark's pessimistic workloads (`overhead.rs`, release, five arms a round):
+      the ledger costs 2.8–3.9 µs a call with no I/O underneath, against the journal's
+      7.4–7.5 µs, and 0.30 ms a run against 3.1 ms. On 2 KiB local file reads, 0.09 ms
+      each, it is +8.4% (the journal +20.5%), so sub-millisecond local I/O still misses low
+      single digits. HTTP over loopback was within the sitting's noise.
+  - The sixth G1 journal still replays, as the same 622 interactions.
+
+  **What it is not:**
+  - Not signed, as no journal is.
+  - The hash of a short payload can be found by trying values; keyed hashing is Phase
+    4's. A URL is kept as written.
+  - Not enough to replay, execute, or resume.
+  - No ledger for a run inside the component (its boundary carries no provenance), a
+    resumed durable run, a session, or `wyrd.run`; nothing prunes the ledgers.
+  - An execution's ledger does not say its observations came from the preview; the
+    execution's report does.
+  - Its writes are on the run's path: a disk that stalls stalls the run.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
-  1. **M28 — T0 Ledger, always on.** A journal tier holding causal edges only (§13.3):
-     code hashes, principals, grants and their use, model calls, and each interaction
-     as an argument hash and a result hash. It is enough for `why`, not for replay. G3
-     is measured against it on an I/O-bound agent workload: Reeve's.
-  2. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
+  1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes
      of the active policies go in every journal entry.
-  3. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
+  2. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
      report rendered before anything runs (§16.1). The gate is measured: structural
      checks total across the standard library, and T0's overhead within budget.
 

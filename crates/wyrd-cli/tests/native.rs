@@ -60,9 +60,11 @@ fn build_says_which_functions_compiled_and_why_the_others_did_not() {
 #[test]
 fn a_compiled_run_gives_what_the_interpreter_gives() {
     let native = json(&wyrd(&["run", "--json", "--native", "examples/native.wy"]));
+    // From the repository's root, so it writes no ledger there (M28).
     let interpreted = json(&wyrd(&[
         "run",
         "--json",
+        "--no-ledger",
         "examples/native.wy",
         "--max-steps",
         "1000000000",

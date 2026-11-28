@@ -86,10 +86,18 @@ fn a_routine_is_previewed_approved_and_executed_exactly_as_previewed() {
     let preview = json_of(&reeve(&ws, &["preview", "triage", "--json"], &[AUTH]));
     assert_eq!(preview["preview"]["status"], "previewed", "{preview}");
     assert_eq!(preview["preview"]["acts"].as_array().unwrap().len(), 4);
-    // What the journal cost the preview is measured on it.
+    // What the journal and the ledger cost the preview is measured on it, and the
+    // ledger is beside the journal.
     let journal_us = preview["preview"]["journal_us"].as_u64().expect("measured");
     let run_us = preview["preview"]["run_us"].as_u64().expect("measured");
     assert!(journal_us > 0 && run_us > 0, "{preview}");
+    assert!(
+        preview["preview"]["ledger_us"].as_u64().is_some(),
+        "{preview}"
+    );
+    let ledger = preview["preview"]["ledger"].as_str().expect("a ledger");
+    assert!(ledger.ends_with("preview-001.wyl"), "{preview}");
+    assert!(std::path::Path::new(ledger).is_file(), "{ledger}");
     assert!(gh.acts().is_empty(), "{:?}", gh.acts());
     assert_eq!(gh.seen().len(), 1);
 
@@ -106,6 +114,9 @@ fn a_routine_is_previewed_approved_and_executed_exactly_as_previewed() {
     // Approved: exactly the previewed acts, in order, and nothing else.
     let done = json_of(&reeve(&ws, &["execute", "triage", "--json"], &[AUTH]));
     assert_eq!(done["execution"]["complete"], true, "{done}");
+    let ledger = done["ledger"].as_str().expect("a ledger");
+    assert!(ledger.ends_with("execution-001.wyl"), "{done}");
+    assert!(done["ledger_us"].as_u64().is_some(), "{done}");
     assert_eq!(
         gh.acts(),
         [

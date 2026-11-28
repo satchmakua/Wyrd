@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use crate::routine::{assemble, Routine};
 use crate::warrant::{derive, model_grants, render, Warrant};
 use crate::workspace::{
-    latest_journal, next_journal, write, Approval, Config, ModelConfig, Workspace,
+    latest_journal, ledger_beside, next_journal, write, Approval, Config, ModelConfig, Workspace,
 };
 
 /// The planner: a Wyrd program that writes a plan for a request.
@@ -345,6 +345,7 @@ fn planned(ws: &Workspace, config: &Config, dir: &Path, request: &str) -> Result
     }
     let journal = next_journal(dir, "planner");
     args.extend(["--record".into(), path(&journal)]);
+    args.extend(["--ledger".into(), path(&ledger_beside(&journal))]);
     let (out, _) = wyrd(&args)?;
     let report: Value =
         serde_json::from_str(&out).with_context(|| format!("the planner's report: {out}"))?;
@@ -365,12 +366,26 @@ fn planned(ws: &Workspace, config: &Config, dir: &Path, request: &str) -> Result
             report.get("models").cloned().unwrap_or(Value::Null),
         );
         fields.insert("journal".into(), json!(path(&journal)));
-        // What the journal cost the planner's run, measured on it.
+        // What the journal and the ledger cost the planner's run, measured on it.
         let recorded = report.get("journal");
         for measure in ["run_us", "journal_us"] {
             let value = recorded.and_then(|r| r.get(measure)).cloned();
             fields.insert(measure.into(), value.unwrap_or(Value::Null));
         }
+        fields.insert(
+            "ledger".into(),
+            report
+                .pointer("/ledger/path")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "ledger_us".into(),
+            report
+                .pointer("/ledger/ledger_us")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
     }
     // Kept beside the plan, with what the planner itself wrote there.
     write(
@@ -468,11 +483,13 @@ fn preview_facts(report: &Value) -> Value {
         "journal": report.pointer("/preview/journal"),
         "run_us": report.pointer("/preview/run_us"),
         "journal_us": report.pointer("/preview/journal_us"),
+        "ledger": report.pointer("/ledger/path"),
+        "ledger_us": report.pointer("/ledger/ledger_us"),
     })
 }
 
-/// What the journal cost the run, as a person reads it: `journal 0.4 ms of 2.1 s
-/// (0.019%)`.
+/// What writing the run down cost it, as a person reads it: `journal 0.4 ms, ledger
+/// 0.1 ms of 2.10 s (0.019%, 0.005%)`.
 fn journal_cost(facts: &Value) -> Option<String> {
     let run = facts.get("run_us").and_then(Value::as_u64)?;
     let journal = facts.get("journal_us").and_then(Value::as_u64)?;
@@ -480,13 +497,19 @@ fn journal_cost(facts: &Value) -> Option<String> {
         return None;
     }
     #[allow(clippy::cast_precision_loss)]
-    let (run_f, journal_f) = (run as f64, journal as f64);
-    Some(format!(
-        "journal {:.1} ms of {:.2} s ({:.3}%)",
-        journal_f / 1_000.0,
-        run_f / 1_000_000.0,
-        journal_f * 100.0 / run_f
-    ))
+    let share = |us: u64| (us as f64 / 1_000.0, us as f64 * 100.0 / run as f64);
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = run as f64 / 1_000_000.0;
+    let (journal_ms, journal_share) = share(journal);
+    Some(
+        match facts.get("ledger_us").and_then(Value::as_u64).map(share) {
+            Some((ledger_ms, ledger_share)) => format!(
+                "journal {journal_ms:.1} ms, ledger {ledger_ms:.1} ms of {seconds:.2} s \
+                 ({journal_share:.3}%, {ledger_share:.3}%)"
+            ),
+            None => format!("journal {journal_ms:.1} ms of {seconds:.2} s ({journal_share:.3}%)"),
+        },
+    )
 }
 
 fn preview(ws: &Workspace, name: &str, json: bool) -> Result<(String, i32)> {
@@ -508,6 +531,7 @@ fn previewed(ws: &Workspace, name: &str) -> Result<(Value, Warrant)> {
     let journal = next_journal(&ws.plan_dir(name)?, "preview");
     let mut args = run_args(ws, &config, &warrant, name)?;
     args.extend(["--preview".into(), path(&journal)]);
+    args.extend(["--ledger".into(), path(&ledger_beside(&journal))]);
     let (out, _) = wyrd(&args)?;
     let report: Value =
         serde_json::from_str(&out).with_context(|| format!("the preview's report: {out}"))?;
@@ -541,6 +565,9 @@ fn preview_text(name: &str, facts: &Value) -> String {
     }
     if acts.is_empty() {
         let _ = write!(out, "preview of `{name}`: it would change nothing");
+        if let Some(cost) = journal_cost(facts) {
+            let _ = write!(out, " ({cost})");
+        }
         return out;
     }
     let _ = writeln!(
@@ -687,20 +714,23 @@ fn execute(ws: &Workspace, name: &str, json: bool) -> Result<(String, i32)> {
         path(&preview),
         "--record".into(),
         path(&done),
+        "--ledger".into(),
+        path(&ledger_beside(&done)),
         "--json".into(),
     ])?;
     let report: Value =
         serde_json::from_str(&out).with_context(|| format!("the execution's report: {out}"))?;
     let execution = report.get("execution").cloned().unwrap_or(Value::Null);
     let complete = execution.get("complete") == Some(&json!(true));
-    // What the journal cost the execution, measured on it.
+    // What the journal and the ledger cost the execution, measured on it.
     let recorded = report.get("journal");
     let cost = json!({
         "run_us": recorded.and_then(|r| r.get("run_us")),
         "journal_us": recorded.and_then(|r| r.get("journal_us")),
+        "ledger_us": report.pointer("/ledger/ledger_us"),
     });
     let out = if json {
-        json!({"schema": "reeve.execute.v0", "plan": name, "status": report.get("status"), "execution": execution, "journal": path(&done), "run_us": cost["run_us"], "journal_us": cost["journal_us"]})
+        json!({"schema": "reeve.execute.v0", "plan": name, "status": report.get("status"), "execution": execution, "journal": path(&done), "ledger": report.pointer("/ledger/path"), "run_us": cost["run_us"], "journal_us": cost["journal_us"], "ledger_us": cost["ledger_us"]})
             .to_string()
     } else if complete {
         let measured = journal_cost(&cost).map_or_else(String::new, |c| format!(" ({c})"));

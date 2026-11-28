@@ -85,11 +85,11 @@ mod redact;
 mod replay;
 mod resume;
 
-pub use chain::{read, read_tail, Broken, Journal, Writer, MAGIC, NO_HEADER};
+pub use chain::{blob_hash, read, read_tail, Broken, Journal, Writer, MAGIC, NO_HEADER};
 pub use encode::{describe, describe_provenance, is_act, shown};
 pub use execute::{Execute, Executed};
 pub use preview::{Preview, ASSUMED_STATUS};
-pub use record::{Monotonic, RecordSummary, Recorder, Recording, Stopwatch};
+pub use record::{Monotonic, RecordSummary, Recorder, Recording, Stopwatch, SECRET};
 pub use redact::{redact, Redacted};
 pub use replay::{run_config, Divergence, Replay};
 pub use resume::{Resume, Resumption};
@@ -196,6 +196,12 @@ pub struct Header {
     /// and the run can be resumed from its journal after it stops (M22, §13.5).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub durable: bool,
+    /// Set on a T0 ledger (M28, §13.3), and absent on a journal: what ran, as whom, under
+    /// which grants, and each interaction with the world by what it touched and the hash
+    /// of each payload, never the payload, and of a secret one not even the hash. It
+    /// holds no blob. Enough for `wyrd why`; not enough to replay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ledger: bool,
 }
 
 /// A process recorded through an SDK, and what its journal can and cannot vouch for.

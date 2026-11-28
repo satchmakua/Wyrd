@@ -27,8 +27,11 @@ fn link(prev: &blake3::Hash, payload: &str) -> blake3::Hash {
     hasher.finalize()
 }
 
-/// The name a blob is referred to by: the BLAKE3 hash of its text, in hex.
-pub(crate) fn blob_hash(text: &str) -> String {
+/// The name a payload is known by, in a journal and in a ledger: the BLAKE3 hash of
+/// its text, in hex. A journal keeps the payload under this name; a ledger keeps only
+/// the name, so what a file holds now can be held to what a run wrote (M28).
+#[must_use]
+pub fn blob_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
@@ -305,6 +308,11 @@ impl Builder {
         }
         match parsed {
             Record::Blob(blob) => {
+                if self.ledger() {
+                    return Err(broken(
+                        "is a blob, and a ledger keeps no payload, only its hash".to_string(),
+                    ));
+                }
                 if blob_hash(&blob.text) != blob.hash {
                     let hash = short(&blob.hash);
                     return Err(broken(format!("blob {hash} does not match its text")));
@@ -315,10 +323,15 @@ impl Builder {
                 if self.header.is_some() {
                     return Err(broken("is a second header".to_string()));
                 }
+                if header.ledger && !self.blobs.is_empty() {
+                    return Err(broken(
+                        "begins a ledger after blobs, and a ledger keeps no payload".to_string(),
+                    ));
+                }
                 let mut refers = vec![header.program.source.clone()];
                 refers.extend(header.env.iter().filter_map(|var| var.value.clone()));
-                self.refers(record, &refers)?;
                 self.header = Some(*header);
+                self.refers(record, &refers)?;
             }
             Record::Event(event) => self.event(record, event)?,
             Record::Intent(intent) => self.intent(record, intent)?,
@@ -350,6 +363,12 @@ impl Builder {
     /// Whether the journal is a durable run's, as its header says.
     fn durable(&self) -> bool {
         self.header.as_ref().is_some_and(|header| header.durable)
+    }
+
+    /// Whether the journal is a T0 ledger, as its header says (M28): its references are
+    /// hashes of payloads it never kept.
+    fn ledger(&self) -> bool {
+        self.header.as_ref().is_some_and(|header| header.ledger)
     }
 
     fn event(&mut self, record: usize, event: Event) -> Result<(), Broken> {
@@ -430,6 +449,9 @@ impl Builder {
     }
 
     fn refers(&self, record: usize, hashes: &[String]) -> Result<(), Broken> {
+        if self.ledger() {
+            return Ok(());
+        }
         match hashes.iter().find(|hash| !self.blobs.contains_key(*hash)) {
             Some(missing) => Err(Broken {
                 record,

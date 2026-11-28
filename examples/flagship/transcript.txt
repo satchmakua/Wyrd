@@ -46,6 +46,7 @@ $ wyrd run forecast.wy --grant fs.read=data --grant fs.write=out --as human:satc
 
 main -> PDX: freezing (4 readings)  (2 effect performances, seed 0, as human:satchel)
 recorded run.wyj: 6 interactions, head <journal>
+ledger .wyrd/ledger/run-1.wyl: 6 interactions
 
 ## Beat 4 - the record is intact, and replays offline to the same result
 $ wyrd journal verify run.wyj

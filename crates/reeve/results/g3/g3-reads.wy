@@ -1,0 +1,18 @@
+// Read every issue in the repository, closed and open, and each closed one again by its
+// number. Reads only: what writing a run down costs is measured on it (M28, G3).
+fn plan(issues: Issues) -> Result uses { io.net } {
+    let repo = "satchmakua/Wyrd"
+    let closed = issues.list(repo, "closed")?
+    let open = issues.list(repo, "open")?
+    var fetched = 0
+    for issue in closed {
+        let number = issue.get_or("number", 0)
+        if number > 0 {
+            let again = issues.get(repo, number)?
+            if again.get_or("number", 0) == number {
+                fetched += 1
+            }
+        }
+    }
+    Ok("Listed " ++ closed.len() ++ " closed and " ++ open.len() ++ " open issue(s); read " ++ fetched ++ " closed issue(s) again by number.")
+}

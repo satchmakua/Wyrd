@@ -245,6 +245,13 @@ pub fn next_journal(dir: &Path, kind: &str) -> PathBuf {
         .unwrap_or_else(|| dir.join(format!("{kind}.wyj")))
 }
 
+/// The ledger written beside a journal (M28): the same name, ending `.wyl`, so a run's
+/// two records are found together.
+#[must_use]
+pub fn ledger_beside(journal: &Path) -> PathBuf {
+    journal.with_extension("wyl")
+}
+
 /// The latest journal of a kind in a plan's directory, if there is one.
 #[must_use]
 pub fn latest_journal(dir: &Path, kind: &str) -> Option<PathBuf> {

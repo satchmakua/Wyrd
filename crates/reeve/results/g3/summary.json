@@ -1,0 +1,191 @@
+{
+  "schema": "reeve.g3.v0",
+  "workload": "g3-reads: 8 GETs to api.github.com a run, under its warrant (net.methods=GET)",
+  "build": "release, Windows 11",
+  "date": "2026-11-28",
+  "rounds": [
+    {
+      "round": 1,
+      "events": 8,
+      "run_us": 2318827,
+      "ledger_us": 690,
+      "wall_ledger_ms": 2732.2,
+      "wall_plain_ms": 2412.6
+    },
+    {
+      "round": 2,
+      "events": 8,
+      "run_us": 2238791,
+      "ledger_us": 423,
+      "wall_ledger_ms": 2252.4,
+      "wall_plain_ms": 2335.3
+    },
+    {
+      "round": 3,
+      "events": 8,
+      "run_us": 2286761,
+      "ledger_us": 455,
+      "wall_ledger_ms": 2301.7,
+      "wall_plain_ms": 2299.4
+    },
+    {
+      "round": 4,
+      "events": 8,
+      "run_us": 2357217,
+      "ledger_us": 507,
+      "wall_ledger_ms": 2371.3,
+      "wall_plain_ms": 2519.1
+    },
+    {
+      "round": 5,
+      "events": 8,
+      "run_us": 2362914,
+      "ledger_us": 534,
+      "wall_ledger_ms": 2377.1,
+      "wall_plain_ms": 2383.8
+    },
+    {
+      "round": 6,
+      "events": 8,
+      "run_us": 2275121,
+      "ledger_us": 1786,
+      "wall_ledger_ms": 2288.4,
+      "wall_plain_ms": 2617.0
+    },
+    {
+      "round": 7,
+      "events": 8,
+      "run_us": 2369981,
+      "ledger_us": 469,
+      "wall_ledger_ms": 2383.6,
+      "wall_plain_ms": 2559.3
+    },
+    {
+      "round": 8,
+      "events": 8,
+      "run_us": 2420246,
+      "ledger_us": 685,
+      "wall_ledger_ms": 2433.2,
+      "wall_plain_ms": 2428.9
+    },
+    {
+      "round": 9,
+      "events": 8,
+      "run_us": 2367537,
+      "ledger_us": 432,
+      "wall_ledger_ms": 2381.0,
+      "wall_plain_ms": 2400.1
+    },
+    {
+      "round": 10,
+      "events": 8,
+      "run_us": 2367545,
+      "ledger_us": 436,
+      "wall_ledger_ms": 2382.2,
+      "wall_plain_ms": 2351.2
+    },
+    {
+      "round": 11,
+      "events": 8,
+      "run_us": 2312046,
+      "ledger_us": 440,
+      "wall_ledger_ms": 2327.3,
+      "wall_plain_ms": 2420.2
+    },
+    {
+      "round": 12,
+      "events": 8,
+      "run_us": 2396178,
+      "ledger_us": 524,
+      "wall_ledger_ms": 2411.5,
+      "wall_plain_ms": 2358.9
+    },
+    {
+      "round": 13,
+      "events": 8,
+      "run_us": 2789959,
+      "ledger_us": 463,
+      "wall_ledger_ms": 2804.0,
+      "wall_plain_ms": 2428.7
+    },
+    {
+      "round": 14,
+      "events": 8,
+      "run_us": 2439895,
+      "ledger_us": 470,
+      "wall_ledger_ms": 2453.1,
+      "wall_plain_ms": 2366.7
+    },
+    {
+      "round": 15,
+      "events": 8,
+      "run_us": 2333052,
+      "ledger_us": 486,
+      "wall_ledger_ms": 2346.5,
+      "wall_plain_ms": 2311.1
+    },
+    {
+      "round": 16,
+      "events": 8,
+      "run_us": 2271074,
+      "ledger_us": 1046,
+      "wall_ledger_ms": 2286.7,
+      "wall_plain_ms": 2301.0
+    },
+    {
+      "round": 17,
+      "events": 8,
+      "run_us": 2370932,
+      "ledger_us": 539,
+      "wall_ledger_ms": 2387.3,
+      "wall_plain_ms": 2507.3
+    },
+    {
+      "round": 18,
+      "events": 8,
+      "run_us": 2575522,
+      "ledger_us": 451,
+      "wall_ledger_ms": 2588.1,
+      "wall_plain_ms": 2373.8
+    },
+    {
+      "round": 19,
+      "events": 8,
+      "run_us": 2369610,
+      "ledger_us": 430,
+      "wall_ledger_ms": 2383.1,
+      "wall_plain_ms": 2991.6
+    },
+    {
+      "round": 20,
+      "events": 8,
+      "run_us": 2429784,
+      "ledger_us": 479,
+      "wall_ledger_ms": 2443.7,
+      "wall_plain_ms": 2446.1
+    }
+  ],
+  "summary": {
+    "rounds": 20,
+    "events": [
+      8
+    ],
+    "run_ms_median": 2367.5,
+    "ledger_us_median": 474.5,
+    "ledger_us_max": 1786,
+    "ledger_share_median_pct": 0.0198,
+    "ledger_share_max_pct": 0.0785,
+    "ledger_us_per_event_median": 59.3,
+    "wall_plain_ms_median": 2406.3,
+    "wall_plain_ms_range": [
+      2299.4,
+      2991.6
+    ],
+    "wall_diff_ms_median": -4.6,
+    "wall_diff_ms_quartiles": [
+      -113.2,
+      -4.6,
+      48.3
+    ]
+  }
+}

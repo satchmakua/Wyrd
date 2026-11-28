@@ -186,6 +186,13 @@ fn resumable(
              under its SDK",
         ));
     }
+    if header.ledger {
+        return Err(NotResumed::plain(
+            "ledger",
+            "it is a ledger: it holds the hash of what passed, never what passed, so there \
+             is nothing to go on from. A run recorded with `--durable` can be resumed",
+        ));
+    }
     if !header.durable {
         return Err(NotResumed::plain(
             "not-durable",

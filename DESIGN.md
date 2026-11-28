@@ -388,6 +388,17 @@ The load-bearing data structures, all rooted in content addressing:
   unions them into the answer for any output — the code that ran before it, each
   definition's author from the store, the observations before it, and the capability's
   lineage (§1.5 beat 5, at run level: an upper bound until labels arrive in Phase 4).
+- **The T0 ledger** (`weft-journal`, `wyrd-cli/src/ledger.rs`;
+  [ADR-0029](docs/adr/0029-the-t0-ledger.md)) — every `wyrd run` writes one unless told
+  not to, to `.wyrd/ledger/run-<n>.wyl`: the journal's header and events with every
+  payload named by its hash and none written, and a secret payload by nothing. It is
+  §13.3's always-on tier: enough for `wyrd why`, which with no journal named asks the
+  ledgers for the run whose write a file holds now, and not enough to replay. It sits
+  beneath every other host, so a preview's acts are not in it, except for an execution,
+  where it sits above `Execute` as the execution's journal would. What ran before an
+  operation that never reaches it is carried to the next that does. It reaches the disk
+  before and after an act or a model call, and at the end; an act is not made unless what
+  led to it is written.
 - **Preview and execute** (`weft-journal`;
   [ADR-0013](docs/adr/0013-preview-and-execute.md)) — two more hosts. `Preview` passes a
   run's observations to the world and records its acts — writes, and requests other
@@ -579,9 +590,11 @@ for adversarial review (§20.3). The ones that bear on early building:
   and +23% on small local file reads, which misses G3's low-single-digit target for
   sub-millisecond local I/O. By arithmetic from the cost per interaction, not by
   measurement, it meets the target wherever an interaction takes a millisecond or more,
-  as a model call or a remote API does. Because the journal keeps payloads, these
-  figures bound a hash-only T0 ledger from above; recording less (§18) is the lever if
-  the always-on tier proves too costly.
+  as a model call or a remote API does. The T0 ledger every run writes
+  ([ADR-0029](docs/adr/0029-the-t0-ledger.md)) is measured on Reeve's workload against the
+  real GitHub API: 0.47 ms of a 2.37 s run, 0.020%, which meets G3. On the benchmark it
+  costs 2.8–3.9 µs a call with no I/O underneath and +8.4% on 2 KiB local file reads, so
+  sub-millisecond local I/O still misses; recording less (§18) is the lever there.
 - **What a durable run promises, and what it costs (G4).** A durable step costs
   1.7–2.4 ms on one machine's disk, nearly all of it the sync of each record. The
   vendors' own figures, not measured beside these, are 1–2 ms for DBOS, about 50 ms for

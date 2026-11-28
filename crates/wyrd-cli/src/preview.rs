@@ -20,7 +20,9 @@ use weft_journal::{is_act, run_config, Divergence, Execute, Executed, Journal, R
 use wyrd_eval::{Host, Run, RuntimeError};
 use wyrd_syntax::parse;
 
+use crate::durable::JournalFile;
 use crate::journal::{open, plural, record_run};
+use crate::ledger::{self, LedgerAt};
 use crate::{credentials, outcome_report, run_facts, RunOptions};
 
 /// What a preview assumes of every act, said in every report of one.
@@ -235,6 +237,7 @@ pub fn execute_report(
     program: Option<(&str, &str)>,
     host: &mut (dyn Host + Send),
     record: Option<&Path>,
+    ledger: Option<&LedgerAt>,
     json: bool,
 ) -> (String, bool) {
     let journal = match open(bytes) {
@@ -246,6 +249,13 @@ pub fn execute_report(
     };
     if journal.header.process.is_some() {
         let reason = format!("`{path}` is the journal of a process, not of a Wyrd run");
+        return not_executed(path, &reason, json);
+    }
+    if journal.header.ledger {
+        let reason = format!(
+            "`{path}`: it is a ledger: it holds the hash of what was observed, not what was, \
+             so there is nothing to answer an execution from; execute the preview's journal"
+        );
         return not_executed(path, &reason, json);
     }
     let (program_path, source) = match program {
@@ -290,45 +300,139 @@ pub fn execute_report(
         return not_executed(path, &reason, json);
     }
 
-    let mut execute = match Execute::new(&journal, host) {
-        Ok(execute) => execute,
-        Err(why) => return not_executed(path, &format!("`{path}`: {why}"), json),
+    let held = (program_path.as_str(), source.as_str(), &parsed.module);
+    let (ledger_path, file) = match ledger.map(ledger::open).transpose() {
+        Ok(opened) => opened.unzip(),
+        Err(problem) => return not_executed(path, &problem, json),
     };
-    let entry = header.entry.as_str();
-    let (outcome, recorded) = match record {
-        None => (
-            wyrd_eval::run_in_world(&parsed.module, entry, config, &mut execute),
-            None,
-        ),
-        Some(to) => {
-            match record_run(
-                &program_path,
-                &source,
-                &parsed.module,
-                &options,
-                config,
+    let kept = Kept {
+        record,
+        ledger: file,
+    };
+    let mut done = match execute_on(path, &journal, held, &options, config, host, kept) {
+        Ok(done) => done,
+        Err(reason) => return not_executed(path, &reason, json),
+    };
+    let ledgered = done.ledgered.take();
+    let (report, failed) = done.report(path, held, &options, &journal, json);
+    match (ledger_path, ledgered) {
+        (Some(at), Some(Ok(summary))) => (ledger::with_ledger(report, json, &at, &summary), failed),
+        (Some(at), Some(Err(problem))) => (ledger::unfinished(report, json, &at, &problem), true),
+        _ => (report, failed),
+    }
+}
+
+/// Where an execution is written down: the journal `--record` names, if it names one,
+/// and the ledger.
+struct Kept<'r> {
+    record: Option<&'r Path>,
+    ledger: Option<std::fs::File>,
+}
+
+/// An execution that was made: how the run went, what was performed, the journal it was
+/// recorded to, if it was, and how its ledger went.
+struct Done<'r> {
+    outcome: Result<Run, RuntimeError>,
+    executed: Executed,
+    recorded: Option<(&'r Path, RecordSummary)>,
+    ledgered: Option<Result<RecordSummary, String>>,
+}
+
+impl Done<'_> {
+    fn report(
+        self,
+        path: &str,
+        (program_path, source, _): (&str, &str, &wyrd_syntax::ast::Module),
+        options: &RunOptions,
+        journal: &Journal,
+        json: bool,
+    ) -> (String, bool) {
+        Execution {
+            path,
+            program_path,
+            source,
+            options,
+            journal,
+            outcome: &self.outcome,
+            executed: &self.executed,
+            recorded: self.recorded,
+        }
+        .report(json)
+    }
+}
+
+/// Run the program held to its preview, reaching the world through `host`, and write it
+/// down where it is to be kept. Gives what was done, or why it was not.
+///
+/// The ledger is above the execution, where a journal of it is: it holds the run's
+/// interactions as the run met them, the observations its preview answered and the acts
+/// it performed (M28).
+fn execute_on<'r>(
+    path: &str,
+    journal: &Journal,
+    held: (&str, &str, &wyrd_syntax::ast::Module),
+    options: &RunOptions,
+    config: wyrd_eval::RunConfig,
+    host: &mut (dyn Host + Send),
+    kept: Kept<'r>,
+) -> Result<Done<'r>, String> {
+    let mut execute = Execute::new(journal, host).map_err(|why| format!("`{path}`: {why}"))?;
+    let (outcome, recorded, ledgered) = match kept.ledger {
+        None => {
+            let (outcome, recorded) = run_held(held, options, config, &mut execute, kept.record)?;
+            (outcome, recorded, None)
+        }
+        Some(file) => {
+            let (program_path, source, module) = held;
+            let recording = crate::journal::recording(
+                program_path,
+                source,
+                module,
+                options,
+                config.clock_start_ms,
+            );
+            let mut written = weft_journal::Recorder::ledger(
                 &mut execute,
-                to,
-            ) {
-                Ok((outcome, summary)) => (outcome, Some((to, summary))),
-                Err(problem) => {
-                    return not_executed(path, &format!("not recorded: {problem}"), json)
-                }
-            }
+                JournalFile::new(file, false),
+                recording,
+            )
+            .map_err(|e| format!("its ledger could not be written: {e}"))?;
+            let (outcome, recorded) = run_held(held, options, config, &mut written, kept.record)?;
+            let summary = written
+                .finish(&outcome)
+                .map(|(_, summary)| summary)
+                .map_err(|e| e.to_string());
+            (outcome, recorded, Some(summary))
         }
     };
     let (_, executed) = execute.finish(&outcome);
-    Execution {
-        path,
-        program_path: &program_path,
-        source: &source,
-        options: &options,
-        journal: &journal,
-        outcome: &outcome,
-        executed: &executed,
+    Ok(Done {
+        outcome,
+        executed,
         recorded,
+        ledgered,
+    })
+}
+
+/// Run the held program on `host`, recording it if `record` names a journal.
+#[allow(clippy::type_complexity)]
+fn run_held<'r>(
+    (program_path, source, module): (&str, &str, &wyrd_syntax::ast::Module),
+    options: &RunOptions,
+    config: wyrd_eval::RunConfig,
+    host: &mut (dyn Host + Send),
+    record: Option<&'r Path>,
+) -> Result<(Result<Run, RuntimeError>, Option<(&'r Path, RecordSummary)>), String> {
+    match record {
+        None => Ok((
+            wyrd_eval::run_in_world(module, options.entry, config, host),
+            None,
+        )),
+        Some(to) => match record_run(program_path, source, module, options, config, host, to) {
+            Ok((outcome, summary)) => Ok((outcome, Some((to, summary)))),
+            Err(problem) => Err(format!("not recorded: {problem}")),
+        },
     }
-    .report(json)
 }
 
 /// An execution, as its report needs it: the preview, the program that was held to it,
@@ -454,6 +558,13 @@ fn write_stopped(out: &mut String, stopped: &Divergence, halted: bool, acts: &st
 /// What `wyrd journal show` says of a journal that is a preview.
 #[must_use]
 pub(crate) fn preview_note(journal: &Journal) -> Option<String> {
+    if journal.header.preview && journal.header.ledger {
+        return Some(
+            "a preview's ledger: what the preview observed of the world; its acts were not \
+             made, and are not in it"
+                .to_string(),
+        );
+    }
     journal.header.preview.then(|| {
         let acts = journal.events.iter().filter(|e| is_act(e)).count();
         format!(

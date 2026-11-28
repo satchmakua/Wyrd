@@ -329,7 +329,15 @@ pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
 // --- Describing events ---------------------------------------------------------------
 
 /// A blob as `show` may print it: its size and hash, or only its size if it is secret.
+/// A ledger kept neither its text nor, for a secret one, its hash (M28).
 fn blob_size(journal: &Journal, hash: &str) -> String {
+    if journal.header.ledger {
+        return if hash == crate::SECRET {
+            "a secret, not kept".to_string()
+        } else {
+            format!("by hash {}", short(hash))
+        };
+    }
     let bytes = journal.text(hash).map_or(0, str::len);
     if journal.is_secret(hash) {
         format!("{bytes} bytes (secret, not shown)")
@@ -349,9 +357,14 @@ fn plain(path: &str) -> &str {
 /// an act without performing it, and an execution performs only the acts recorded.
 #[must_use]
 pub fn is_act(event: &Event) -> bool {
-    match event.op.as_str() {
+    act(&event.op, &event.args)
+}
+
+/// Whether the interaction `op`, made with `args`, is an act.
+pub(crate) fn act(op: &str, args: &Value) -> bool {
+    match op {
         "fs.write" => true,
-        "http" => event.args.get("method").and_then(Value::as_str) != Some("GET"),
+        "http" => args.get("method").and_then(Value::as_str) != Some("GET"),
         _ => false,
     }
 }
@@ -382,7 +395,11 @@ fn described(event: &Event, journal: &Journal) -> String {
         Some(Ok(ok)) => match event.op.as_str() {
             "fs.resolve" => plain(ok.as_str().unwrap_or("?")).to_string(),
             "fs.read" | "tool" => blob_size(journal, ok.as_str().unwrap_or("")),
-            "fs.list" => format!("{} names", ok.as_array().map_or(0, Vec::len)),
+            "fs.list" => match ok.as_str() {
+                // A ledger keeps a listing's names by their hash.
+                Some(hash) => format!("names by hash {}", short(hash)),
+                None => format!("{} names", ok.as_array().map_or(0, Vec::len)),
+            },
             "fs.exists" => if ok.as_bool() == Some(true) {
                 "yes"
             } else {
@@ -501,6 +518,13 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
         let Some(hash) = value.as_str() else {
             return value.clone();
         };
+        if journal.header.ledger {
+            return if hash == crate::SECRET {
+                json!({ "secret": true })
+            } else {
+                json!({ "hash": hash })
+            };
+        }
         let bytes = journal.text(hash).map_or(0, str::len);
         if journal.is_secret(hash) {
             json!({ "secret": true, "bytes": bytes })

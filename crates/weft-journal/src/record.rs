@@ -18,6 +18,23 @@ use crate::{
     ProcessNote, Program, Record, Resumed,
 };
 
+/// What a ledger writes in place of a secret payload (M28): nothing of it, not even its
+/// hash, since a hash of a short secret can be undone by trying every value (§13.4).
+pub const SECRET: &str = "secret";
+
+/// Payloads as a ledger keeps them: by hash alone, and a secret one not at all.
+struct Ledgered;
+
+impl Payloads for Ledgered {
+    fn put(&mut self, text: &str, secret: bool) -> String {
+        if secret {
+            SECRET.to_string()
+        } else {
+            blob_hash(text)
+        }
+    }
+}
+
 /// What a recording's header says: the program and what it runs under. The caller
 /// knows these; the recorder writes them down.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +134,12 @@ pub struct Recorder<H: Host, W: Write> {
     failure: Option<String>,
     /// A durable run's: each act is written down as intended before it is made.
     durable: bool,
+    /// A T0 ledger's (M28): every payload by hash, none written.
+    ledger: bool,
+    /// Whether an interaction was written down since the interpreter last said what it
+    /// was doing. A ledger beneath a preview never sees what the preview answers itself,
+    /// so what ran before it is carried to the next interaction that does reach it.
+    noted: bool,
 }
 
 /// Payloads written to the journal as they are met. A write that fails is kept, to
@@ -148,6 +171,50 @@ impl<H: Host, W: Write> Recorder<H, W> {
         Self::begin(inner, out, recording, false, Box::new(Monotonic::new()))
     }
 
+    /// Begin a T0 ledger on `out` (M28, §13.3): the same header and events a journal
+    /// holds, each payload by its hash and none of them written, a secret one not even
+    /// by its hash. It is enough for `wyrd why`, not for replay, and is never a durable
+    /// run's. What it holds reaches `out` before and after whatever reaches past the
+    /// run, an act or a model call, and at the end: an act is not made unless what led
+    /// to it is written, and the program goes on only once the act is. Observations wait
+    /// between them, so a run that stops on its own loses at most the ones after its
+    /// last act, which led to nothing in the world.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing the header.
+    pub fn ledger(inner: H, out: W, mut recording: Recording) -> io::Result<Self> {
+        recording.durable = false;
+        Self::begin_as(
+            inner,
+            out,
+            recording,
+            false,
+            true,
+            Box::new(Monotonic::new()),
+        )
+    }
+
+    /// Begin the ledger of a preview, beneath it: what the preview observed of the
+    /// world. Its header says it is a preview's, since the acts the preview answered
+    /// itself never reach it, and a reader is not to take their absence for a run that
+    /// made none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing its header.
+    pub fn ledger_of_preview(inner: H, out: W, mut recording: Recording) -> io::Result<Self> {
+        recording.durable = false;
+        Self::begin_as(
+            inner,
+            out,
+            recording,
+            true,
+            true,
+            Box::new(Monotonic::new()),
+        )
+    }
+
     /// Begin a journal on `out`, timing the run by `watch` (M23).
     ///
     /// # Errors
@@ -168,14 +235,31 @@ impl<H: Host, W: Write> Recorder<H, W> {
         out: W,
         recording: Recording,
         preview: bool,
+        watch: Box<dyn Stopwatch>,
+    ) -> io::Result<Self> {
+        Self::begin_as(inner, out, recording, preview, false, watch)
+    }
+
+    /// Begin a journal, or a ledger: a ledger writes no blob, only hashes.
+    fn begin_as(
+        inner: H,
+        out: W,
+        recording: Recording,
+        preview: bool,
+        ledger: bool,
         mut watch: Box<dyn Stopwatch>,
     ) -> io::Result<Self> {
         let began = watch.now_us();
         let mut writer = Writer::new(out)?;
-        let source = writer.blob(&recording.source, false)?;
+        let source = if ledger {
+            blob_hash(&recording.source)
+        } else {
+            writer.blob(&recording.source, false)?
+        };
         let mut env = Vec::with_capacity(recording.env.len());
         for (name, value) in recording.env {
             let value = match value {
+                Some(_) if ledger => Some(SECRET.to_string()),
                 Some(value) => Some(writer.blob(&value, true)?),
                 None => None,
             };
@@ -202,8 +286,13 @@ impl<H: Host, W: Write> Recorder<H, W> {
             process: recording.process,
             preview,
             durable: recording.durable,
+            ledger,
         })))?;
-        writer.flush()?;
+        // A ledger's header waits with what follows it, until something reaches past
+        // the run or the run ends.
+        if !ledger {
+            writer.flush()?;
+        }
         let started = watch.now_us();
         Ok(Recorder {
             inner,
@@ -216,6 +305,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
             writing: Duration::from_micros(started.saturating_sub(began)),
             failure: None,
             durable: recording.durable,
+            ledger,
+            noted: true,
         })
     }
 
@@ -243,6 +334,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
             watch,
             failure: None,
             durable: true,
+            ledger: false,
+            noted: true,
         })
     }
 
@@ -259,7 +352,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
         let spent = self.since(began);
         self.writing += spent;
         if let Err(error) = written {
-            self.failure = Some(format!("its journal could not be written: {error}"));
+            self.failure = Some(format!("its {} could not be written: {error}", self.kind()));
         }
     }
 
@@ -283,9 +376,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
     /// reach the disk, so a run that stops while it is in flight says so (M22). A run
     /// whose journal cannot take the intent does not make the act.
     fn intend(&mut self, call: &Call) -> Result<(), String> {
-        if let Some(failure) = &self.failure {
-            return Err(failure.clone());
-        }
+        self.reaching()?;
         if !self.durable {
             return Ok(());
         }
@@ -307,6 +398,27 @@ impl<H: Host, W: Write> Recorder<H, W> {
         })
     }
 
+    /// Before an act or a model call: a ledger holds the observations before it in
+    /// memory, and writes them out now, so nothing reaches past the run that its ledger
+    /// could not take what led to (M28).
+    fn reaching(&mut self) -> Result<(), String> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        if !self.ledger {
+            return Ok(());
+        }
+        let began = self.watch.now_us();
+        let flushed = self.writer.flush();
+        let spent = self.since(began);
+        self.writing += spent;
+        flushed.map_err(|error| {
+            let failure = format!("its ledger could not be written: {error}");
+            self.failure = Some(failure.clone());
+            failure
+        })
+    }
+
     /// Write one interaction down.
     fn note(&mut self, call: &Call, answer: &Answer) {
         self.note_as(call, answer, false);
@@ -319,15 +431,30 @@ impl<H: Host, W: Write> Recorder<H, W> {
         }
         let began = self.watch.now_us();
         let at_us = self.elapsed_us();
-        let mut stored = Stored {
-            writer: &mut self.writer,
-            error: None,
+        let (args, result, error) = if self.ledger {
+            let args = call.args(&mut Ledgered);
+            let mut result = answer.to_json(&mut Ledgered);
+            // A listing's names are what the world answered, kept by their hash too.
+            if call.op() == "fs.list" {
+                if let Some(names) = result.get_mut("ok") {
+                    *names = serde_json::Value::String(blob_hash(&names.to_string()));
+                }
+            }
+            (args, result, None)
+        } else {
+            let mut stored = Stored {
+                writer: &mut self.writer,
+                error: None,
+            };
+            let args = call.args(&mut stored);
+            let result = answer.to_json(&mut stored);
+            (args, result, stored.error)
         };
-        let args = call.args(&mut stored);
-        let result = answer.to_json(&mut stored);
         // The interaction reaches the operating system before the program is handed
-        // its answer, so the record never trails what the program acted on.
-        let written = match stored.error {
+        // its answer, so the record never trails what the program acted on. A ledger
+        // holds an observation until something reaches past the run.
+        let waits = self.ledger && !(crate::encode::act(call.op(), &args) || call.op() == "model");
+        let written = match error {
             Some(error) => Err(error),
             None => self
                 .writer
@@ -340,16 +467,28 @@ impl<H: Host, W: Write> Recorder<H, W> {
                     result,
                     previewed,
                 }))
-                .and_then(|()| self.writer.flush()),
+                .and_then(|()| if waits { Ok(()) } else { self.writer.flush() }),
         };
         match written {
-            Ok(()) => self.events += 1,
+            Ok(()) => {
+                self.events += 1;
+                self.noted = true;
+            }
             Err(error) => {
-                self.failure = Some(format!("its journal could not be written: {error}"));
+                self.failure = Some(format!("its {} could not be written: {error}", self.kind()));
             }
         }
         let spent = self.since(began);
         self.writing += spent;
+    }
+
+    /// What this record is called in a message: a ledger, or a journal.
+    fn kind(&self) -> &'static str {
+        if self.ledger {
+            "ledger"
+        } else {
+            "journal"
+        }
     }
 
     /// Write how the run finished, and give back the host it wrapped.
@@ -363,13 +502,16 @@ impl<H: Host, W: Write> Recorder<H, W> {
             return Err(io::Error::other(failure));
         }
         let (status, value, error, output, performances) = match outcome {
-            Ok(run) => (
-                "ok",
-                Some(serde_json::to_value(&run.value).map_err(io::Error::other)?),
-                None,
-                &run.output,
-                Some(run.performances),
-            ),
+            Ok(run) => {
+                let value = serde_json::to_value(&run.value).map_err(io::Error::other)?;
+                // What the run gave back is a payload too: a ledger keeps its hash.
+                let value = if self.ledger {
+                    serde_json::Value::String(blob_hash(&value.to_string()))
+                } else {
+                    value
+                };
+                ("ok", Some(value), None, &run.output, Some(run.performances))
+            }
             Err(failure) => (
                 "error",
                 None,
@@ -380,7 +522,11 @@ impl<H: Host, W: Write> Recorder<H, W> {
         };
         let began = self.watch.now_us();
         let lines = serde_json::to_string(output).map_err(io::Error::other)?;
-        let output = self.writer.blob(&lines, false)?;
+        let output = if self.ledger {
+            blob_hash(&lines)
+        } else {
+            self.writer.blob(&lines, false)?
+        };
         let duration_us = self.elapsed_us();
         self.writer.write(&Record::End(End {
             events: self.events,
@@ -462,6 +608,7 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     }
 
     fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        self.reaching()?;
         let answer = self.inner.model(call);
         // What it cost, at the price the operator gave for the model, if they gave one.
         let cost = match (&answer, call.price) {
@@ -501,12 +648,25 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     }
 
     fn provenance(&mut self, provenance: &Provenance) {
-        self.provenance = provenance.clone();
+        if self.ledger && !self.noted {
+            // The last operation never reached this ledger: a preview above it answered
+            // it. What ran before it ran before this one too, so it is carried on, and
+            // `wyrd why` still has everything that ran (M28).
+            let ran: std::collections::BTreeSet<&String> =
+                self.provenance.ran.iter().chain(&provenance.ran).collect();
+            let mut carried = provenance.clone();
+            carried.ran = ran.into_iter().cloned().collect();
+            self.provenance = carried;
+        } else {
+            self.provenance = provenance.clone();
+        }
+        self.noted = false;
         self.inner.provenance(provenance);
     }
 
     fn halted(&mut self) -> Option<String> {
-        // A run the operator asked to have recorded does not go on unrecorded.
+        // A run the operator asked to have recorded does not go on unrecorded, and a run
+        // does not go on past what its ledger could not write down.
         self.failure.clone().or_else(|| self.inner.halted())
     }
 }

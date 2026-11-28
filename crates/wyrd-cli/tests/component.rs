@@ -229,7 +229,7 @@ fn what_the_broker_inside_refuses_it_refuses_as_the_broker_here_does() {
     )
     .unwrap();
     let peek = ["--json", "run", "peek.wy", "--grant", "fs.read=data"];
-    let here: Value = serde_json::from_slice(&wyrd(&dir, &peek).stdout).unwrap();
+    let mut here: Value = serde_json::from_slice(&wyrd(&dir, &peek).stdout).unwrap();
     let mut inside_args = peek.to_vec();
     inside_args.extend(["--component", component()]);
     let mut inside: Value = serde_json::from_slice(&wyrd(&dir, &inside_args).stdout).unwrap();
@@ -240,6 +240,9 @@ fn what_the_broker_inside_refuses_it_refuses_as_the_broker_here_does() {
         .unwrap()
         .remove("component")
         .is_some());
+    // The run made here writes a ledger; a run inside the component writes none yet.
+    assert!(here.as_object_mut().unwrap().remove("ledger").is_some());
+    assert!(inside.get("ledger").is_none(), "{inside}");
     assert_eq!(inside, here);
 }
 

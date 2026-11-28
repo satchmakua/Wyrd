@@ -306,7 +306,8 @@ fn who_wrote_what_from_main_is_a_store_query() {
 fn the_delegate_example_says_who_did_what() {
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let out = wyrd(root)
-        .args(["--json", "run", "examples/delegate.wy"])
+        // From the repository's root, so it writes no ledger there (M28).
+        .args(["--json", "run", "--no-ledger", "examples/delegate.wy"])
         .args(["--grant", "fs.read=examples/data", "--as", "human:satchel"])
         .output()
         .unwrap();

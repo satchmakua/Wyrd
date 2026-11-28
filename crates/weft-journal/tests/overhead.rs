@@ -23,9 +23,10 @@
 //! no calls at all measures what recording costs once per run — creating the journal,
 //! its header and its end — which the per-call figures otherwise carry a share of.
 //!
-//! Each run is made three ways: plain; recorded into a sink that discards the bytes,
-//! which isolates the in-process cost (encoding, hashing); and recorded to a file,
-//! which adds writing it. The three alternate within a round, in an order that
+//! Each run is made five ways: plain; recorded into a sink that discards the bytes,
+//! which isolates the in-process cost (encoding, hashing); recorded to a file, which
+//! adds writing it; and the same two for the T0 ledger (M28), which hashes every
+//! payload and writes none. The five alternate within a round, in an order that
 //! rotates from round to round, and the cost is the median over rounds of each
 //! round's own difference, so drift in the machine's speed cancels instead of
 //! landing on one side.
@@ -200,7 +201,18 @@ enum Arm {
     Plain,
     Sink,
     File,
+    LedgerSink,
+    LedgerFile,
 }
+
+/// Every arm, in the order a round begins from.
+const ARMS: [Arm; 5] = [
+    Arm::Plain,
+    Arm::Sink,
+    Arm::File,
+    Arm::LedgerSink,
+    Arm::LedgerFile,
+];
 
 struct Bench<'a> {
     module: &'a Module,
@@ -208,6 +220,7 @@ struct Bench<'a> {
     dir: &'a Path,
     grants: &'a [String],
     journal: PathBuf,
+    ledger: PathBuf,
 }
 
 impl Bench<'_> {
@@ -249,6 +262,13 @@ impl Bench<'_> {
         recorder.finish(&outcome).expect("finish");
     }
 
+    fn ledgered<H: Host + Send, W: Write + Send>(&self, host: H, out: W) {
+        let mut ledger = Recorder::ledger(host, out, self.recording()).expect("start");
+        let outcome = run_in_world(self.module, "main", self.config(), &mut ledger);
+        outcome.as_ref().expect("the run succeeds");
+        ledger.finish(&outcome).expect("finish");
+    }
+
     /// One run, and how long it took — opening the journal included.
     fn once<H: Host + Send>(&self, arm: Arm, mut host: H) -> Duration {
         let started = Instant::now();
@@ -262,35 +282,38 @@ impl Bench<'_> {
                 let file = fs::File::create(&self.journal).expect("create the journal");
                 self.recorded(host, BufWriter::new(file));
             }
+            Arm::LedgerSink => self.ledgered(host, io::sink()),
+            Arm::LedgerFile => {
+                let file = fs::File::create(&self.ledger).expect("create the ledger");
+                self.ledgered(host, BufWriter::new(file));
+            }
         }
         started.elapsed()
     }
 
-    /// The median plain run, its range, and the median cost of each way of recording,
-    /// all in milliseconds.
-    fn measure<H: Host + Send>(&self, host: impl Fn() -> H) -> (f64, f64, f64, f64, f64) {
+    /// The median plain run, its range, and the median cost of each other arm, in
+    /// `ARMS` order after the plain one, all in milliseconds.
+    fn measure<H: Host + Send>(&self, host: impl Fn() -> H) -> (f64, f64, f64, [f64; 4]) {
         // One of each first, to warm the caches and the connection path.
-        for arm in [Arm::Plain, Arm::Sink, Arm::File] {
+        for arm in ARMS {
             self.once(arm, host());
         }
-        let (mut plain, mut sink, mut file) = (Vec::new(), Vec::new(), Vec::new());
-        let orders = [
-            [Arm::Plain, Arm::Sink, Arm::File],
-            [Arm::Sink, Arm::File, Arm::Plain],
-            [Arm::File, Arm::Plain, Arm::Sink],
-        ];
+        let mut plain = Vec::new();
+        let mut costs: [Vec<f64>; 4] = Default::default();
         for round in 0..ROUNDS {
-            let mut times = [0.0; 3];
-            for arm in orders[round % orders.len()] {
+            let mut times = [0.0; ARMS.len()];
+            for i in 0..ARMS.len() {
+                let arm = ARMS[(i + round) % ARMS.len()];
                 times[arm as usize] = ms(self.once(arm, host()));
             }
             plain.push(times[0]);
-            sink.push(times[1] - times[0]);
-            file.push(times[2] - times[0]);
+            for (cost, time) in costs.iter_mut().zip(&times[1..]) {
+                cost.push(time - times[0]);
+            }
         }
         let low = plain.iter().copied().fold(f64::INFINITY, f64::min);
         let high = plain.iter().copied().fold(0.0, f64::max);
-        (median(plain), low, high, median(sink), median(file))
+        (median(plain), low, high, costs.map(median))
     }
 }
 
@@ -316,8 +339,14 @@ fn recording_overhead_on_io_bound_runs() {
     let authority = serve();
 
     println!(
-        "\n{:<17} {:>6} {:>18} {:>17} {:>17}",
-        "workload", "calls", "plain ms (range)", "encode+hash", "+ write to file"
+        "\n{:<17} {:>6} {:>18} {:>17} {:>17} {:>17} {:>17}",
+        "workload",
+        "calls",
+        "plain ms (range)",
+        "journal: encode",
+        "+ write to file",
+        "ledger: hash",
+        "+ write to file"
     );
     for (name, net, real, calls) in [
         ("http, loopback", Some(true), true, COUNT),
@@ -339,8 +368,9 @@ fn recording_overhead_on_io_bound_runs() {
             dir: &dir,
             grants: &grants,
             journal: dir.join("bench.wyj"),
+            ledger: dir.join("bench.wyl"),
         };
-        let (plain, low, high, sink, file) = if real {
+        let (plain, low, high, [sink, file, ledger_sink, ledger_file]) = if real {
             bench.measure(|| RealHost::in_dir(&dir))
         } else {
             bench.measure(|| Memory {
@@ -362,12 +392,18 @@ fn recording_overhead_on_io_bound_runs() {
             }
         };
         println!(
-            "{name:<17} {calls:>6} {:>18} {:>17} {:>17}",
+            "{name:<17} {calls:>6} {:>18} {:>17} {:>17} {:>17} {:>17}",
             format!("{plain:.1} ({low:.0}-{high:.0})"),
             cost(sink),
             cost(file),
+            cost(ledger_sink),
+            cost(ledger_file),
         );
     }
-    let size = fs::metadata(dir.join("bench.wyj")).map_or(0, |m| m.len());
-    println!("(costs are per call; the last journal written was {size} bytes)");
+    let size = |name: &str| fs::metadata(dir.join(name)).map_or(0, |m| m.len());
+    println!(
+        "(costs are per call; the last journal written was {} bytes, the last ledger {})",
+        size("bench.wyj"),
+        size("bench.wyl")
+    );
 }

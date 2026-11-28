@@ -61,6 +61,13 @@ impl<'j, H: Host> Execute<'j, H> {
     /// that happened, whose acts were already made; or the previewed run did not
     /// finish, so what it would go on to do was never seen.
     pub fn new(preview: &'j Journal, inner: H) -> Result<Self, String> {
+        if preview.header.ledger {
+            return Err(
+                "it is a ledger: it holds the hash of what was observed, not what was, so \
+                 there is nothing to answer an execution from; execute the preview's journal"
+                    .to_string(),
+            );
+        }
         if !preview.header.preview {
             return Err(
                 "it is the record of a run that happened, not a preview: its acts were made \

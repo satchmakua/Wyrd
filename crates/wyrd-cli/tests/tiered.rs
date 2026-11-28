@@ -382,11 +382,12 @@ fn main(fs: Fs) -> Int uses { io.fs.write } {
             args.push("--compiled");
         }
         let mut report: Value = serde_json::from_slice(&wyrd(&dir, &args).stdout).unwrap();
-        // How much compiled, and the journal's own name, head, and times, are all that
-        // differ; the journals' events are compared below.
+        // How much compiled, and the journal's and the ledger's own names, heads, and
+        // times, are all that differ; the journals' events are compared below.
         let facts = report.as_object_mut().unwrap();
         facts.remove("compiled");
         facts.remove("journal");
+        assert!(facts.remove("ledger").is_some(), "{report}");
         report
     };
     let interpreted = record("interpreted.wyj", false);
@@ -427,8 +428,11 @@ fn a_call_on_a_capability_in_compiled_code_goes_to_the_broker() {
             args.push("--compiled");
         }
         let mut report: Value = serde_json::from_slice(&wyrd(&dir, &args).stdout).unwrap();
-        // Only a compiled run says how much of it compiled; the rest is the same.
-        let reported = report.as_object_mut().unwrap().remove("compiled");
+        // Only a compiled run says how much of it compiled, and each run names its own
+        // ledger; the rest is the same.
+        let facts = report.as_object_mut().unwrap();
+        let reported = facts.remove("compiled");
+        assert!(facts.remove("ledger").is_some(), "{report}");
         assert_eq!(reported.is_some(), compiled, "{report}");
         report
     };

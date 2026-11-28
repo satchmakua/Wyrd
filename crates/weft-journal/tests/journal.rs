@@ -5,8 +5,10 @@
 //! the record and notices exactly where a run parts from it. The real filesystem and
 //! network are recorded and replayed end to end in `wyrd-cli`'s tests.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use weft_journal::{
     describe, is_act, read, read_tail, redact, run_config, shown, Clock, Definition, Divergence,
@@ -36,6 +38,10 @@ struct FakeWorld {
     sent: Vec<(String, String, Option<String>)>,
     /// Every file written, in order.
     wrote: Vec<String>,
+    /// Where a ledger's bytes arrive, if a test watches them, and what had arrived
+    /// there when each file was written (M28).
+    probe: Option<Arc<Mutex<Vec<u8>>>>,
+    seen_at_write: Vec<String>,
 }
 
 fn key(path: &Path) -> String {
@@ -80,6 +86,10 @@ impl Host for FakeWorld {
     }
 
     fn fs_write(&mut self, real: &Path, text: &str) -> Result<(), String> {
+        if let Some(probe) = &self.probe {
+            let arrived = String::from_utf8_lossy(&probe.lock().unwrap()).into_owned();
+            self.seen_at_write.push(arrived);
+        }
         self.wrote.push(key(real));
         self.files.insert(key(real), text.to_string());
         Ok(())
@@ -1378,4 +1388,256 @@ fn a_journal_cut_after_any_record_resumes_to_the_whole_runs_events() {
             "cut after line {k}"
         );
     }
+}
+
+/// Record `src` running in `world` to a T0 ledger (M28), and return its text.
+fn ledgered(src: &str, world: &mut FakeWorld) -> (String, Result<Run, RuntimeError>) {
+    let parsed = parse(src);
+    let run_config = config(
+        src,
+        RunConfig {
+            grants: Grants::parse(GRANTS).unwrap(),
+            env: BTreeMap::from([("TOKEN".to_string(), None)]),
+            ..RunConfig::default()
+        },
+    );
+    let mut out = Vec::new();
+    let mut ledger = Recorder::ledger(&mut *world, &mut out, recording(src)).expect("start");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut ledger);
+    let (_, summary) = ledger.finish(&outcome).expect("finish");
+    let text = String::from_utf8(out).expect("a ledger is text");
+    assert_eq!(
+        summary.records + 1,
+        text.lines().count(),
+        "every record counted"
+    );
+    (text, outcome)
+}
+
+#[test]
+fn a_ledger_holds_what_the_journal_does_with_every_payload_by_hash() {
+    let (text, outcome) = ledgered(PROGRAM, &mut FakeWorld::standard());
+    assert_eq!(outcome.expect("the run succeeds").value, Value::bool(true));
+    let ledger = read(&text).expect("a ledger reads back");
+    assert!(ledger.header.ledger);
+    assert!(ledger.blobs.is_empty(), "a ledger keeps no payload");
+    // The same interactions as a recording, in the same order, as the same operations,
+    // under the same authority, with the same hashes of what passed.
+    let (recorded, _) = record(PROGRAM, &mut FakeWorld::standard());
+    assert!(
+        !recorded.contains("\"ledger\""),
+        "a recording's bytes are as they were"
+    );
+    let journal = read(&recorded).unwrap();
+    assert_eq!(ledger.events.len(), journal.events.len());
+    for (kept, full) in ledger.events.iter().zip(&journal.events) {
+        assert_eq!(kept.op, full.op);
+        assert_eq!(kept.provenance.authority, full.provenance.authority);
+        assert_eq!(kept.provenance.target, full.provenance.target);
+        if kept.op == "fs.read" {
+            assert_eq!(kept.result, full.result, "the text read, by its hash");
+        }
+    }
+    assert_eq!(ledger.header.program.source, journal.header.program.source);
+    assert_eq!(
+        ledger.header.program.definitions,
+        journal.header.program.definitions
+    );
+    // A secret payload is kept by nothing: not the token, nor its hash, nor the headers
+    // the program sent with it.
+    let env = &ledger.events[6];
+    assert_eq!(env.op, "env");
+    assert_eq!(env.result["ok"], weft_journal::SECRET);
+    let http = &ledger.events[7];
+    assert_eq!(http.args["headers"], weft_journal::SECRET);
+    assert_eq!(http.args["url"], "http://api.example/v1");
+    assert_eq!(http.result["ok"]["status"], 200);
+    assert_ne!(journal.events[6].result["ok"], weft_journal::SECRET);
+    for secret in ["s3cret-token", "hello", "fine"] {
+        assert!(!text.contains(secret), "`{secret}` is not in the ledger");
+    }
+    // What the run gave back and printed, by their hashes.
+    let end = ledger.end.as_ref().expect("the run's end");
+    assert!(end.value.as_ref().is_some_and(serde_json::Value::is_string));
+    assert_eq!(end.output.len(), 64);
+    // It reads as what it is.
+    let described = describe(&ledger.events[3], &ledger);
+    assert!(described.contains("→ by hash "), "{described}");
+    let described = describe(env, &ledger);
+    assert!(described.contains("a secret, not kept"), "{described}");
+    let json = shown(http, &ledger);
+    assert_eq!(
+        json["args"]["headers"],
+        serde_json::json!({ "secret": true })
+    );
+}
+
+/// Where a ledger's bytes go when a test watches what has arrived, and when.
+struct Probe(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Probe {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A disk that takes bytes and fails to keep them.
+struct Failing;
+
+impl Write for Failing {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::other("the disk is full"))
+    }
+}
+
+fn report_config() -> RunConfig {
+    config(
+        PROGRAM,
+        RunConfig {
+            grants: Grants::parse(GRANTS).unwrap(),
+            env: BTreeMap::from([("TOKEN".to_string(), None)]),
+            ..RunConfig::default()
+        },
+    )
+}
+
+#[test]
+fn a_ledger_writes_out_what_led_to_an_act_before_the_act_is_made() {
+    let probe = Arc::new(Mutex::new(Vec::new()));
+    let mut world = FakeWorld::standard();
+    world.probe = Some(Arc::clone(&probe));
+    let out = BufWriter::new(Probe(Arc::clone(&probe)));
+    let mut ledger = Recorder::ledger(&mut world, out, recording(PROGRAM)).expect("start");
+    // Until something reaches past the run, nothing need reach the disk.
+    assert!(probe.lock().unwrap().is_empty());
+    let outcome = run_in_world(&parse(PROGRAM).module, "main", report_config(), &mut ledger);
+    ledger.finish(&outcome).expect("finish");
+    outcome.expect("the run succeeds");
+    let whole = String::from_utf8(probe.lock().unwrap().clone()).unwrap();
+    let whole = read(&whole).expect("the ledger reads back");
+    // When the file was written, every interaction before it was already written out:
+    // the reads, the variable, and the request, though none of them is an act.
+    assert_eq!(world.seen_at_write.len(), 1);
+    let then = read(&world.seen_at_write[0]).expect("what had arrived reads as a ledger");
+    let write = whole
+        .events
+        .iter()
+        .position(|e| e.op == "fs.write")
+        .unwrap();
+    assert_eq!(then.events.len(), write);
+    assert!(then.end.is_none());
+    assert!(then.events.iter().any(|e| e.op == "http"));
+}
+
+#[test]
+fn a_ledger_that_cannot_write_out_what_led_to_an_act_stops_it_unmade() {
+    let mut world = FakeWorld::standard();
+    let mut ledger = Recorder::ledger(&mut world, Failing, recording(PROGRAM)).expect("start");
+    let outcome = run_in_world(&parse(PROGRAM).module, "main", report_config(), &mut ledger);
+    assert!(ledger.finish(&outcome).is_err());
+    let failure = outcome.expect_err("the run stops");
+    assert!(
+        failure
+            .error
+            .to_string()
+            .contains("its ledger could not be written: the disk is full"),
+        "{}",
+        failure.error
+    );
+    assert!(world.wrote.is_empty(), "the act was not made");
+}
+
+/// A program whose last act is one a preview answers itself, made after a definition
+/// that runs nowhere else.
+const CARRIED: &str = "module carried
+fn note(text: Str) -> Str {
+    text ++ \"!\"
+}
+fn main(fs: Fs, net: Net) -> Result uses { io.fs.read, io.net } {
+    let text = fs.read(\"data/in.txt\")?
+    let sent = net.post(\"http://api.example/v1\", note(text))?
+    Ok(sent.status)
+}";
+
+/// Every definition a record says ran, its events' and its end's.
+fn everything_that_ran(journal: &Journal) -> BTreeSet<String> {
+    let mut ran: BTreeSet<String> = journal
+        .events
+        .iter()
+        .flat_map(|e| e.provenance.ran.iter().cloned())
+        .collect();
+    ran.extend(journal.end.iter().flat_map(|end| end.ran.iter().cloned()));
+    ran
+}
+
+#[test]
+fn a_ledger_beneath_a_preview_holds_what_reached_the_world_and_all_that_ran() {
+    let parsed = parse(CARRIED);
+    let run_config = config(
+        CARRIED,
+        RunConfig {
+            grants: Grants::parse(ACTING_GRANTS).unwrap(),
+            ..RunConfig::default()
+        },
+    );
+    let mut world = FakeWorld::standard();
+    let (mut kept, mut journaled) = (Vec::new(), Vec::new());
+    let mut ledger = Recorder::ledger_of_preview(
+        &mut world,
+        &mut kept,
+        recording_under(CARRIED, ACTING_GRANTS),
+    )
+    .expect("start the ledger");
+    let mut previewer = Preview::start(
+        &mut ledger,
+        &mut journaled,
+        recording_under(CARRIED, ACTING_GRANTS),
+    )
+    .expect("start the preview");
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut previewer);
+    previewer.finish(&outcome).expect("finish the preview");
+    ledger.finish(&outcome).expect("finish the ledger");
+    outcome.expect("the preview finishes");
+    assert!(world.sent.is_empty(), "the POST was not sent");
+    let (ledger, journal) = (
+        read(&String::from_utf8(kept).unwrap()).unwrap(),
+        read(&String::from_utf8(journaled).unwrap()).unwrap(),
+    );
+    // It says it is a preview's, and holds what the preview observed, not its act.
+    assert!(ledger.header.ledger && ledger.header.preview);
+    assert!(journal.events.iter().any(is_act));
+    assert!(!ledger.events.iter().any(is_act));
+    // `note` ran only before the POST, which never reached the ledger: it is carried on
+    // to what did, so the ledger still has everything that ran.
+    let ran = everything_that_ran(&ledger);
+    assert!(ran.contains("note"), "{ran:?}");
+    assert_eq!(ran, everything_that_ran(&journal));
+}
+
+#[test]
+fn a_ledger_that_holds_a_payload_is_broken() {
+    let (text, _) = ledgered(PROGRAM, &mut FakeWorld::standard());
+    let ledger = read(&text).unwrap();
+    let mut out = Vec::new();
+    let mut writer = Writer::new(&mut out).unwrap();
+    writer
+        .write(&Record::Run(Box::new(ledger.header.clone())))
+        .unwrap();
+    writer.blob("hello", false).unwrap();
+    writer.flush().unwrap();
+    let broken = read(&String::from_utf8(out).unwrap()).expect_err("broken");
+    assert_eq!(broken.record, 2);
+    assert!(
+        broken.reason.contains("a ledger keeps no payload"),
+        "{broken:?}"
+    );
 }

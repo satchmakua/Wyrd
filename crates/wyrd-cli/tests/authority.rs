@@ -12,6 +12,8 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The binary. A run made from the crate's directory passes `--no-ledger`, so that no
+/// ledger is written into the source tree (M28).
 fn wyrd() -> Command {
     Command::new(env!("CARGO_BIN_EXE_wyrd"))
 }
@@ -250,7 +252,7 @@ fn a_refusal_names_the_hosts_the_program_names() {
          }\n",
     );
     let out = wyrd()
-        .args(["run", "--json"])
+        .args(["run", "--json", "--no-ledger"])
         .arg(&script)
         .output()
         .expect("spawn wyrd");
@@ -353,7 +355,7 @@ fn an_http_get_reaches_a_granted_host_and_no_other() {
     });
     let fetch = |grant: &str| {
         wyrd()
-            .arg("run")
+            .args(["run", "--no-ledger"])
             .arg(example("fetch.wy"))
             .args(["--grant", grant, "--env"])
             .arg(format!("FEED_URL={}", server.url("/feed")))
@@ -388,7 +390,9 @@ fn a_redirect_to_a_host_that_was_not_granted_is_refused() {
     let first = serve(move |_| reply("302 Found", &[("Location", &onward)], ""));
     let fetch = |grants: &[String]| {
         let mut command = wyrd();
-        command.arg("run").arg(example("fetch.wy"));
+        command
+            .args(["run", "--no-ledger"])
+            .arg(example("fetch.wy"));
         for grant in grants {
             command.args(["--grant", grant]);
         }
@@ -423,7 +427,7 @@ fn a_redirect_to_a_host_that_was_not_granted_is_refused() {
 #[test]
 fn the_broker_example_runs_offline_and_refuses_the_wider_reach() {
     let out = wyrd()
-        .arg("run")
+        .args(["run", "--no-ledger"])
         .arg(example("broker.wy"))
         .args(["--grant", "net=*"])
         .output()
@@ -463,7 +467,7 @@ fn the_environment_and_the_clock_are_virtual_unless_the_operator_says_otherwise(
     let run = |flags: &[&str]| {
         let out = wyrd()
             .env("WYRD_TEST_SECRET", "hunter2")
-            .args(["run", "--json"])
+            .args(["run", "--json", "--no-ledger"])
             .arg(&script)
             .args(flags)
             .output()

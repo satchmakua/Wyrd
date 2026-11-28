@@ -92,6 +92,45 @@ about each, 3.4 ms of 12.41 s (0.027%). On a stand-in on this machine, where a r
 takes a millisecond, the journal is a larger share of very little — 13% of 6 ms — as the
 G3 benchmark found for sub-millisecond I/O.
 
+## What the ledger costs (G3)
+
+Every run now writes a T0 ledger beside its journal (`preview-001.wyl` beside
+`preview-001.wyj`), and Reeve reports what each cost. G3 asks the always-on tier to cost
+"low single-digit percent on an I/O-bound agent workload", and this is the workload. The
+plan, [`g3/g3-reads.wy`](g3/g3-reads.wy), reads every issue in `satchmakua/Wyrd`, closed
+and open, and then each closed one again by its number. That is eight GETs to the real
+GitHub API a run and nothing else, since its warrant allows only GET. It was written by
+hand and added with `reeve plan --from`.
+[`g3/measure.py`](g3/measure.py) ran its routine under the warrant twenty times with the
+ledger and twenty times without, alternating, in a release build on Windows 11
+(2026-11-28):
+
+| | median | range |
+|---|---|---|
+| the run | 2.37 s | 2.24–2.79 s |
+| the ledger's own time | 0.47 ms | 0.42–1.79 ms |
+| its share of the run | **0.020%** | quartiles 0.019–0.023%, at most 0.079% |
+
+The wall clock cannot see it. Without a ledger the same run took 2.30–2.99 s, and the
+difference with one had a median of −4.6 ms (quartiles −113 to +48 ms). The figures are
+in [`g3/summary.json`](g3/summary.json). The ledgers name the repository's issues, so
+they stay where they were made.
+
+Reeve's own previews of the plan report it beside the journal: `journal 0.7 ms, ledger
+0.5 ms`. One of them spent 499.5 ms writing its ledger, 16.8% of its run. It was made
+seconds after a release build had finished writing a 22 MB binary, and the two previews
+after it spent 0.48 and 0.41 ms. A preview's ledger reaches the disk only at its end, so
+that write most likely waited on the disk. A ledger's writes are on the run's path, as a
+journal's are: a disk that stalls stalls the run.
+
+To run it again, from the repository's root (the token goes into each run's environment,
+and is never printed):
+
+```bash
+reeve plan g3-reads --request "$(cat crates/reeve/results/g3/request.txt)" --from crates/reeve/results/g3/g3-reads.wy
+python -I crates/reeve/results/g3/measure.py . <out dir> 20
+```
+
 ## On its own repository
 
 Reeve's first real work was on `satchmakua/Wyrd` (private). From a request listing six of

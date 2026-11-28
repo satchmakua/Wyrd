@@ -196,6 +196,7 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
                     "head": journal.head,
                     "derived_from": journal.header.redacted.as_ref().map(|r| &r.from_head),
                     "durable": journal.header.durable,
+                    "ledger": journal.header.ledger,
                     "in_doubt": journal.in_doubt.as_ref().map(|intent| intent.index),
                     "resumptions": journal.resumptions.len(),
                     "broken": null,
@@ -224,6 +225,9 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
             if let Some(redaction) = &journal.header.redacted {
                 out.push_str(&derived_line(redaction));
             }
+            if journal.header.ledger {
+                out.push_str(LEDGER_LINE);
+            }
             (out, false)
         }
         Err(broken) => {
@@ -240,6 +244,11 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
         }
     }
 }
+
+/// What a ledger says of itself (M28): what it holds, and what it cannot do.
+const LEDGER_LINE: &str = "a ledger: what ran, and each interaction by what it touched and the \
+                           hash of what passed; no payload, so it answers `wyrd why` and does \
+                           not replay\n";
 
 /// A process recorded through a session, in words: which SDK, and its ceiling, row by
 /// row — so a reader never mistakes a process's journal for a run's (§15.4).
@@ -429,6 +438,7 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "process": header.process,
             "preview": header.preview,
             "durable": header.durable,
+            "ledger": header.ledger,
         },
         "in_doubt": journal.in_doubt,
         "resumptions": journal.resumptions,
@@ -537,19 +547,7 @@ fn show_text(path: &str, journal: &Journal) -> String {
     if let Some(principal) = &header.principal {
         let _ = writeln!(out, "as       {}", principal.chain);
     }
-    if let Some(note) = crate::preview::preview_note(journal) {
-        let _ = writeln!(out, "{note}");
-    }
-    if header.durable {
-        out.push_str(&durable_lines(journal));
-    }
-    for note in &header.credentials {
-        let _ = writeln!(
-            out,
-            "credential {}@{} from {} — attached by the host; the program never had it",
-            note.header, note.authority, note.env
-        );
-    }
+    kind_lines(&mut out, journal);
     if !header.env.is_empty() {
         let env: Vec<String> = header
             .env
@@ -567,6 +565,28 @@ fn show_text(path: &str, journal: &Journal) -> String {
     }
     show_interactions(&mut out, journal);
     out
+}
+
+/// What kind of record it is, where it is not a plain recording: a preview's, a durable
+/// run's, a ledger; and the credentials the host attached.
+fn kind_lines(out: &mut String, journal: &Journal) {
+    let header = &journal.header;
+    if let Some(note) = crate::preview::preview_note(journal) {
+        let _ = writeln!(out, "{note}");
+    }
+    if header.durable {
+        out.push_str(&durable_lines(journal));
+    }
+    if header.ledger {
+        out.push_str(LEDGER_LINE);
+    }
+    for note in &header.credentials {
+        let _ = writeln!(
+            out,
+            "credential {}@{} from {} — attached by the host; the program never had it",
+            note.header, note.authority, note.env
+        );
+    }
 }
 
 /// What the run did, grouped by the program operation each interaction served, and
@@ -602,6 +622,20 @@ fn show_interactions(out: &mut String, journal: &Journal) {
     }
 
     match &journal.end {
+        // A ledger holds the result and the output by hash.
+        Some(end) if journal.header.ledger => {
+            let how = match (crate::ledger::returned(end.value.as_ref()), &end.error) {
+                (returned, None) if returned == "()" => "ok".to_string(),
+                (_, Some(error)) => format!("with an error: {error}"),
+                (returned, None) => format!("ok, returning {returned}"),
+            };
+            let _ = writeln!(
+                out,
+                "\nended {how}\n  output by hash {} · {}",
+                crate::ledger::short(&end.output),
+                elapsed(end.duration_us).trim_start_matches('+')
+            );
+        }
         Some(end) => {
             let lines = journal.output().map_or(0, |lines| lines.len());
             let how = match (&end.value, &end.error) {
@@ -734,6 +768,14 @@ pub fn replay_report(
             process.sdk
         );
         return not_replayed(path, "process", &reason, json);
+    }
+    if journal.header.ledger {
+        let reason = format!(
+            "`{path}` is a ledger: it holds what ran and the hash of what passed, never what \
+             passed, so there is nothing to answer a replay from; a run recorded with \
+             `--record` replays"
+        );
+        return not_replayed(path, "ledger", &reason, json);
     }
     if journal.end.is_none() {
         let reason = "the recording stops before the run finished, so there is no ending to \

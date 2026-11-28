@@ -40,6 +40,7 @@
 mod component;
 mod durable;
 mod journal;
+mod ledger;
 mod preview;
 mod property;
 mod session;
@@ -49,6 +50,7 @@ mod verify;
 mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
+pub use ledger::{LedgerAt, LEDGERS};
 pub use preview::{execute_report, execution_credentials};
 pub use property::test_report;
 pub use session::{session_command, SessionArgs};
@@ -186,8 +188,10 @@ pub enum Command {
     /// what the run was pinned to — run-level, an upper bound, and saying so (§13.1).
     #[command(group(clap::ArgGroup::new("asked").required(true).args(["output", "event", "result"])))]
     Why {
-        /// Path to a journal.
-        journal: String,
+        /// Path to a journal or a ledger. Left out, the ledgers in `.wyrd/ledger/` are
+        /// asked (M28): for `--output`, the newest run whose write left the file as it is
+        /// now; for `--event` or `--result`, the newest run.
+        journal: Option<String>,
         /// A file the run wrote, as the program named it or where it is.
         #[arg(long, value_name = "PATH")]
         output: Option<String>,
@@ -261,8 +265,10 @@ pub enum Command {
     Version,
 }
 
-/// The flags of `wyrd run`.
+/// The flags of `wyrd run`. Each bool is a flag of its own on the command line, not a
+/// state to be folded into another.
 #[derive(clap::Args, Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct RunArgs {
     /// Path to a `.wy` file. With `--execute`, the program to hold to the preview in
     /// place of the one the preview recorded; left out, that one is run.
@@ -368,6 +374,20 @@ pub struct RunArgs {
         conflicts_with_all = ["native", "compiled", "preview", "execute", "durable"]
     )]
     pub component: Option<String>,
+    /// Write the run's ledger to LEDGER (§13.3, M28): what ran, as whom, under which
+    /// grants, and each interaction with the world by what it touched and the hash of
+    /// what passed, never a payload. Enough for `wyrd why`, not for replay. Unless told
+    /// otherwise, every run writes one, to `.wyrd/ledger/run-<n>.wyl`; a run inside the
+    /// component writes none yet.
+    #[arg(
+        long,
+        value_name = "LEDGER",
+        conflicts_with_all = ["no_ledger", "native", "component"]
+    )]
+    pub ledger: Option<String>,
+    /// Write no ledger for this run.
+    #[arg(long)]
+    pub no_ledger: bool,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -398,6 +418,7 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         .map(std::path::PathBuf::from);
     options.durable = args.durable.is_some();
     options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
+    options.ledger = ledger_at(args);
     if args.compiled {
         let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
         let report = native.report();
@@ -418,6 +439,18 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     }
     let (report, failed) = run_report(file, &source, &options, &mut host, json);
     Ok((report, i32::from(failed)))
+}
+
+/// Where a run's ledger goes (M28): where `--ledger` says, nowhere with `--no-ledger`,
+/// and otherwise the next `run-<n>.wyl` in `.wyrd/ledger/`.
+fn ledger_at(args: &RunArgs) -> Option<LedgerAt> {
+    if args.no_ledger {
+        return None;
+    }
+    Some(match &args.ledger {
+        Some(path) => LedgerAt::File(path.into()),
+        None => LedgerAt::Next(LEDGERS.into()),
+    })
 }
 
 /// `wyrd run --execute <preview>`: the preview says what the run runs under, so the
@@ -455,6 +488,7 @@ fn execute_command(args: &RunArgs, preview: &str, json: bool) -> Result<(String,
             .map(|(path, source)| (*path, source.as_str())),
         &mut host,
         record.as_deref(),
+        ledger_at(args).as_ref(),
         json,
     );
     Ok((report, i32::from(failed)))
@@ -818,10 +852,17 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
                 (None, None) if *result => Asked::Result,
                 (None, None) => unreachable!("clap requires one of --output, --event, --result"),
             };
-            let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
             let log = read_store(store)?;
-            let (report, failed) =
-                why_report(journal, &bytes, asked, log.as_deref(), store, cli.json);
+            let (report, failed) = match journal {
+                Some(journal) => {
+                    let bytes =
+                        std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+                    why_report(journal, &bytes, asked, log.as_deref(), store, cli.json)
+                }
+                None => {
+                    why::from_ledgers(Path::new(LEDGERS), asked, log.as_deref(), store, cli.json)
+                }
+            };
             Ok((report, i32::from(failed)))
         }
         Command::Admit {
@@ -1553,6 +1594,9 @@ pub struct RunOptions<'a> {
     /// Whether the run is durable (M22): its journal synced as it is written, each act
     /// written down before it is made, so it can be resumed where it stops.
     pub durable: bool,
+    /// Where the run's T0 ledger goes (M28), if anywhere: beneath every other host, it
+    /// writes down what reached the world.
+    pub ledger: Option<LedgerAt>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1573,6 +1617,7 @@ impl<'a> RunOptions<'a> {
             credentials: Vec::new(),
             compiled: None,
             durable: false,
+            ledger: None,
         }
     }
 
@@ -1664,7 +1709,6 @@ pub fn run_report(
     host: &mut (dyn Host + Send),
     json: bool,
 ) -> (String, bool) {
-    let entry = options.entry;
     let (parsed, effect_bound) = match preflight(path, source, options, json) {
         Ok(ready) => ready,
         Err(refused) => return refused,
@@ -1682,11 +1726,86 @@ pub fn run_report(
             .map(|_| wyrd_native::tiered as wyrd_eval::Compile),
         ..wyrd_eval::RunConfig::default()
     };
+    // The ledger is beneath every other host, so it writes down what reached the world:
+    // a preview's acts, which the preview answers itself, never reach it (M28).
+    let Some(at) = &options.ledger else {
+        return match run_on(path, source, &parsed, options, config, host, json) {
+            Ok(ran) => ran_report(path, source, options, &ran, None, json),
+            Err(refused) => refused,
+        };
+    };
+    let (ledger_path, file) = match ledger::open(at) {
+        Ok(opened) => opened,
+        Err(problem) => return not_recorded(path, options, &problem, json),
+    };
+    let recording =
+        journal::recording(path, source, &parsed.module, options, config.clock_start_ms);
+    let out = durable::JournalFile::new(file, false);
+    let began = if options.preview.is_some() {
+        weft_journal::Recorder::ledger_of_preview(&mut *host, out, recording)
+    } else {
+        weft_journal::Recorder::ledger(&mut *host, out, recording)
+    };
+    let mut ledger = match began {
+        Ok(ledger) => ledger,
+        Err(e) => {
+            let problem = format!(
+                "could not write the ledger `{}`: {e}",
+                ledger_path.display()
+            );
+            return not_recorded(path, options, &problem, json);
+        }
+    };
+    let ran = match run_on(path, source, &parsed, options, config, &mut ledger, json) {
+        Ok(ran) => ran,
+        Err(refused) => return refused,
+    };
+    match ledger.finish(&ran.outcome) {
+        Ok((_, summary)) => ran_report(
+            path,
+            source,
+            options,
+            &ran,
+            Some((&ledger_path, &summary)),
+            json,
+        ),
+        // The run was made, so the report says how it went, and that its ledger is not
+        // whole.
+        Err(e) => {
+            let (report, _) = ran_report(path, source, options, &ran, None, json);
+            let problem = e.to_string();
+            (
+                ledger::unfinished(report, json, &ledger_path, &problem),
+                true,
+            )
+        }
+    }
+}
+
+/// What a run came to: its outcome, the journal it was recorded to, if it was, and what
+/// its model calls came to.
+struct Ran<'o> {
+    outcome: Result<wyrd_eval::Run, wyrd_eval::RuntimeError>,
+    recorded: Option<(&'o Path, weft_journal::RecordSummary)>,
+    models: ModelUse,
+}
+
+/// Run a checked program on `host`, recording it if it is to be recorded. A preview is
+/// journaled like a recording; what differs is what the host does. Gives what it came
+/// to, or the report of why it was not recorded.
+fn run_on<'o>(
+    path: &str,
+    source: &str,
+    parsed: &wyrd_syntax::Parsed,
+    options: &'o RunOptions,
+    config: wyrd_eval::RunConfig,
+    host: &mut (dyn Host + Send),
+    json: bool,
+) -> Result<Ran<'o>, (String, bool)> {
     let mut host = spend::Counted::new(host);
-    // A preview is journaled like a recording; what differs is what the host does.
     let (outcome, recorded) = match options.preview.as_ref().or(options.record.as_ref()) {
         None => (
-            wyrd_eval::run_in_world(&parsed.module, entry, config, &mut host),
+            wyrd_eval::run_in_world(&parsed.module, options.entry, config, &mut host),
             None,
         ),
         Some(journal) => {
@@ -1701,20 +1820,41 @@ pub fn run_report(
             );
             match recording {
                 Ok((outcome, summary)) => (outcome, Some((journal.as_path(), summary))),
-                Err(problem) => return not_recorded(path, options, &problem, json),
+                Err(problem) => return Err(not_recorded(path, options, &problem, json)),
             }
         }
     };
-    let (report, failed) = outcome_report(path, source, options, &outcome, json);
-    let report = with_models(report, json, &host.models);
-    match recorded {
-        None => (report, failed),
-        Some((journal, summary)) if options.preview.is_some() => (
-            preview::with_preview(report, json, journal, &summary),
-            failed,
-        ),
-        Some((journal, summary)) => (with_journal(report, json, journal, &summary), failed),
-    }
+    Ok(Ran {
+        outcome,
+        recorded,
+        models: host.models,
+    })
+}
+
+/// The report of a run: how it ended, what its model calls came to, and the journal and
+/// ledger it was written to.
+fn ran_report(
+    path: &str,
+    source: &str,
+    options: &RunOptions,
+    ran: &Ran,
+    ledger: Option<(&Path, &weft_journal::RecordSummary)>,
+    json: bool,
+) -> (String, bool) {
+    let (report, failed) = outcome_report(path, source, options, &ran.outcome, json);
+    let report = with_models(report, json, &ran.models);
+    let report = match &ran.recorded {
+        None => report,
+        Some((journal, summary)) if options.preview.is_some() => {
+            preview::with_preview(report, json, journal, summary)
+        }
+        Some((journal, summary)) => with_journal(report, json, journal, summary),
+    };
+    let report = match ledger {
+        None => report,
+        Some((ledger, summary)) => ledger::with_ledger(report, json, ledger, summary),
+    };
+    (report, failed)
 }
 
 /// The report of a run whose journal could not be written.

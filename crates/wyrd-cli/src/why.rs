@@ -12,9 +12,10 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde_json::{json, Value};
-use weft_journal::{describe, describe_provenance, shown, Event, Journal};
+use weft_journal::{blob_hash, describe, describe_provenance, shown, Event, Journal};
 use wyrd_store::authorship::{Admission, Log};
 
 use crate::journal::{open, plural};
@@ -101,6 +102,153 @@ pub fn why_report(
         )
     } else {
         (answer.text(path, asked, &store, store_dir), false)
+    }
+}
+
+/// Answer `wyrd why` from the ledgers in `dir`, the newest first (M28). For a file, the
+/// answer is the run whose last write of it left it as it is now, by hash; when it has
+/// changed since every run that wrote it, the newest run that wrote it, and the answer
+/// says the file has changed. For an interaction or the result, the newest run.
+#[must_use]
+pub fn from_ledgers(
+    dir: &Path,
+    asked: Asked<'_>,
+    store: Option<&str>,
+    store_dir: &str,
+    json: bool,
+) -> (String, bool) {
+    let shown_dir = dir.display().to_string();
+    let ledgers = crate::ledger::newest_first(dir);
+    let Asked::Output(file) = asked else {
+        let Some(newest) = ledgers.first() else {
+            return refuse(&shown_dir, &no_ledgers(dir), None, json);
+        };
+        return match std::fs::read(newest) {
+            Ok(bytes) => why_report(
+                &newest.display().to_string(),
+                &bytes,
+                asked,
+                store,
+                store_dir,
+                json,
+            ),
+            Err(e) => refuse(
+                &newest.display().to_string(),
+                &format!("the ledger could not be read: {e}"),
+                None,
+                json,
+            ),
+        };
+    };
+    // What the file holds now, by the name a ledger knows it by.
+    let now = std::fs::read_to_string(file)
+        .ok()
+        .map(|text| blob_hash(&text));
+    let mut newest_writer: Option<(String, Vec<u8>)> = None;
+    for ledger in &ledgers {
+        let Ok(bytes) = std::fs::read(ledger) else {
+            continue;
+        };
+        // A ledger that is broken vouches for nothing.
+        let Ok(journal) = open(&bytes) else {
+            continue;
+        };
+        let Ok(Some(index)) = locate(&journal, asked) else {
+            continue;
+        };
+        let wrote = journal.events[index].args["text"]
+            .as_str()
+            .map(str::to_string);
+        let path = ledger.display().to_string();
+        if now.is_some() && wrote == now {
+            let found = Found {
+                file,
+                ledgers: ledgers.len(),
+                state: "as-written",
+            };
+            return found.add(
+                why_report(&path, &bytes, asked, store, store_dir, json),
+                json,
+            );
+        }
+        if newest_writer.is_none() {
+            newest_writer = Some((path, bytes));
+        }
+    }
+    match newest_writer {
+        Some((path, bytes)) => {
+            let found = Found {
+                file,
+                ledgers: ledgers.len(),
+                state: if now.is_some() { "changed" } else { "missing" },
+            };
+            found.add(
+                why_report(&path, &bytes, asked, store, store_dir, json),
+                json,
+            )
+        }
+        None if ledgers.is_empty() => refuse(&shown_dir, &no_ledgers(dir), None, json),
+        None => {
+            let reason = format!(
+                "no run in the {} in `{shown_dir}` wrote `{file}`",
+                plural(ledgers.len(), "ledger")
+            );
+            refuse(&shown_dir, &reason, None, json)
+        }
+    }
+}
+
+/// Why there is nothing to ask.
+fn no_ledgers(dir: &Path) -> String {
+    format!(
+        "no journal was named, and there is no ledger in `{}`: name one, or ask in the \
+         directory the run was made from, where every run writes a ledger unless told not to",
+        dir.display()
+    )
+}
+
+/// How a search of the ledgers found the run it answers from.
+struct Found<'a> {
+    file: &'a str,
+    /// How many ledgers there were to search.
+    ledgers: usize,
+    /// `as-written`: the file holds what this run wrote. `changed`: it holds something
+    /// else now. `missing`: it is not there, or is not text.
+    state: &'static str,
+}
+
+impl Found<'_> {
+    /// Add to an answer how its run was found.
+    fn add(&self, (report, failed): (String, bool), json: bool) -> (String, bool) {
+        if json {
+            if let Ok(Value::Object(mut facts)) = serde_json::from_str(&report) {
+                facts.insert(
+                    "found".into(),
+                    json!({ "ledgers": self.ledgers, "file": self.state }),
+                );
+                return (Value::Object(facts).to_string(), failed);
+            }
+            return (report, failed);
+        }
+        let how = match self.state {
+            "as-written" => format!(
+                "the newest of {} whose write left `{}` as it is now, by hash",
+                plural(self.ledgers, "ledger"),
+                self.file
+            ),
+            "changed" => format!(
+                "the newest of {} that wrote `{}`; it has changed since: what it holds now \
+                 is not what this run wrote",
+                plural(self.ledgers, "ledger"),
+                self.file
+            ),
+            _ => format!(
+                "the newest of {} that wrote `{}`; it is not there now",
+                plural(self.ledgers, "ledger"),
+                self.file
+            ),
+        };
+        (format!("from the ledgers: {how}\n{report}"), failed)
     }
 }
 
@@ -353,12 +501,14 @@ impl<'j> Answer<'j> {
                 "value": end.value,
                 "error": end.error,
                 "output": self.journal.output(),
+                "output_hash": end.output,
             }),
             _ => Value::Null,
         };
         json!({
             "schema": "wyrd.why.v0",
             "journal": path,
+            "ledger": header.ledger,
             "head": self.journal.head,
             "asked": asked,
             "interaction": self.event.map(|event| shown(event, self.journal)),
@@ -423,6 +573,19 @@ impl<'j> Answer<'j> {
                     describe(event, self.journal)
                 );
                 let _ = writeln!(out, "       for {}", describe_provenance(&event.provenance));
+            }
+            // A ledger holds the result by hash: what it was, not what it said.
+            (None, Some(end)) if self.journal.header.ledger => {
+                let ending = match end.status.as_str() {
+                    "ok" => format!("returned {}", crate::ledger::returned(end.value.as_ref())),
+                    _ => format!("stopped: {}", end.error.as_deref().unwrap_or_default()),
+                };
+                let _ = writeln!(out, "\nthe result");
+                let _ = writeln!(
+                    out,
+                    "  {ending}; what it printed, by hash {}",
+                    crate::ledger::short(&end.output)
+                );
             }
             (None, Some(end)) => {
                 let ending = match end.status.as_str() {

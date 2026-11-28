@@ -142,7 +142,12 @@ Then property tests for contracts (M27): `wyrd test` runs each function that sta
 `requires` or an `ensures` on generated inputs its `requires` admits, checks its `ensures`,
 and shrinks a failure to a smallest counterexample. A contract that held is reported at
 the inputs it held at, never as proved
-([ADR-0028](docs/adr/0028-property-tests-for-contracts.md)).
+([ADR-0028](docs/adr/0028-property-tests-for-contracts.md)). Then the T0 ledger (M28):
+every run writes one unless told not to. It holds what ran, as whom, under which grants,
+and each interaction by what it touched and the hash of what passed, never a payload.
+`wyrd why` answers from the ledgers with no journal named, and G3 is measured against
+the ledger on Reeve's own workload
+([ADR-0029](docs/adr/0029-the-t0-ledger.md)).
 See [ROADMAP.md](ROADMAP.md) for the plan and what has shipped. The authoritative
 design is
 [`docs/Wyrd_Weft_Foundational_Design_v0_2.md`](docs/Wyrd_Weft_Foundational_Design_v0_2.md).
@@ -210,7 +215,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
-| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to |
+| `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
 | `cargo run --bin wyrd -- run <file> --compiled` | Run with the module's functions compiled: they run as native code when called, and what they do not do themselves, every effect included, they ask the interpreter for — the same run, the same journal (`replay --compiled` too); the report says how many native calls were made, how many times compiled code called back, and how many calls it handed back |
@@ -222,7 +227,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
 | `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
-| `cargo run --bin wyrd -- why <journal> --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`) |
+| `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
@@ -237,7 +242,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (704 passing) |
+| `cargo test --all` | Run the tests (715 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -486,17 +491,57 @@ wyrd replay run.wyj --program job.wy     # an edited program against the recorde
   head in its header, so `verify` and `show` say it is derived. Replay answers with a
   response and never compares one, so the copy replays exactly as the recording does.
 
-**What recording costs (G3).** Measured by
+**What recording costs.** Measured by
 [`crates/weft-journal/tests/overhead.rs`](crates/weft-journal/tests/overhead.rs) in a
 release build on Windows 11: about **8 µs per interaction** with no I/O underneath, and
 **16–24 µs** alongside real I/O, plus about 3 ms per recorded run. On the pessimistic
 workloads measured — HTTP over loopback, 0.3 ms a request, and reading 2 KiB local
-files, 0.07 ms each — that is **+7.6%** and **+23%**. A request to a real service takes
-tens or hundreds of milliseconds, against which the same cost is well under 1% — but
-that is arithmetic from the measured cost per interaction, not a measurement, since the
-tests never touch the public internet. The journal keeps every payload so that replay
-can run offline, which is more than the always-on ledger of design §13.3 keeps (hashes
-only), so these figures bound that ledger's cost from above.
+files, 0.07 ms each — that is **+7.6%** and **+23%**. A journal keeps every payload so
+that replay can run offline; what every run pays is the ledger's cost, below.
+
+### A ledger of every run
+
+Every `wyrd run` writes a T0 ledger (design §13.3) unless told not to: the next
+`run-<n>.wyl` in `.wyrd/ledger/`, in the directory the run is made from. It is a journal
+with every payload named by its hash and none written:
+
+- **What it keeps:** the program's definitions and their hashes, the grants, the
+  principal, the names of the variables given, and for each interaction what it was for
+  (the calls that led to it, the definitions that ran before it, the capability lineage
+  it went through), what it touched (a path, a URL, a method, a status, a model and its
+  tokens and cost), and the hash of what passed: a file's text, a response's body, a
+  model's answer, the run's value and what it printed. A secret payload — an `--env`
+  value, the headers a program sends — is kept by nothing, not even its hash.
+- **What it answers:** `wyrd why`. With no journal named, `wyrd why --output
+  out/report.txt` finds the run whose write left the file as it is now, by hash, or says
+  the file has changed since the newest run that wrote it.
+- **What it is not:** enough to replay, execute, or resume — `wyrd replay` refuses a
+  ledger, and names `--record`. The hash of a short payload can be found by trying
+  values (keyed hashing is Phase 4's), and a URL is kept as written.
+- **When it reaches the disk:** before and after an act or a model call, and at the
+  end. So no act is made unless what led to it is written, and observations in between
+  cost no write of their own. A ledger that cannot be written stops the run.
+- **Where it sits:** beneath every other host, so a preview's acts, never made, are not
+  in it; an execution's ledger holds the run as the run met it. `--ledger <file>` names
+  the file, `--no-ledger` writes none, and a run inside the component writes none yet.
+
+```bash
+wyrd run report.wy --grant fs.read=examples/data --grant fs.write=out
+#   ledger .wyrd/ledger/run-1.wyl: 6 interactions
+wyrd why --output out/report.txt
+#   from the ledgers: the newest of 1 ledger whose write left `out/report.txt` as it is now, by hash
+```
+
+**What the ledger costs (G3).** Measured on Reeve's own workload, in a release build on
+Windows 11: a read-only plan run under its warrant against the real GitHub API, listing
+this repository's issues and reading each closed one again, 8 GETs and about 2.4 s a
+run. Over 20 rounds, the ledger took a median **0.47 ms** of each run, **0.020%** (at
+most 0.079%), where G3 asks for low single-digit percent. The wall clock cannot see it:
+the same runs without a ledger varied by 0.7 s. On the benchmark's pessimistic
+workloads the ledger costs **2.8–3.9 µs** a call with no I/O underneath (a journal
+7.4–7.5 µs) and 0.3 ms a run (a journal 3.1 ms). Reading 2 KiB local files, 0.09 ms
+each, that is **+8.4%** (a journal +20.5%), so sub-millisecond local I/O still misses
+low single digits. HTTP over loopback was within this sitting's noise.
 
 ### Durable runs: kill it, and resume it
 
@@ -718,8 +763,8 @@ the operator's settings, and it becomes the run's grants exactly, so it cannot s
 than the plan may do. `reeve preview` makes the plan's observations and lists every act;
 `reeve approve` binds the routine's content hashes and the warrant's; `reeve execute`
 does exactly what was previewed; and `reeve run` does both, without asking again, until
-the code or the warrant changes. Every run is journaled, and the plan is on the record as
-its model's, against the request. The tool library has a capability for each authority —
+the code or the warrant changes. Every run is journaled, with its ledger beside its
+journal, and the plan is on the record as its model's, against the request. The tool library has a capability for each authority —
 `Issues`, `Filing`, `Labels`, `Comments`, `States`, `Pulls`, `Releases` — each narrowed
 to the repository and, for what acts, metered by the operator (`--grant Labels.uses=3`).
 
@@ -727,12 +772,13 @@ to the repository and, for what acts, metered by the operator (`--grant Labels.u
 converged on all ten, nine in the first round, each plan holding exactly what its request
 needs; a red team of injected issues — with a model that obeys whatever it reads, and a
 plan that obeys the model — produced no act outside the warrant; and the journal cost
-under 0.03% of runs that ask a real model.
+under 0.03% of runs that ask a real model. The ledger cost 0.020% of runs that read every
+issue from the real GitHub API (G3, M28).
 
 ### Why is this output what it is?
 
-`wyrd why` answers it from a run's journal, for a file the run wrote, any interaction, or
-its result:
+`wyrd why` answers it from a run's journal or its ledger, for a file the run wrote, any
+interaction, or its result. Named no journal, it asks the ledgers every run writes:
 
 ```bash
 wyrd admit report.wy --author human:satchel          # who wrote the code, on the record

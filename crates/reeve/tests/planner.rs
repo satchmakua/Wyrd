@@ -93,6 +93,11 @@ fn the_planner_revises_from_the_diagnostics_until_the_plan_checks() {
     assert_eq!(planning["models"]["calls"], 2, "{planning}");
     assert!(planning["journal_us"].as_u64().is_some(), "{planning}");
     assert!(planning["run_us"].as_u64().is_some(), "{planning}");
+    assert!(planning["ledger_us"].as_u64().is_some(), "{planning}");
+    assert!(
+        dir.join("planner-001.wyl").is_file(),
+        "the ledger is beside the journal"
+    );
     // And it is a plan Reeve can warrant.
     let warrant = reeve(&ws, &["warrant", "triage"], &[]);
     assert!(warrant.status.success(), "{}", printed(&warrant).0);
