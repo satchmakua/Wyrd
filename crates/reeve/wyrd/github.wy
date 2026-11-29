@@ -86,9 +86,10 @@ fn answer_of(response: Result) -> Result {
     json.parse(got.body)
 }
 
-fn issues_of(response: Result) -> Result {
+// The issues of a list GitHub answered, with its pull requests left out.
+fn issues_of(listed: Result) -> Result {
     var issues = []
-    for raw in answer_of(response)? {
+    for raw in listed? {
         if !raw.contains("pull_request") {
             issues.push(issue_of(raw))
         }
@@ -96,9 +97,9 @@ fn issues_of(response: Result) -> Result {
     Ok(issues)
 }
 
-fn merged_of(response: Result) -> Result {
+fn merged_of(listed: Result) -> Result {
     var pulls = []
-    for raw in answer_of(response)? {
+    for raw in listed? {
         let merged = text_of(raw, "merged_at")
         if merged != "" {
             pulls.push(Map.from([
@@ -123,25 +124,83 @@ fn headers() -> Map {
     ])
 }
 
+// --- Reading -----------------------------------------------------------------
+
+// A GET, made again up to twice when it went unanswered. A GET changes nothing, so
+// making it again is safe; no act is ever made twice. It is made again at once, with no
+// wait.
+fn fetch(net: Net, url: Str) -> Result uses { io.net } {
+    var response = net.get(url, headers())
+    var tries = 1
+    while tries < 3 && unanswered(response) {
+        response = net.get(url, headers())
+        tries += 1
+    }
+    response
+}
+
+// Whether a request went unanswered: it never reached GitHub, or GitHub answered 502,
+// 503, or 504, that it could not answer for now.
+fn unanswered(response: Result) -> Bool {
+    match response {
+        Ok(got) -> got.status == 502 || got.status == 503 || got.status == 504,
+        Err(_) -> true,
+    }
+}
+
+// The most pages of a list Reeve reads, 100 entries to a page.
+fn most_pages() -> Int = 100
+
+// Every entry of a list, which GitHub answers a page at a time. Its `link` header says
+// whether a next page follows; the URL of each page is built here, never taken from an
+// answer. A list longer than Reeve reads is refused, not cut short.
+fn every_page(net: Net, url: Str) -> Result uses { io.net } {
+    var entries = []
+    var page = 1
+    var more = true
+    while more {
+        if page > most_pages() {
+            let most = most_pages() * 100
+            return Err("GitHub lists more than " ++ most ++ " at " ++ url ++ ", and Reeve reads at most " ++ most)
+        }
+        let response = fetch(net, url ++ "&per_page=100&page=" ++ page)
+        for entry in answer_of(response)? {
+            entries.push(entry)
+        }
+        more = next_page(response)
+        page += 1
+    }
+    Ok(entries)
+}
+
+// Whether GitHub's answer says a next page follows.
+fn next_page(response: Result) -> Bool {
+    match response {
+        Ok(got) -> got.headers.get_or("link", "").contains("rel=\"next\""),
+        Err(_) -> false,
+    }
+}
+
 // --- What each operation is ---------------------------------------------------
 
 // Run `plan`, a function of no arguments that calls the plan with the capabilities it
-// holds, with every operation answered by one request to the GitHub API at `api`. This
-// is the only place a URL is built, and `net` is never handed to the plan. The broker
-// has admitted each operation, against the capability's narrowing, before its arm
-// runs.
+// holds, with every operation answered by the GitHub API at `api`: an act by one
+// request, a read by one GET (made again if it went unanswered), and a list by a GET for
+// each of its pages. This is the only place a URL is built, and `net` is never handed to
+// the plan. The broker has admitted each operation, against the capability's narrowing,
+// before its arm runs.
 fn github(net: Net, api: Str, plan) -> Result uses { io.net } {
     let at = fn(repo) { api ++ "/repos/" ++ repo }
     handle plan() {
-        Issues.list(repo, state) -> resume(issues_of(net.get(at(repo) ++ "/issues?per_page=100&state=" ++ state, headers()))),
-        Issues.get(repo, number) -> resume(issue_answer(net.get(at(repo) ++ "/issues/" ++ number, headers()))),
+        Issues.list(repo, state) -> resume(issues_of(every_page(net, at(repo) ++ "/issues?state=" ++ state))),
+        Issues.get(repo, number) -> resume(issue_answer(fetch(net, at(repo) ++ "/issues/" ++ number))),
         Filing.open(repo, title, body) -> resume(answer_of(net.post(at(repo) ++ "/issues", Map.from([["title", title], ["body", body]]), headers()))),
         Labels.add(repo, number, label) -> resume(answer_of(net.post(at(repo) ++ "/issues/" ++ number ++ "/labels", Map.from([["labels", [label]]]), headers()))),
         Labels.remove(repo, number, label) -> resume(answer_of(net.delete(at(repo) ++ "/issues/" ++ number ++ "/labels/" ++ label.replace(" ", "%20"), headers()))),
         Comments.post(repo, number, body) -> resume(answer_of(net.post(at(repo) ++ "/issues/" ++ number ++ "/comments", Map.from([["body", body]]), headers()))),
         States.close(repo, number) -> resume(answer_of(net.patch(at(repo) ++ "/issues/" ++ number, Map.from([["state", "closed"]]), headers()))),
-        Pulls.merged(repo, base) -> resume(merged_of(net.get(at(repo) ++ "/pulls?per_page=100&state=closed&base=" ++ base, headers()))),
-        Releases.latest(repo) -> resume(answer_of(net.get(at(repo) ++ "/releases/latest", headers()))),
+        Pulls.merged(repo, base) -> resume(merged_of(every_page(net, at(repo) ++ "/pulls?state=closed&base=" ++ base))),
+        Releases.latest(repo) -> resume(answer_of(fetch(net, at(repo) ++ "/releases/latest"))),
         Releases.draft(repo, tag, name, body) -> resume(answer_of(net.post(at(repo) ++ "/releases", Map.from([["tag_name", tag], ["name", name], ["body", body], ["draft", true]]), headers()))),
     }
 }

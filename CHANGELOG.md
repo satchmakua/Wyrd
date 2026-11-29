@@ -88,7 +88,12 @@ ADR-0015). A planner writes the plan from the request alone. The warrant is deri
 from the plan's own signature. A preview shows every act before any is made, and an
 approval binds the routine's content hashes. On this repository it opened six issues,
 labelled them through a model, commented on them, and closed them, each exactly as
-previewed (M18, M18.5).
+previewed (M18, M18.5). It reads a list to its last page, up to 10,000 entries, and
+refuses a longer one rather than cut it short. It makes a GET again when GitHub could not
+answer it, and never makes an act twice. A preview says what the plan returned, and
+when that was an error (M28.9, ADR-0033; `returned` is new in `reeve.preview.v0`). A
+plan keeps the library it was made with, so one made before this reads one page until
+it is planned again.
 
 ### Measured
 

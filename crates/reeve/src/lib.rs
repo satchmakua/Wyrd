@@ -477,6 +477,7 @@ fn preview_facts(report: &Value) -> Value {
     json!({
         "status": report.get("status"),
         "acts": acts,
+        "returned": report.get("value"),
         "refused": report.get("limit"),
         "error": report.get("error"),
         "models": report.get("models"),
@@ -485,6 +486,21 @@ fn preview_facts(report: &Value) -> Value {
         "journal_us": report.pointer("/preview/journal_us"),
         "ledger": report.pointer("/ledger/path"),
         "ledger_us": report.pointer("/ledger/ledger_us"),
+    })
+}
+
+/// What the plan returned, when it returned an error: GitHub's refusal, say, or a list
+/// longer than Reeve reads. A preview says so, or it would read as one that merely
+/// changes nothing.
+fn returned_error(facts: &Value) -> Option<String> {
+    let returned = facts.get("returned")?;
+    if returned.get("kind")? != "variant" || returned.get("name")? != "Err" {
+        return None;
+    }
+    let why = returned.pointer("/payload/0")?;
+    Some(match why.get("value").and_then(Value::as_str) {
+        Some(text) => text.to_string(),
+        None => why.to_string(),
     })
 }
 
@@ -563,10 +579,14 @@ fn preview_text(name: &str, facts: &Value) -> String {
         }
         return out.trim_end().to_string();
     }
+    let failed = returned_error(facts).map(|why| format!("the plan returned an error: {why}"));
     if acts.is_empty() {
         let _ = write!(out, "preview of `{name}`: it would change nothing");
         if let Some(cost) = journal_cost(facts) {
             let _ = write!(out, " ({cost})");
+        }
+        if let Some(failed) = failed {
+            let _ = write!(out, "\n{failed}");
         }
         return out;
     }
@@ -588,6 +608,9 @@ fn preview_text(name: &str, facts: &Value) -> String {
     }
     if let Some(cost) = journal_cost(facts) {
         let _ = writeln!(out, "  ({cost})");
+    }
+    if let Some(failed) = failed {
+        let _ = writeln!(out, "after them, {failed}");
     }
     let _ = write!(
         out,

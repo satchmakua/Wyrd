@@ -173,3 +173,8 @@ The design above stands; these are the choices M18 made in building it
   costs each run.
 - **Commands**: `reeve init`, `plan`, `warrant`, `preview`, `approve`, `execute`, and
   `run` (preview, then execute if approved), each with a `--json` face.
+- **Reading** ([ADR-0033](adr/0033-reeve-reads-every-page.md)). A list is read to its
+  last page, up to 100 pages of 100, and a longer one is refused rather than cut short.
+  A GET that went unanswered (a failed connection, or a 502, 503, or 504) is made again,
+  twice at most, at once; an act is never made twice. A preview says what the plan
+  returned, and when it was an error, says so.

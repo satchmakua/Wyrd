@@ -91,14 +91,23 @@ fn read_request(stream: &mut TcpStream) -> Option<Seen> {
     })
 }
 
-fn reply(status: u16, body: &Value) -> Vec<u8> {
+/// A response's headers beyond the ones every response has.
+pub type Headers = Vec<(String, String)>;
+
+fn reply(status: u16, headers: &Headers, body: &Value) -> Vec<u8> {
     let body = if body.is_null() {
         String::new()
     } else {
         body.to_string()
     };
+    let mut extra = String::new();
+    for (name, value) in headers {
+        for part in [name.as_str(), ": ", value.as_str(), "\r\n"] {
+            extra.push_str(part);
+        }
+    }
     format!(
-        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
     )
     .into_bytes()
@@ -106,6 +115,14 @@ fn reply(status: u16, body: &Value) -> Vec<u8> {
 
 /// Serve every request with `respond`, keeping each.
 pub fn serve(respond: impl Fn(&Seen) -> (u16, Value) + Send + 'static) -> Server {
+    serve_with(move |seen| {
+        let (status, body) = respond(seen);
+        (status, Vec::new(), body)
+    })
+}
+
+/// Serve every request with `respond`, which also names headers, keeping each.
+pub fn serve_with(respond: impl Fn(&Seen) -> (u16, Headers, Value) + Send + 'static) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -116,13 +133,70 @@ pub fn serve(respond: impl Fn(&Seen) -> (u16, Value) + Send + 'static) -> Server
             let Some(request) = read_request(&mut stream) else {
                 continue;
             };
-            let (status, body) = respond(&request);
+            let (status, headers, body) = respond(&request);
             kept.lock().unwrap().push(request);
-            let _ = stream.write_all(&reply(status, &body));
+            let _ = stream.write_all(&reply(status, &headers, &body));
             let _ = stream.flush();
         }
     });
     Server { base, seen }
+}
+
+/// What a GitHub stand-in gets wrong on purpose.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trouble {
+    /// How many GETs, the first ones, it answers 502.
+    pub failing_gets: usize,
+    /// How many acts (any request but a GET), the first ones, it answers 502.
+    pub failing_acts: usize,
+    /// Whether every page of a list says another follows.
+    pub endless: bool,
+}
+
+/// Take one from `left`, if any are left: whether one was.
+fn spend(left: &std::sync::atomic::AtomicUsize) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    left.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+        .is_ok()
+}
+
+/// One page of `listed`, as GitHub answers a list: `per_page` and `page` from the query
+/// (the whole list when there is no `per_page`), with a `Link` header naming the pages
+/// around it, and `rel="next"` only when another page follows.
+fn page_of(listed: Vec<Value>, path: &str, query: &str, endless: bool) -> (Headers, Value) {
+    let param = |name: &str| {
+        let prefix = format!("{name}=");
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(prefix.as_str()))
+            .and_then(|value| value.parse::<usize>().ok())
+    };
+    let Some(per_page) = param("per_page") else {
+        return (Vec::new(), Value::Array(listed));
+    };
+    let page = param("page").unwrap_or(1).max(1);
+    let last = listed.len().div_ceil(per_page).max(1);
+    let shown: Vec<Value> = listed
+        .into_iter()
+        .skip((page - 1) * per_page)
+        .take(per_page)
+        .collect();
+    let at = |n: usize| format!("<{path}?per_page={per_page}&page={n}>");
+    let mut links = Vec::new();
+    if page < last || endless {
+        links.push(format!("{}; rel=\"next\"", at(page + 1)));
+        links.push(format!("{}; rel=\"last\"", at(last.max(page + 1))));
+    }
+    if page > 1 {
+        links.push(format!("{}; rel=\"prev\"", at(page - 1)));
+        links.push(format!("{}; rel=\"first\"", at(1)));
+    }
+    let headers = if links.is_empty() {
+        Vec::new()
+    } else {
+        vec![("Link".to_string(), links.join(", "))]
+    };
+    (headers, Value::Array(shown))
 }
 
 /// An issue as GitHub lists one.
@@ -135,29 +209,48 @@ pub fn issue(number: u64, title: &str, body: &str, labels: &[&str], updated: &st
 }
 
 /// A GitHub holding one repository's issues and pull requests in memory, asking for
-/// `authorization: Bearer <token>`.
+/// `authorization: Bearer <token>`, and answering a list a page at a time.
 pub fn github(
     token: &str,
     issues: Vec<Value>,
     pulls: Vec<Value>,
 ) -> (Server, Arc<Mutex<Vec<Value>>>) {
+    github_with(token, issues, pulls, Trouble::default())
+}
+
+/// The same GitHub, getting `trouble` wrong on purpose.
+pub fn github_with(
+    token: &str,
+    issues: Vec<Value>,
+    pulls: Vec<Value>,
+    trouble: Trouble,
+) -> (Server, Arc<Mutex<Vec<Value>>>) {
     let state = Arc::new(Mutex::new(issues));
     let held = Arc::clone(&state);
     let wanted = format!("authorization: bearer {token}");
-    let server = serve(move |seen| {
+    let failing_gets = std::sync::atomic::AtomicUsize::new(trouble.failing_gets);
+    let failing_acts = std::sync::atomic::AtomicUsize::new(trouble.failing_acts);
+    let server = serve_with(move |seen| {
         if !seen
             .headers
             .to_ascii_lowercase()
             .lines()
             .any(|l| l.trim() == wanted)
         {
-            return (401, json!({"message": "Bad credentials"}));
+            return (401, Vec::new(), json!({"message": "Bad credentials"}));
+        }
+        let failing = if seen.method == "GET" {
+            &failing_gets
+        } else {
+            &failing_acts
+        };
+        if spend(failing) {
+            return (502, Vec::new(), json!({"message": "Server Error"}));
         }
         let path = seen.path.split('?').next().unwrap_or(&seen.path);
         let query = seen.path.split_once('?').map_or("", |(_, q)| q);
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        let body: Value = serde_json::from_str(&seen.body).unwrap_or(Value::Null);
-        let mut issues = held.lock().unwrap();
+        let issues = held.lock().unwrap();
         match (seen.method.as_str(), parts.as_slice()) {
             ("GET", ["repos", _, _, "issues"]) => {
                 let closed = query.contains("state=closed");
@@ -167,72 +260,86 @@ pub fn github(
                     .filter(|i| all || (i["state"] == "closed") == closed)
                     .cloned()
                     .collect();
-                (200, Value::Array(listed))
+                let (headers, page) = page_of(listed, path, query, trouble.endless);
+                (200, headers, page)
             }
-            ("POST", ["repos", _, _, "issues"]) => {
-                let number = issues
-                    .iter()
-                    .filter_map(|i| i["number"].as_u64())
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
-                let made = issue(
-                    number,
-                    body["title"].as_str().unwrap_or(""),
-                    body["body"].as_str().unwrap_or(""),
-                    &[],
-                    "2026-11-19T00:00:00Z",
-                );
-                issues.push(made.clone());
-                (201, made)
+            ("GET", ["repos", _, _, "pulls"]) => {
+                let (headers, page) = page_of(pulls.clone(), path, query, trouble.endless);
+                (200, headers, page)
             }
-            (method, ["repos", _, _, "issues", n, rest @ ..]) => {
-                let n: u64 = n.parse().unwrap_or(0);
-                let Some(found) = issues.iter_mut().find(|i| i["number"].as_u64() == Some(n))
-                else {
-                    return (404, json!({"message": "Not Found"}));
-                };
-                match (method, rest) {
-                    ("GET", []) => (200, found.clone()),
-                    ("PATCH", []) => {
-                        found["state"] = body["state"].clone();
-                        (200, found.clone())
-                    }
-                    ("POST", ["labels"]) => {
-                        let mut labels = found["labels"].as_array().cloned().unwrap_or_default();
-                        for name in body["labels"].as_array().cloned().unwrap_or_default() {
-                            if !labels.iter().any(|l| l["name"] == name) {
-                                labels.push(json!({"name": name}));
-                            }
-                        }
-                        found["labels"] = Value::Array(labels.clone());
-                        (200, Value::Array(labels))
-                    }
-                    ("DELETE", ["labels", name]) => {
-                        let name = name.replace("%20", " ");
-                        let labels: Vec<Value> = found["labels"]
-                            .as_array()
-                            .cloned()
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter(|l| l["name"] != name.as_str())
-                            .collect();
-                        found["labels"] = Value::Array(labels.clone());
-                        (200, Value::Array(labels))
-                    }
-                    ("POST", ["comments"]) => (201, json!({"id": 1, "body": body["body"]})),
-                    _ => (404, json!({"message": "Not Found"})),
-                }
+            _ => {
+                drop(issues);
+                let (status, body) = act(seen, &held, &parts);
+                (status, Vec::new(), body)
             }
-            ("GET", ["repos", _, _, "pulls"]) => (200, Value::Array(pulls.clone())),
-            ("GET", ["repos", _, _, "releases", "latest"]) => {
-                (404, json!({"message": "Not Found"}))
-            }
-            ("POST", ["repos", _, _, "releases"]) => (201, body),
-            _ => (404, json!({"message": "Not Found"})),
         }
     });
     (server, state)
+}
+
+/// What the stand-in does for any request but a list.
+fn act(seen: &Seen, held: &Mutex<Vec<Value>>, parts: &[&str]) -> (u16, Value) {
+    let body: Value = serde_json::from_str(&seen.body).unwrap_or(Value::Null);
+    let mut issues = held.lock().unwrap();
+    match (seen.method.as_str(), parts) {
+        ("POST", ["repos", _, _, "issues"]) => {
+            let number = issues
+                .iter()
+                .filter_map(|i| i["number"].as_u64())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let made = issue(
+                number,
+                body["title"].as_str().unwrap_or(""),
+                body["body"].as_str().unwrap_or(""),
+                &[],
+                "2026-11-19T00:00:00Z",
+            );
+            issues.push(made.clone());
+            (201, made)
+        }
+        (method, ["repos", _, _, "issues", n, rest @ ..]) => {
+            let n: u64 = n.parse().unwrap_or(0);
+            let Some(found) = issues.iter_mut().find(|i| i["number"].as_u64() == Some(n)) else {
+                return (404, json!({"message": "Not Found"}));
+            };
+            match (method, rest) {
+                ("GET", []) => (200, found.clone()),
+                ("PATCH", []) => {
+                    found["state"] = body["state"].clone();
+                    (200, found.clone())
+                }
+                ("POST", ["labels"]) => {
+                    let mut labels = found["labels"].as_array().cloned().unwrap_or_default();
+                    for name in body["labels"].as_array().cloned().unwrap_or_default() {
+                        if !labels.iter().any(|l| l["name"] == name) {
+                            labels.push(json!({"name": name}));
+                        }
+                    }
+                    found["labels"] = Value::Array(labels.clone());
+                    (200, Value::Array(labels))
+                }
+                ("DELETE", ["labels", name]) => {
+                    let name = name.replace("%20", " ");
+                    let labels: Vec<Value> = found["labels"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|l| l["name"] != name.as_str())
+                        .collect();
+                    found["labels"] = Value::Array(labels.clone());
+                    (200, Value::Array(labels))
+                }
+                ("POST", ["comments"]) => (201, json!({"id": 1, "body": body["body"]})),
+                _ => (404, json!({"message": "Not Found"})),
+            }
+        }
+        ("POST", ["repos", _, _, "releases"]) => (201, body),
+        // No release exists yet, so the latest is not found either.
+        _ => (404, json!({"message": "Not Found"})),
+    }
 }
 
 /// A model service answering each request with the next reply in `script`, as the

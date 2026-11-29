@@ -2198,6 +2198,15 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   - By hand, with VS Code's own CLI on a throwaway profile whose extensions directory
     has an index: the `.vsix` installs and is listed as `satchmakua.wyrd@0.1.0`, and a
     folder copied there, under either name, is not listed.
+  - Inside VS Code 1.147 itself, by the ignored test
+    `the_client_works_inside_vscode_itself` (2026-11-29, five seconds, on a profile of
+    its own). Through VS Code's own commands:
+    - the extension is active, and `W0104` is shown at 2:4 to 2:11 as an error, with
+      its repair named;
+    - VS Code lists the repair first among its quick fixes, and applied, the program
+      checks clean;
+    - Format Document gives the canonical form with its comments, the outline is `f`,
+      and hover gives the signature with `` performs `io.print` (inferred) ``.
 
   **How it is built** ([ADR-0032](docs/adr/0032-the-vscode-client-and-hover.md)):
   - `crates/wyrd-cli/src/lsp.rs`: `hover`, and `offset`, which takes an LSP position to
@@ -2209,15 +2218,54 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   - `crates/wyrd-cli/tests/vscode.rs`; `scripts/package.py` (`vsix`).
 
   **What it is not:**
-  - Not yet run inside VS Code itself. The ignored test
-    `the_client_works_inside_vscode_itself` checks the same flow through VS Code's own
-    commands, on a profile of its own. It has not passed yet, because the installed VS
-    Code was in the middle of updating and would not start another instance.
+  - Not run inside VS Code in CI: there, the client meets a stand-in for VS Code's
+    API. VS Code itself runs the ignored test, on demand, on one machine.
   - Not in the Marketplace or Open VSX.
   - No completion, go-to-definition, rename, or workspace symbols.
   - Hover covers the module's own definitions, not the prelude or a capability's
     operations, and a local named like a definition hovers as that definition.
   - One server for the window, and a change to `wyrd.path` waits for a reload.
+
+- [x] **M28.9 — Reeve reads every page, and makes a GET again.** M18 left two gaps a
+  person would hit: a list was its first page of 100, silently, and one 502 ended a
+  plan, with a preview that said only that it would change nothing.
+  - **`every_page`** asks for each page, `per_page=100&page=N`, until GitHub's `link`
+    header names no next page. Each URL is built in the library; the link is read only
+    for `rel="next"`. At most 100 pages: a longer list is an error naming the limit.
+  - **`fetch`** makes a GET again, at once, when it never reached GitHub or was answered
+    502, 503, or 504, up to three tries. No act is ever made twice.
+  - **The preview** carries what the plan returned (`returned`, added to
+    `reeve.preview.v0`), and its text ends `the plan returned an error: …` when it was
+    one.
+
+  **Test** (`crates/reeve/tests/pages.rs`, against a stand-in that answers a list a page
+  at a time with GitHub's `Link` header, and fails on purpose):
+  - 250 open issues and pull requests: the triage plan labels the crashes on the first
+    page and the third, and not the pull request about one. The plan returns
+    `labelled 2`, and the stand-in is asked pages 1, 2, and 3, and nothing more.
+  - The first two GETs answered 502: the first page is asked three times, and the
+    preview is the same. Approved and executed, each act is made once, and GitHub is
+    asked nothing, since the reads, the 502s among them, come from the preview.
+  - Three 502s in a row: the plan returns `GitHub answered 502…`, no GET is made a
+    fourth time, and the preview's text says the plan returned an error.
+  - A list whose every page says another follows: 100 GETs, then the error
+    `GitHub lists more than 10000 at …, and Reeve reads at most 10000`.
+  - The first act answered 502, in an execution: it is made once, and the plan stops.
+  - Six deliberate breaks each fail a test: one page only, no next page ever, no retry,
+    a fourth try, another limit, and an error the preview keeps to itself.
+  - Reeve's other tests pass unchanged, and the ten published planner journals still
+    replay.
+
+  **How it is built** ([ADR-0033](docs/adr/0033-reeve-reads-every-page.md)):
+  `crates/reeve/wyrd/github.wy` (`fetch`, `unanswered`, `every_page`, `next_page`,
+  `most_pages`); `crates/reeve/src/lib.rs` (`returned` in the preview's facts,
+  `returned_error`); the stand-in in `crates/reeve/tests/common` (`serve_with`, `Trouble`,
+  `page_of`, `github_with`).
+
+  **What it is not:** no wait before a retry, so a rate limit or a longer outage is still
+  the plan's error; no retry for an act, even one GitHub never received; paging has run
+  only against the stand-in, since the live repository has fewer than 100 issues; a
+  plan made before keeps the library it was made with until it is planned again.
 
 - **Later in Phase 3, in this order** (drafted, not yet specified):
   1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,

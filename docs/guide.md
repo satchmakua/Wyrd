@@ -649,6 +649,10 @@ the code or the warrant changes. Every run is journaled, with its ledger beside 
 journal, and the plan is on the record as its model's, against the request. The tool library has a capability for each authority —
 `Issues`, `Filing`, `Labels`, `Comments`, `States`, `Pulls`, `Releases` — each narrowed
 to the repository and, for what acts, metered by the operator (`--grant Labels.uses=3`).
+A list is read to its last page, up to 10,000 entries, and a longer one is refused
+rather than cut short. A GET GitHub could not answer (a failed connection, or a 502,
+503, or 504) is made again, twice at most, and an act never is. When a plan returns an
+error, its preview says so ([ADR-0033](../docs/adr/0033-reeve-reads-every-page.md)).
 
 [What was measured](../crates/reeve/results/README.md): on a ten-request suite, the planner
 converged on all ten, nine in the first round, each plan holding exactly what its request
