@@ -459,6 +459,18 @@ impl Serialize for Fields<'_> {
     }
 }
 
+/// What a policy refused a run, and to whom (M29): boxed in [`EvalError`], which every
+/// failure carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyRefusal {
+    pub policy: String,
+    /// The policy's hash, shortened as reports show it.
+    pub hash: String,
+    pub rule: String,
+    pub effect: String,
+    pub principal: String,
+}
+
 /// A runtime failure.
 ///
 /// Recoverable failure in Wyrd is a `Result` value (§9.7); these are the conditions
@@ -477,6 +489,15 @@ pub enum EvalError {
          run was stopped so that its row stays an upper bound on what it does"
     )]
     EffectOutsideRow { effect: String, row: String },
+    /// An effect a policy denies the principal acting when it was performed (M29,
+    /// ADR-0034). The remedy is a change to the code or to the policy, which is a
+    /// person's call, so there is no machine-applicable repair.
+    #[error(
+        "policy `{}` ({}) denies `{}` to `{}`: `{}`; the remedy is a change to the code or \
+         to the policy",
+        .0.policy, .0.hash, .0.effect, .0.principal, .0.rule
+    )]
+    PolicyRefused(Box<PolicyRefusal>),
     #[error("`{name}` expects {expected} argument(s), got {got}")]
     Arity {
         name: String,
@@ -721,6 +742,7 @@ impl EvalError {
             EvalError::PrincipalRefused(_) => codes::PRINCIPAL_REFUSED,
             EvalError::Escalated { .. } => codes::ACTOR_FAILED,
             EvalError::Hole { .. } => codes::REACHED_HOLE,
+            EvalError::PolicyRefused(_) => codes::POLICY_REFUSES_EFFECT,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)
             | EvalError::EffectOutsideRow { .. }

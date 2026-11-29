@@ -189,6 +189,7 @@ fn recording(src: &str) -> Recording {
 fn recording_under(src: &str, grants: &[&str]) -> Recording {
     let parsed = parse(src);
     Recording {
+        policies: Vec::new(),
         durable: false,
         wyrd: "test".to_string(),
         recorded_at_ms: 0,

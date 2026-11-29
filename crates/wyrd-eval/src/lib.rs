@@ -30,6 +30,7 @@ pub mod grants;
 pub mod host;
 mod ops;
 pub mod outcome;
+pub mod policy;
 pub mod property;
 pub mod pure;
 mod repair;
@@ -118,6 +119,10 @@ pub struct RunConfig {
     /// the functions in it (M20): `None` interprets everything. Compiled code performs no
     /// effects, so what the run does in the world — and records — is the same either way.
     pub compile: Option<Compile>,
+    /// The policies the run is held to (M29, ADR-0034): every effect it performs is
+    /// checked against their `deny effect` rules, for the principal acting then. `None`
+    /// holds it to none.
+    pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
 }
 
 /// The principal a run acts as when its operator names none: the person who ran it,
@@ -148,6 +153,7 @@ impl Default for RunConfig {
             real_clock: false,
             principal: operator(),
             compile: None,
+            policies: None,
         }
     }
 }
@@ -409,6 +415,8 @@ struct Interpreter<'a> {
     /// Who is acting: the run's principal at the bottom, each enclosing `as` block's
     /// above it, the innermost on top (§9.5).
     acting: Vec<Principal>,
+    /// The facts of the run's grants, for its policies, when it is held to any (M29).
+    policy_facts: Option<wyrd_check::policy::Facts>,
     /// The principals revoked during this run, by id. A principal derived from any of
     /// them is revoked with it.
     revoked: HashSet<ContentHash>,
@@ -430,6 +438,8 @@ struct Interpreter<'a> {
 }
 
 impl<'a> Interpreter<'a> {
+    // It names every field of the interpreter once, which is what makes it long.
+    #[allow(clippy::too_many_lines)]
     fn new(module: &'a Module, config: RunConfig, host: &'a mut (dyn Host + Send)) -> Self {
         let defined: BTreeSet<&str> = module.items.iter().filter_map(Item::name).collect();
         let mut fns = HashMap::new();
@@ -519,6 +529,10 @@ impl<'a> Interpreter<'a> {
             left: None,
             sites,
             acting: vec![config.principal.clone()],
+            policy_facts: config
+                .policies
+                .as_ref()
+                .map(|_| policy::grant_facts(&config.grants)),
             revoked: HashSet::new(),
             scheduler: actors::Scheduler::default(),
             rng: SplitMix64::new(config.seed),
@@ -2175,7 +2189,7 @@ impl<'a> Interpreter<'a> {
         Ok(())
     }
 
-    /// Stop the run unless `effect` is in the entry point's row.
+    /// Stop the run unless `effect` is in the entry point's row, and no policy denies it.
     fn within_row(&self, effect: &str, span: Span) -> Result<(), Flow> {
         if let Some(bound) = &self.config.effect_bound {
             if !bound.contains(effect) {
@@ -2189,7 +2203,30 @@ impl<'a> Interpreter<'a> {
                 ));
             }
         }
-        Ok(())
+        self.within_policy(effect, span)
+    }
+
+    /// Stop the run if a policy denies `effect` to the principal acting now (M29): the
+    /// run's own, or an `as` block's.
+    fn within_policy(&self, effect: &str, span: Span) -> Result<(), Flow> {
+        let (Some(policies), Some(granted)) = (&self.config.policies, &self.policy_facts) else {
+            return Ok(());
+        };
+        let mut facts = granted.clone();
+        policy::add_acting(self.acting(), &mut facts);
+        match policies.refuse_effect(effect, &facts) {
+            None => Ok(()),
+            Some(refusal) => Err(fail(
+                EvalError::PolicyRefused(Box::new(value::PolicyRefusal {
+                    policy: refusal.policy,
+                    hash: refusal.hash.chars().take(12).collect(),
+                    rule: refusal.rule,
+                    effect: effect.to_string(),
+                    principal: self.acting().to_string(),
+                })),
+                span,
+            )),
+        }
     }
 
     /// An operation on a capability the module declares. The broker governs it —
@@ -2689,6 +2726,9 @@ impl<'a> Interpreter<'a> {
                     span,
                 ));
             }
+        }
+        if let Some(op) = effects::lookup(path) {
+            self.within_policy(op.effect, span)?;
         }
         match path {
             "random.next_u64" => {

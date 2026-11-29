@@ -233,6 +233,7 @@ impl Bench<'_> {
 
     fn recording(&self) -> Recording {
         Recording {
+            policies: Vec::new(),
             durable: false,
             wyrd: "bench".to_string(),
             recorded_at_ms: 0,

@@ -627,6 +627,16 @@ for adversarial review (§20.3). The ones that bear on early building:
   frames the protocol by hand and is handed VS Code's API, so its test hands it a
   stand-in and plays the editor against the real server. The lexer's keywords are a
   table (`token::KEYWORDS`), which the grammar is held to by a test.
+- **Policy is the operator's, beside the grants** ([ADR-0034](docs/adr/0034-policy.md),
+  §11.4). A policy file is read with the language's own lexer, but a program holds no
+  policy and cannot change one. `wyrd-check/src/policy.rs` holds the rule language and
+  its fact table as data, and decides what a policy refuses given facts it is handed. It
+  reads nothing itself. The run states its facts (`wyrd-eval/src/policy.rs`) and checks
+  every effect that reaches the world against the `deny effect` rules, beside the entry
+  row's check (`within_policy`), for the principal acting. A policy can only refuse. Its
+  identity is its hash, over its canonical text. The journal's header carries each
+  policy's text, so replay holds the run to the same rules, and has no `policies` field
+  when there are none, so other journals keep their bytes.
 - **Whether to build the Weft kernel at all (§20.2.8): decided — build, on one machine**
   ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). The kernel's four
   services already work end to end, and they stand behind the `Host` trait, an interface

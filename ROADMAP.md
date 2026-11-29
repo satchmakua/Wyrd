@@ -2267,11 +2267,84 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   only against the stand-in, since the live repository has fewer than 100 issues; a
   plan made before keeps the library it was made with until it is planned again.
 
-- **Later in Phase 3, in this order** (drafted, not yet specified):
-  1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
-     capabilities, and principals, evaluated by the checker and the broker. The hashes
-     of the active policies go in every journal entry.
-  2. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
+- [x] **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
+  capabilities, and principals, evaluated by the checker and the broker, with the hashes
+  of the active policies on the record. Labels, the fourth thing the design's policies
+  quantify over, wait for Phase 4.
+  - **A policy file** (`.wyp`, read with Wyrd's own lexer) holds named policies of three
+    rules: `deny effect <effect> [when …]`, `require <condition> [when …]`, and
+    `deny admit when …`. A condition compares a fact from a fixed table (the acting
+    principal; the hosts, methods, paths, models, and budgets granted; an admission's
+    property tests, holes, and author) with a literal, or tests a set with `within` and
+    `contains`. A policy is its hash, taken over `wyrd.policy.v0` and its canonical
+    text. `wyrd policy` prints both (`wyrd.policy.v0`).
+  - **Held four ways**, each with a code of its own. `wyrd check --policy` reports a
+    function whose row holds an effect denied outright (`W7002`). `wyrd run --policy`
+    refuses a run before it starts (`W7003`), with the grant edit that meets the rule
+    where one can. During the run, it stops at an effect denied to the principal acting,
+    an `as` block's included (`W7004`). `wyrd admit --policy` refuses an admission
+    (`W7005`), so a contract that fails its property tests can now be kept out. A
+    malformed policy is `W7001`, with the nearest name as its repair.
+  - **On the record.** The journal and the ledger name each policy in force, with its
+    hash and canonical text, and have no `policies` field when there are none. Replay,
+    an execution, and a resumption are held to the recorded policies. `journal show` and
+    `why` say what a run was held to.
+
+  **Test:**
+  - The checker's policy tests (12): canonical form and hash, unchanged by comments and
+    layout; parentheses kept only where they change the meaning; each malformed form
+    refused, with the nearest fact or effect, or the right comparison, as its repair; a
+    budget not set is unbounded and one not granted is 0; `net=*` is every host; a host
+    covers its ports and a path what is beneath it; a fact not stated refuses; a
+    recorded policy whose text was changed is refused.
+  - A run states every run fact and no other (`wyrd-eval`).
+  - Against the binary (`crates/wyrd-cli/tests/policy.rs`, 8):
+    - `wyrd policy` reads the example file to four policies, hashed as above, and the
+      same rules written otherwise hash the same.
+    - A misspelt fact is `W7001` with `model.usd` as its repair, and a run named with
+      the file is not started.
+    - `check --policy` with `deny effect io.net` gives `W7002` at each function of
+      `broker.wy`, and the module checks without it.
+    - `run --grant net=*` under `GitHubOnly` is refused before it starts (`W7003`), and
+      the repair is `--grant net=api.github.com` in place of `--grant net=*`.
+    - Under `deny effect io.fs.read when principal.chain contains "agent:analyst"`,
+      `delegate.wy` reads as `human:satchel` and is stopped inside `as analyst { … }`
+      (`W7004`). Its journal names the policy, and replay stops it the same way.
+    - A run under policies says `held to …` in `journal show` and `why`, and replays.
+      One under none has no `policies` in its journal.
+    - A contract that fails its tests is refused by `TestedContracts` and nothing is
+      written to the store. Without the policy it is admitted, as M27 had it, and a
+      contract that holds is admitted under it.
+    - An execution's journal carries its preview's policies, and `--execute` takes no
+      `--policy` of its own.
+  - Six deliberate breaks each fail a test: no check as the run goes, none before it,
+    no policies on the record, none at an admission, none in a replay, and no checker
+    diagnostics.
+  - No diagnostic changed: the sixth G1 journal still replays, and WyrdBench is as it
+    was.
+
+  **How it is built** ([ADR-0034](docs/adr/0034-policy.md)):
+  - `crates/wyrd-check/src/policy.rs`: `FACTS`, `read`, `canonical`, `hash`,
+    `Policies` (`refuse_run`, `refuse_effect`, `refuse_admission`, `denied_outright`,
+    `notes`, `from_notes`).
+  - `crates/wyrd-eval/src/policy.rs`: a run's facts. `RunConfig.policies`, and
+    `within_policy` beside both of the run's row checks.
+  - `crates/weft-journal`: `Header.policies`, `Recording.policies`, and `run_config`.
+  - `crates/wyrd-cli/src/policy.rs`: loading, `wyrd policy`, the refusal report and
+    its grant edits, `W7002`, and an admission's facts.
+  - `examples/policies.wyp`.
+
+  **What it is not:**
+  - No labels or flows.
+  - Only the operator's `--policy`: no policy attached to a package or a principal.
+  - No facts about a capability the module declares.
+  - Not for sessions or the SDK, `--native`, or `--component`.
+  - A `require` is held before the run, for the run's own principal.
+  - A denied effect, a principal, and an admission carry no machine-applicable repair.
+  - Unsigned: a policy is bound by its hash.
+
+- **Later in Phase 3** (drafted, not yet specified):
+  1. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
      report rendered before anything runs (§16.1). The gate is measured: structural
      checks total across the standard library, and T0's overhead within budget.
 

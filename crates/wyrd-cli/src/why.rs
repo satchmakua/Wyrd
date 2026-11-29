@@ -524,6 +524,7 @@ impl<'j> Answer<'j> {
             "authority": {
                 "lineage": self.event.map(|event| event.provenance.authority.clone()).unwrap_or_default(),
                 "principal": self.principal(),
+                "policies": crate::policy::notes_json(&header.policies),
             },
             "observations": self.observations.iter().map(|each| shown(each, self.journal)).collect::<Vec<_>>(),
             "models": self.models().iter().map(ModelCalled::json).collect::<Vec<_>>(),
@@ -671,6 +672,9 @@ impl<'j> Answer<'j> {
             let _ = writeln!(out, "  granted {}", grants(&self.journal.header.grants));
         }
         let _ = writeln!(out, "  as {}", self.principal());
+        if let Some(line) = crate::policy::notes_line(&self.journal.header.policies) {
+            let _ = writeln!(out, "  held to {}", line.trim_start_matches("policies: "));
+        }
     }
 
     /// Every observation the run made before the output.

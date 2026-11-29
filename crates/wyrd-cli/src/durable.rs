@@ -363,6 +363,7 @@ fn resume(
     options.real_clock = header.clock.real;
     options.principal = config.principal.clone();
     options.credentials.clone_from(&header.credentials);
+    options.policies.clone_from(&config.policies);
     options.record = Some(path.into());
     options.durable = true;
     if compiled {

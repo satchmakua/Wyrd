@@ -62,6 +62,10 @@ CI holds it to.
 - **One broker, one principal.** Every interaction goes through the broker as the
   principal the run acts as (`human:satchel/agent:reeve`), and is refused, with a
   repair, when the grant does not cover it.
+- **Rules across runs.** A policy file says what every run is held to, such as "no run
+  acting as a model spends more than $5" or "nothing failing its property tests is
+  admitted". Runs are checked before they start and as they go, and each journal names
+  the policies in force by hash ([ADR-0034](docs/adr/0034-policy.md)).
 - **Written down.** Every `wyrd run` writes a ledger unless told not to: what ran, and
   each interaction by what it touched and the hash of what passed. `--record` writes a
   journal that replays offline. `wyrd why` says what produced an output. `--preview`
@@ -150,9 +154,9 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 
 **0.1.0**, not yet released. Phases 0 to 2 have met their gates; fiber mode and `weftd`,
 from Phase 2, wait until something needs them. Phase 3 (Assurance) is under way: the
-obligation report, exhaustiveness, property tests, and the ledger on every run are done,
-and policy and `wyrd audit` are next. Built in Rust: a Cargo workspace of thirteen
-crates, with Cranelift for native code and Wasmtime for the component target.
+obligation report, exhaustiveness, property tests, the ledger on every run, and policy
+are done, and `wyrd audit` is next. Built in Rust: a Cargo workspace of thirteen crates,
+with Cranelift for native code and Wasmtime for the component target.
 
 ## How to report an issue
 

@@ -42,6 +42,7 @@ mod durable;
 mod journal;
 mod ledger;
 mod lsp;
+mod policy;
 mod preview;
 mod property;
 mod session;
@@ -80,7 +81,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28); next: policy (M29)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29); next: `wyrd audit` and the gate (M30)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -142,6 +143,17 @@ pub enum Command {
     Check {
         /// Path to a `.wy` file.
         file: String,
+        /// Hold the module to the policies in FILE (M29): each function whose row holds
+        /// an effect one denies outright is a diagnostic. Repeatable.
+        #[arg(long = "policy", value_name = "FILE")]
+        policy: Vec<String>,
+    },
+    /// Read policy files (§11.4, M29): each policy in canonical form, with its hash and
+    /// where each of its rules is held. A file that does not check is reported.
+    Policy {
+        /// Paths to `.wyp` files.
+        #[arg(required = true)]
+        files: Vec<String>,
     },
     /// Report a `.wy` file's obligations (§11.1): for each definition, each structural
     /// class at the grade it is held, every check left to the run, and each contract
@@ -242,6 +254,10 @@ pub enum Command {
         /// `human:satchel/agent:patchbot/model:claude-x@2026-05`.
         #[arg(long, value_name = "PRINCIPAL")]
         author: String,
+        /// Hold the admission to the policies in FILE (M29): a `deny admit` rule that
+        /// holds refuses it, and nothing is written. Repeatable.
+        #[arg(long = "policy", value_name = "FILE")]
+        policy: Vec<String>,
         /// The instruction or specification it was written against.
         #[arg(long, value_name = "FILE")]
         instruction: Option<String>,
@@ -399,6 +415,16 @@ pub struct RunArgs {
     /// Write no ledger for this run.
     #[arg(long)]
     pub no_ledger: bool,
+    /// Hold the run to the policies in FILE (§11.4, M29): refused before it starts if
+    /// its grants, principal, or entry row break one, and stopped at an effect one
+    /// denies the principal acting. Its journal and ledger name each policy by hash.
+    /// Repeatable. An execution or a resumption is held to the policies it recorded.
+    #[arg(
+        long = "policy",
+        value_name = "FILE",
+        conflicts_with_all = ["native", "component", "execute"]
+    )]
+    pub policy: Vec<String>,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -430,6 +456,11 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     options.durable = args.durable.is_some();
     options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
     options.ledger = ledger_at(args);
+    let files = policy::read_files(&args.policy)?;
+    options.policies = match policy::load(&files, "wyrd.run.v0", json) {
+        Ok(held) => held,
+        Err(report) => return Ok((report, 1)),
+    };
     if args.compiled {
         let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
         let report = native.report();
@@ -624,6 +655,23 @@ fn checked_diagnostics(
     (diagnostics, checked)
 }
 
+/// `wyrd policy`: each policy in the files, its hash, and where each rule is held.
+fn policy_command(files: &[String], json: bool) -> Result<(String, i32)> {
+    let (report, failed) = policy::policy_report(&policy::read_files(files)?, json);
+    Ok((report, i32::from(failed)))
+}
+
+/// `wyrd check`, held to the policies in `policy_files` as well, if any are named.
+fn check_command(file: &str, policy_files: &[String], json: bool) -> Result<(String, i32)> {
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let held = match policy::load(&policy::read_files(policy_files)?, "wyrd.check.v0", json) {
+        Ok(held) => held,
+        Err(report) => return Ok((report, 1)),
+    };
+    let (report, failed) = check_report_under(file, &source, held.as_deref(), json);
+    Ok((report, i32::from(failed)))
+}
+
 /// `wyrd fmt`: the canonical form printed, or with `--write` written back to the file,
 /// comments kept (ADR-0030). A file that does not parse is reported, and not touched.
 fn fmt_command(file: &str, write: bool, json: bool) -> Result<(String, i32)> {
@@ -694,9 +742,15 @@ fn admit_command(
     author: &str,
     instruction: Option<&str>,
     store: &str,
+    policy_files: &[String],
     json: bool,
 ) -> Result<(String, i32)> {
     use std::io::Write as _;
+    let held = match policy::load(&policy::read_files(policy_files)?, "wyrd.admit.v0", json) {
+        Ok(held) => held,
+        Err(report) => return Ok((report, 1)),
+    };
+    let policies = held.as_deref();
     let read =
         |path: &str| std::fs::read_to_string(path).with_context(|| format!("reading {path}"));
     let module_text = read(module)?;
@@ -719,6 +773,7 @@ fn admit_command(
             instruction: instruction.zip(instruction_text.as_deref()),
             store: log.as_deref(),
             at_ms,
+            policies,
         },
         json,
     );
@@ -941,6 +996,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             module,
             patch,
             author,
+            policy,
             instruction,
             store,
         } => admit_command(
@@ -949,6 +1005,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             author,
             instruction.as_deref(),
             store,
+            policy,
             cli.json,
         ),
         Command::Authors {
@@ -960,7 +1017,8 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Bench => Ok(bench_report(cli.json)),
         Command::Holes { file } => on_source(file, cli.json, holes_report),
         Command::Effects { file } => on_source(file, cli.json, effects_report),
-        Command::Check { file } => on_source(file, cli.json, check_report),
+        Command::Check { file, policy } => check_command(file, policy, cli.json),
+        Command::Policy { files } => policy_command(files, cli.json),
         Command::Verify { file } => on_source(file, cli.json, obligations_report),
         Command::Test { file, cases, seed } => {
             let source =
@@ -985,7 +1043,27 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
 /// Returns the report and whether any diagnostic was produced.
 #[must_use]
 pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
-    let (diagnostics, checked) = checked_diagnostics(source);
+    check_report_under(path, source, None, json)
+}
+
+/// `wyrd check`, holding the module to `policies` as well (M29): a function whose row
+/// holds an effect a policy denies outright is a `W7002`.
+#[must_use]
+pub fn check_report_under(
+    path: &str,
+    source: &str,
+    policies: Option<&wyrd_check::policy::Policies>,
+    json: bool,
+) -> (String, bool) {
+    let (mut diagnostics, checked) = checked_diagnostics(source);
+    if let (Some(policies), Some(checked)) = (policies, &checked) {
+        diagnostics.extend(policy::denied_diagnostics(
+            &parse(source).module,
+            checked,
+            policies,
+        ));
+        diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+    }
     let with_repair = diagnostics.iter().filter(|d| d.repair.is_some()).count();
     let failed = !diagnostics.is_empty();
     // How much was typed, where the checker ran: (expressions, of them known).
@@ -1664,6 +1742,8 @@ pub struct RunOptions<'a> {
     /// Where the run's T0 ledger goes (M28), if anywhere: beneath every other host, it
     /// writes down what reached the world.
     pub ledger: Option<LedgerAt>,
+    /// The policies the run is held to (M29), if any.
+    pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1685,6 +1765,7 @@ impl<'a> RunOptions<'a> {
             compiled: None,
             durable: false,
             ledger: None,
+            policies: None,
         }
     }
 
@@ -1754,6 +1835,9 @@ fn run_facts(
     if let Some((native, functions)) = options.compiled {
         facts["compiled"] = serde_json::json!({ "native": native, "functions": functions });
     }
+    if let Some(policies) = &options.policies {
+        facts["policies"] = policy::notes_json(&policies.notes());
+    }
     match facts {
         serde_json::Value::Object(map) => map,
         _ => unreachable!("an object literal is an object"),
@@ -1791,6 +1875,7 @@ pub fn run_report(
         compile: options
             .compiled
             .map(|_| wyrd_native::tiered as wyrd_eval::Compile),
+        policies: options.policies.clone(),
         ..wyrd_eval::RunConfig::default()
     };
     // The ledger is beneath every other host, so it writes down what reached the world:
@@ -1983,6 +2068,22 @@ pub(crate) fn preflight(
     if !missing.is_empty() {
         let report = refusal_report(path, source, &parsed.module, options, &missing, json);
         return Err((report, true));
+    }
+
+    // A policy refuses a run before it starts when its grants or principal break a
+    // `require`, or its entry row holds an effect a `deny effect` names (M29).
+    if let Some(policies) = &options.policies {
+        let facts = wyrd_eval::policy::run_facts(&options.grants, &options.principal);
+        let refused = policies.refuse_run(&facts, &policy::row_of(&checked, entry));
+        if !refused.is_empty() {
+            let report = policy::refusal_report(
+                run_facts(path, options, "refused"),
+                &refused,
+                &options.grants.written,
+                json,
+            );
+            return Err((report, true));
+        }
     }
 
     // A durable function runs only in a durable run (§13.5): one with a journal it can

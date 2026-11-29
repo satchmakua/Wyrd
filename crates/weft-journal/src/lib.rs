@@ -202,6 +202,12 @@ pub struct Header {
     /// holds no blob. Enough for `wyrd why`; not enough to replay.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ledger: bool,
+    /// The policies the run was held to (M29, ADR-0034), each by name and hash with its
+    /// canonical text, and absent when there were none. Every entry chains to this
+    /// header, and a run cannot change its policies, so each says what rules were in
+    /// force when it was made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<wyrd_check::policy::Note>,
 }
 
 /// A process recorded through an SDK, and what its journal can and cannot vouch for.

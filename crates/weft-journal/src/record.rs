@@ -65,6 +65,9 @@ pub struct Recording {
     pub process: Option<ProcessNote>,
     /// A durable run (M22): each act is written down as intended before it is made.
     pub durable: bool,
+    /// The policies the run is held to (M29), as the header names them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policies: Vec<wyrd_check::policy::Note>,
 }
 
 /// What a finished recording holds.
@@ -287,6 +290,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             preview,
             durable: recording.durable,
             ledger,
+            policies: recording.policies,
         })))?;
         // A ledger's header waits with what follows it, until something reaches past
         // the run or the run ends.

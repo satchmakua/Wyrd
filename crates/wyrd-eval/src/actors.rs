@@ -156,6 +156,7 @@ fn supervised(error: &EvalError) -> bool {
             | EvalError::NarrowsNothing { .. }
             | EvalError::PrincipalRefused(_)
             | EvalError::EffectOutsideRow { .. }
+            | EvalError::PolicyRefused(_)
             | EvalError::Halted(_)
     )
 }

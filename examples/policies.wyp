@@ -1,0 +1,28 @@
+// Policies an operator holds runs and admissions to (M29, ADR-0034).
+//
+//     wyrd policy examples/policies.wyp
+//     wyrd run examples/delegate.wy --grant fs.read=examples/data --as human:satchel --policy examples/policies.wyp
+//     wyrd admit <module> --author <principal> --policy examples/policies.wyp
+//
+// A policy is its hash, taken over its canonical text: these comments, and the layout,
+// are not part of it. `wyrd policy` prints each policy's hash and canonical form.
+
+// No run acting as a model spends more than $5 on models.
+policy ModelSpend {
+    require model.usd <= 5 when principal.kind == "model"
+}
+
+// This deployment reaches GitHub's API and no other host.
+policy GitHubOnly {
+    require net.hosts within ["api.github.com"]
+}
+
+// An agent may read; it may not write.
+policy AgentsReadOnly {
+    deny effect io.fs.write when principal.kind == "agent"
+}
+
+// Nothing whose contract failed its property tests is admitted.
+policy TestedContracts {
+    deny admit when contracts.failed > 0
+}

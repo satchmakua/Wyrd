@@ -232,6 +232,22 @@ pub mod codes {
     /// A run asked to be made inside Weft's component, with no component there to run:
     /// the file is missing, or is not that component (M23). The repair builds it.
     pub const NO_COMPONENT: &str = "W6001";
+
+    // --- Policy (M29, ADR-0034): met only where a run is held to a policy ---
+
+    /// A policy file that does not parse, or names a fact or an effect that is not
+    /// there, compares a fact the wrong way, or names a policy twice. The repair is the
+    /// nearest name, where there is one.
+    pub const POLICY_MALFORMED: &str = "W7001";
+    /// A function that performs an effect a policy denies outright.
+    pub const POLICY_DENIES_EFFECT: &str = "W7002";
+    /// A run whose grants, principal, or entry row a policy refuses, before it starts.
+    /// The repair is the grant that meets the rule, where a flag can.
+    pub const POLICY_REFUSES_RUN: &str = "W7003";
+    /// An effect a policy denies the principal acting when it is performed.
+    pub const POLICY_REFUSES_EFFECT: &str = "W7004";
+    /// An admission a policy refuses: nothing is written to the store.
+    pub const POLICY_REFUSES_ADMISSION: &str = "W7005";
 }
 
 /// How serious a diagnostic is.

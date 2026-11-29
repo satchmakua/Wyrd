@@ -7,7 +7,7 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M28 of the
+built with them. It is everything through milestone M29 of the
 [roadmap](ROADMAP.md): Phases 0 to 2, with each of their gates met, and Phase 3 under
 way. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
@@ -50,6 +50,12 @@ is in an [ADR](docs/adr).
 - **The T0 ledger, on every run.** The journal's events with each payload named by its
   hash and none written. With no journal named, `wyrd why` asks the ledgers (M28,
   ADR-0029).
+- **Policy.** Rules an operator holds every run and admission to, in a file of their
+  own: `deny effect`, `require`, and `deny admit`, over the principal acting, what was
+  granted, and an admission's property tests. `wyrd check`, `wyrd run`, and
+  `wyrd admit` take `--policy`. A run is refused before it starts (with the grant that
+  meets the rule, where a flag can) and stopped at an effect denied to the principal
+  acting. Its journal names each policy in force by its hash (M29, ADR-0034).
 - **Preview and execute.** A preview makes a run's observations and only lists its
   acts. An execution makes exactly those acts, or stops before the first that differs
   (M17, ADR-0013).
@@ -67,8 +73,9 @@ is in an [ADR](docs/adr).
 ### The toolchain
 
 `wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
-`verify`, `test`, `admit`, `authors`, `replay`, `why`, `journal verify|show|redact`,
-`durable resume`, `session`, `lsp`, `bench`, `hash`, `tokens`, `parse`, and `version`.
+`policy`, `verify`, `test`, `admit`, `authors`, `replay`, `why`,
+`journal verify|show|redact`, `durable resume`, `session`, `lsp`, `bench`, `hash`,
+`tokens`, `parse`, and `version`.
 Each has a `--json` face with a versioned schema, tested by round-tripping it, except
 `lsp`, whose interface is the protocol it speaks. `wyrd fmt`
 keeps every comment: comments stay beside the tree and are woven back into the

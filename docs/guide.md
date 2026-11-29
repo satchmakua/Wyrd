@@ -67,7 +67,8 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
-| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic |
+| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. `--policy <file>` holds the module to a policy file too |
+| `cargo run --bin wyrd -- policy <file>` | Read a policy file: each policy in canonical form, its hash, and where each rule is held (`wyrd.policy.v0`). `run`, `check`, and `admit` take `--policy <file>` |
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
@@ -232,6 +233,67 @@ What this bounds is what a handler is asked, not what it does: an arm
 that ignored its `repo` would be held only by the `Net` it holds. A flag that narrows
 something the program does not have stops the run before it starts (`W2112`).
 [ADR-0012](../docs/adr/0012-narrowing-by-argument.md) has the design.
+
+### Rules across runs: policy
+
+A grant is one run's. A policy is a rule an operator holds every run to, written once in
+a file of its own beside the grants ([`examples/policies.wyp`](../examples/policies.wyp),
+[ADR-0034](../docs/adr/0034-policy.md)):
+
+```text
+policy ModelSpend {
+    require model.usd <= 5 when principal.kind == "model"
+}
+
+policy AgentsReadOnly {
+    deny effect io.fs.write when principal.kind == "agent"
+}
+
+policy TestedContracts {
+    deny admit when contracts.failed > 0
+}
+```
+
+A rule is `deny effect <effect>`, `require <condition>`, or `deny admit`, each with an
+optional `when`. A condition compares one fact with a literal, or tests a set with
+`within [ … ]` or `contains "…"`, combined with `&&`, `||`, and `!`. The facts are a
+fixed table:
+- of the principal acting: `principal.kind`, `principal.depth`, `principal.chain`;
+- of what was granted: `net.hosts`, `net.methods`, `net.requests`, `fs.read`,
+  `fs.write`, `model.ids`, `model.calls`, `model.tokens`, `model.usd`;
+- of an admission: `contracts.failed`, `contracts.held`, `contracts.untested`, `holes`,
+  `author.kind`, `author.chain`.
+
+A budget the operator did not set is unbounded, so a model granted with no dollar budget
+fails `model.usd <= 5`. A policy is its hash, taken over its canonical text, so comments
+and layout change nothing: `wyrd policy <file>` prints both.
+
+`wyrd check`, `wyrd run`, and `wyrd admit` take `--policy <file>`, repeatably:
+
+```text
+$ wyrd run examples/broker.wy --grant net=* --policy examples/policies.wyp
+not run — a policy the run is held to refuses it:
+error[W7003]: policy `GitHubOnly` (cdaf0515a204) refuses the run: the run does not meet `net.hosts within ["api.github.com"]`
+  rule: require net.hosts within ["api.github.com"]
+  repair: run with `--grant net=api.github.com` in place of `--grant net=*`
+```
+
+- **`wyrd check --policy`** reports a function that performs an effect a policy denies
+  outright (`W7002`).
+- **Before a run** (`W7003`): every `require`, and every `deny effect` whose effect the
+  entry point's row holds, for the run's principal. Where a flag can meet the rule, the
+  repair is that flag.
+- **As it runs** (`W7004`): every effect it performs, for the principal acting then, so
+  the agent inside `as analyst { … }` is held to its own rules.
+- **`wyrd admit --policy`** (`W7005`): a `deny admit` that holds refuses the admission,
+  and nothing is written to the store.
+
+A run held to policies has a journal and a ledger that name each one, with its hash and
+its text: `journal show` and `why` say `held to ModelSpend@8e891b48d779, …`. Replay, an
+execution, and a resumption are held to the recorded policies, and a journal with no
+policy has no `policies` field at all. A policy can only refuse, never grant. A denied
+effect, a principal, and an admission carry no machine-applicable repair: the remedy is
+a change to the code or to the policy, which is a person's call.
 
 ### Asking a model
 

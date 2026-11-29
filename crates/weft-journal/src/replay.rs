@@ -79,6 +79,15 @@ pub fn run_config(journal: &Journal) -> Result<RunConfig, String> {
             .map_err(|why| format!("the principal the run acted as: {why}"))?,
         None => wyrd_eval::operator(),
     };
+    // The run is held to the policies it was recorded under, read again from their
+    // text, which must still hash to what was recorded.
+    let policies = if header.policies.is_empty() {
+        None
+    } else {
+        Some(std::sync::Arc::new(
+            wyrd_check::policy::Policies::from_notes(&header.policies)?,
+        ))
+    };
     Ok(RunConfig {
         seed: header.seed,
         clock_start_ms: header.clock.start_ms,
@@ -87,6 +96,7 @@ pub fn run_config(journal: &Journal) -> Result<RunConfig, String> {
         env,
         real_clock: header.clock.real,
         principal,
+        policies,
         ..RunConfig::default()
     })
 }

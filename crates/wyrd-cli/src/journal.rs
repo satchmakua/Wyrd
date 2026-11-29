@@ -88,6 +88,11 @@ pub(crate) fn recording(
         principal: options.principal.clone(),
         credentials: options.credentials.clone(),
         process: None,
+        policies: options
+            .policies
+            .as_ref()
+            .map(|held| held.notes())
+            .unwrap_or_default(),
     }
 }
 
@@ -439,6 +444,7 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "preview": header.preview,
             "durable": header.durable,
             "ledger": header.ledger,
+            "policies": header.policies,
         },
         "in_doubt": journal.in_doubt,
         "resumptions": journal.resumptions,
@@ -579,6 +585,9 @@ fn kind_lines(out: &mut String, journal: &Journal) {
     }
     if header.ledger {
         out.push_str(LEDGER_LINE);
+    }
+    if let Some(line) = crate::policy::notes_line(&header.policies) {
+        let _ = writeln!(out, "held to {}", line.trim_start_matches("policies: "));
     }
     for note in &header.credentials {
         let _ = writeln!(

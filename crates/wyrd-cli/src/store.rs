@@ -82,6 +82,9 @@ pub struct Admit<'a> {
     /// The store's log as it stands, if there is one yet.
     pub store: Option<&'a str>,
     pub at_ms: i64,
+    /// The policies the admission is held to (M29): a `deny admit` that holds refuses
+    /// it, and nothing is written.
+    pub policies: Option<&'a wyrd_check::policy::Policies>,
 }
 
 /// One definition's part in an admission.
@@ -230,6 +233,24 @@ pub fn admit_report(admit: &Admit, json: bool) -> Admitted {
     // what property tests found of its contract (M27).
     let mut report = wyrd_check::obligations::report(&after.module, &checked);
     crate::property::attach(&mut report, &after.module);
+    if let Some(policies) = admit.policies {
+        let facts = crate::policy::admission_facts(&report.summary(), admit.author);
+        let refused = policies.refuse_admission(&facts);
+        if let Some(first) = refused.first() {
+            let what = format!(
+                "policy `{}` ({}) refuses the admission: `{}`",
+                first.policy,
+                &first.hash[..12.min(first.hash.len())],
+                first.rule
+            );
+            let diagnostic = wyrd_syntax::Diagnostic::error(
+                wyrd_syntax::diagnostic::codes::POLICY_REFUSES_ADMISSION,
+                format!("{what}; the remedy is a change to the code or to the policy"),
+                wyrd_syntax::Span::new(0, 0),
+            );
+            return Admitted::refused(refusal(admit, json, &what, &[diagnostic], &candidate));
+        }
+    }
     accepted(
         admit,
         log,

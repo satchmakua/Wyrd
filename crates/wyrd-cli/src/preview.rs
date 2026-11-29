@@ -291,6 +291,7 @@ pub fn execute_report(
     options.real_clock = header.clock.real;
     options.principal = config.principal.clone();
     options.credentials.clone_from(&header.credentials);
+    options.policies.clone_from(&config.policies);
     if let Some(first) = wyrd_eval::ungranted(&parsed.module, &header.entry, &config.grants).first()
     {
         let reason = format!(
