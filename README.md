@@ -54,7 +54,9 @@ CI holds it to.
 
 - **Checked before it runs.** Names, effects, capabilities, the types a program states,
   and every case of a `match`. Every rejection carries a code and, wherever one can be
-  named, a machine-applicable repair.
+  named, a machine-applicable repair. `wyrd audit` shows, before anything runs, the
+  most a program can do, the authority it takes, who wrote it, and whether it would
+  start under a deployment's grants.
 - **Authority arrives as a value.** A program reaches files, the network, or a model only
   through capability parameters. A run gets only what its operator grants
   (`--grant fs.read=data`). A capability can be narrowed by path, by HTTP method, by
@@ -152,11 +154,12 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 
 ## Status
 
-**0.1.0**, not yet released. Phases 0 to 2 have met their gates; fiber mode and `weftd`,
-from Phase 2, wait until something needs them. Phase 3 (Assurance) is under way: the
-obligation report, exhaustiveness, property tests, the ledger on every run, and policy
-are done, and `wyrd audit` is next. Built in Rust: a Cargo workspace of thirteen crates,
-with Cranelift for native code and Wasmtime for the component target.
+**0.1.0**, not yet released. Phases 0 to 3 have met their gates; fiber mode and `weftd`,
+from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
+obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
+`wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow: data labels)
+is next. Built in Rust: a Cargo workspace of thirteen crates, with Cranelift for native
+code and Wasmtime for the component target.
 
 ## How to report an issue
 

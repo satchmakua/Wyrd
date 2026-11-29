@@ -1370,6 +1370,95 @@ impl Policies {
             })
             .collect()
     }
+
+    /// What each rule does to an entry point whose row is `row`, under `facts` when a
+    /// run's grants and principal were given (M30, `wyrd audit`).
+    #[must_use]
+    pub fn bearing(&self, row: &BTreeSet<String>, facts: Option<&Facts>) -> Vec<Bearing> {
+        self.rules()
+            .map(|(policy, hash, rule)| {
+                let bears = match (&rule.what, facts) {
+                    (What::DenyEffect(effect), _) if !row.contains(&effect.text) => {
+                        Bears::DoesNotApply
+                    }
+                    (What::DenyEffect(_), None) if rule.when.is_some() => Bears::RefusesWhen,
+                    (What::DenyEffect(_), None) => Bears::Refuses,
+                    (What::DenyEffect(_), Some(facts)) => {
+                        if Self::applies(rule, facts) {
+                            Bears::Refuses
+                        } else {
+                            Bears::DoesNotApply
+                        }
+                    }
+                    (What::Require(_), None) => Bears::HeldAgainstGrants,
+                    (What::Require(_), Some(facts)) if !Self::applies(rule, facts) => {
+                        Bears::DoesNotApply
+                    }
+                    (What::Require(condition), Some(facts)) => {
+                        if holds(condition, facts) == Some(true) {
+                            Bears::Met
+                        } else {
+                            Bears::NotMet
+                        }
+                    }
+                    (What::DenyAdmit, _) => Bears::ForAdmissions,
+                };
+                Bearing {
+                    policy: policy.name.text.clone(),
+                    hash: hash.clone(),
+                    rule: rule_text(rule),
+                    bears,
+                }
+            })
+            .collect()
+    }
+}
+
+/// What one rule does to an entry point, as an audit says it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Bearing {
+    pub policy: String,
+    pub hash: String,
+    pub rule: String,
+    pub bears: Bears,
+}
+
+/// How a rule bears on an entry point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Bears {
+    /// A `deny effect` its row holds, outright or as its `when` holds for the run.
+    Refuses,
+    /// A `deny effect` its row holds, whose `when` depends on the run.
+    RefusesWhen,
+    /// A `require` the grants given meet.
+    Met,
+    /// A `require` the grants given do not meet: the run would be refused.
+    NotMet,
+    /// A `require`, with no grants given to judge it by.
+    HeldAgainstGrants,
+    /// A `deny admit`: for `wyrd admit`, not a run.
+    ForAdmissions,
+    /// A rule that does not reach this entry point, or whose `when` does not hold.
+    DoesNotApply,
+}
+
+impl Bears {
+    /// The bearing as a person reads it.
+    #[must_use]
+    pub fn describe(self) -> &'static str {
+        match self {
+            Bears::Refuses => "refuses this entry point: its row holds the effect",
+            Bears::RefusesWhen => {
+                "refuses this entry point when its condition holds: its row holds the effect"
+            }
+            Bears::Met => "met by the grants given",
+            Bears::NotMet => "not met by the grants given: the run would be refused",
+            Bears::HeldAgainstGrants => "held against the grants a run is given",
+            Bears::ForAdmissions => "held at an admission (`wyrd admit`), not a run",
+            Bears::DoesNotApply => "does not apply here",
+        }
+    }
 }
 
 #[cfg(test)]

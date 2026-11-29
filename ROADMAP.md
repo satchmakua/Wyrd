@@ -1617,6 +1617,12 @@ T2 Total journal as an opt-in; a policy engine; and `audit`, `verify`, `why`, an
 `replay` complete. Fiber mode and `weftd`, left from Phase 2, still wait until something
 needs them (ADR-0022).
 
+**The gate is met (M30, 2026-11-29).** Every row of the standard library, the prelude,
+has a signature and an effect class. Reeve's tool library and planner are total. The
+rest of the repository is total except four sites, pinned by name. T0 costs 0.020% of a
+run on Reeve's workload. The T2 journal is `--record`, which has written every
+interaction with its payloads since M9.
+
 The design puts the structural class first: "engineering effort therefore goes into
 making structural checks total and fast before it goes into deepening the solver tier"
 (§11.1). The checker already runs most of that class on every definition, but nothing
@@ -2343,10 +2349,82 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   - A denied effect, a principal, and an admission carry no machine-applicable repair.
   - Unsigned: a policy is bound by its hash.
 
-- **Later in Phase 3** (drafted, not yet specified):
-  1. **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and obligation
-     report rendered before anything runs (§16.1). The gate is measured: structural
-     checks total across the standard library, and T0's overhead within budget.
+- [x] **M30 — `wyrd audit`, and the gate.** A program's capability ceiling and
+  obligation report, rendered before anything runs (§16.1), and the phase's gate
+  measured.
+  - **`wyrd audit <file>`** (`wyrd.audit.v0`) runs nothing and reaches nothing. For one
+    entry point (`--entry`, default `main`) it shows:
+    - **the ceiling:** its row, declared or inferred, which bounds what a run of it can
+      perform; each capability it takes, with the least grant that supplies it
+      (`--grant fs.read=<path>` for a row that only reads); a `Principal` it takes; the
+      grants its own text names; and each capability the module declares, with its
+      operations and what narrows it;
+    - **what it reaches:** each definition, by kind, hash, and row, and with `--store`
+      its author, or that it is not on the record;
+    - **what the checker held it to:** `wyrd verify`'s report of the definitions it
+      reaches;
+    - **under the grants given** (`--grant`, `--as`, `--policy`, as a run takes them):
+      what is still ungranted, each policy refusal with its repair, and whether a run
+      would start;
+    - **each policy rule**, and what it does here: refuses, refuses when its condition
+      holds, met, not met, held against the grants, for admissions, or does not apply;
+    - and that the language has no `unsafe` blocks or foreign declarations to
+      enumerate yet (§9.10, §12.2).
+
+    It exits 1 when the module does not check, the entry point is missing, or the run
+    given would be refused, so an audit can gate a deployment.
+  - **The gate** ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md)), held by
+    `crates/wyrd-cli/tests/gate.rs`:
+    - **The standard library is the prelude.** Its 125 rows (12 functions, 90 methods,
+      12 operations, 11 capability operations) each carry a signature that reads and an
+      effect class, and `wyrd-eval/tests/signatures.rs` holds each signature to the
+      interpreter. That is total.
+    - **The libraries written in Wyrd**, Reeve's tool library and its planner, are
+      total: no structural site left to run time, every stated type held, every `match`
+      decided.
+    - **The rest of the repository** is reported: 40 modules and 312 functions, total
+      except 4 sites, pinned by name. Three are the north-star example's methods, which
+      its sketch names and no type has. The fourth is the G1 harness's `.get` on a value
+      of unknown type, the effect row's one known blind spot. (Fifteen fragments, the
+      plans and patches and the example meant to be refused, are not modules.)
+    - **T0:** G3 as M28 measured it on Reeve's workload reading the real GitHub API.
+      The median round spent 0.020% of its run on the ledger, the worst 0.079%, and all
+      twenty together 0.025%, against low single-digit percent. The test holds the
+      recorded measurement under 1%. The ledger's benchmark, run again on this build,
+      keeps M28's shape: per call, about half the journal's cost (files in memory
+      +3.5 µs against +11.4; HTTP in memory +7.6 against +16.8; files on disk +10.4%
+      against +26.8%).
+
+    **Phase 3's gate is met**, at that scope.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/audit.rs`, 5):
+    - `delegate.wy`: its row, `fs` with `--grant fs.read=<path>`, `me` as its
+      principal, the three definitions it reaches with their hashes, the obligation
+      report, and no run judged. As text, every run needs `--grant fs.read=<path>`.
+    - `broker.wy` under `--grant net=*` and the example policies: refused (exit 1),
+      `GitHubOnly` not met with the `net=api.github.com` repair, `TestedContracts` for
+      admissions, `AgentsReadOnly` does not apply. Granted `net=api.github.com`, it
+      would start. `delegate.wy` given only `--as` would not, lacking `fs`.
+    - Admitted under `human:satchel/agent:helper`, each definition shows that author.
+    - `issues.wy`'s `Issues` is narrowed by `repo` and `label`, among others.
+    - The report example, audited under the grants it writes with, writes nothing and
+      keeps no ledger. A module that does not check, and a missing entry point, exit 1.
+  - The gate's tests (4), above.
+  - Four deliberate breaks to the audit each fail a test: the widest grant in place of
+    the least, nothing reached, policies that never refuse, and no store read.
+  - No diagnostic changed: the sixth G1 journal still replays, and WyrdBench is as it
+    was.
+
+  **How it is built:** `crates/wyrd-cli/src/audit.rs` (`Audit`, `audit_report`,
+  `least_flag`); `wyrd_check::policy::Policies::bearing` (`Bearing`, `Bears`);
+  `verify.rs`'s `summary_text`, `report_json`, and `function_text`, shared;
+  `store::reachable`, shared with `wyrd authors`.
+
+  **What it is not:** no package manifest, and nothing installed; the ceiling is the
+  entry point's row and parameters, not what a narrowing allows; authorship only for
+  what came through `wyrd admit`; an audit judges the grants and policies it is given,
+  not every deployment; the gate's corpus is this repository's.
 
 ## Later phases (see foundational design §17 for the full table)
 - **Phase 4 — Flow.** Labels (runtime taint, sink enforcement, advisory static,

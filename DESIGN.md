@@ -637,6 +637,14 @@ for adversarial review (§20.3). The ones that bear on early building:
   identity is its hash, over its canonical text. The journal's header carries each
   policy's text, so replay holds the run to the same rules, and has no `policies` field
   when there are none, so other journals keep their bytes.
+- **The audit renders what exists; the gate holds what ships**
+  ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1, §17). `wyrd audit`
+  (`wyrd-cli/src/audit.rs`) puts the checker's row of an entry point, the capabilities
+  it takes, `store::reachable`, `verify`'s report, the grant pre-flight, and
+  `Policies::bearing` on one page, and runs nothing. The standard library is the
+  prelude, so the structural gate is its table of signatures, which every row fills, and
+  the Wyrd-written libraries, which are total. `tests/gate.rs` holds both, and pins the
+  repository's remaining sites by name.
 - **Whether to build the Weft kernel at all (§20.2.8): decided — build, on one machine**
   ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). The kernel's four
   services already work end to end, and they stand behind the `Host` trait, an interface

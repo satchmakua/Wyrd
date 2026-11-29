@@ -37,6 +37,7 @@
 //! integration-testable without spawning a process; `main.rs` is a thin wrapper that
 //! does the file IO and printing.
 
+mod audit;
 mod component;
 mod durable;
 mod journal;
@@ -81,7 +82,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: under way — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29); next: `wyrd audit` and the gate (M30)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); next: Phase 4 — Flow (data labels)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -184,6 +185,12 @@ pub enum Command {
     },
     /// Run a `.wy` program (§9.3 — effects are answered by installed handlers).
     Run(RunArgs),
+    /// Audit an entry point before anything runs (§16.1, M30): the most it can perform
+    /// and the authority it takes, every definition it reaches and who wrote it, what
+    /// the checker held it to, and whether a run would start under the grants and
+    /// policies given. Runs nothing. Exits 1 when the module does not check, or when
+    /// the run given would be refused before it starts.
+    Audit(AuditArgs),
     /// Serve Weft to a process in any language, over JSON lines on standard input and
     /// output (`wyrd.session.v0`): its calls brokered under the grants given, and
     /// journaled or replayed at call granularity (§15.4).
@@ -290,6 +297,59 @@ pub enum Command {
     },
     /// Print version and phase information.
     Version,
+}
+
+/// `wyrd audit`'s arguments: what to audit, and the run to judge it under.
+#[derive(clap::Args, Debug)]
+pub struct AuditArgs {
+    /// Path to a `.wy` file.
+    pub file: String,
+    /// The entry point to audit.
+    #[arg(long, default_value = "main")]
+    pub entry: String,
+    /// A grant a run would be given, as `wyrd run` takes it. Repeatable.
+    #[arg(long = "grant", value_name = "KIND=SCOPE")]
+    pub grant: Vec<String>,
+    /// The principal a run would act as.
+    #[arg(long = "as", value_name = "PRINCIPAL")]
+    pub act_as: Option<String>,
+    /// Hold the entry point to the policies in FILE (M29). Repeatable.
+    #[arg(long = "policy", value_name = "FILE")]
+    pub policy: Vec<String>,
+    /// The store's directory, for who wrote each definition (`wyrd admit`).
+    #[arg(long, value_name = "DIR", default_value = ".wyrd")]
+    pub store: String,
+}
+
+/// `wyrd audit`: the run it is judged under is the one the flags name, if they name one.
+fn audit_command(args: &AuditArgs, json: bool) -> Result<(String, i32)> {
+    let file = &args.file;
+    let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
+    let grants = Grants::parse(&args.grant).map_err(anyhow::Error::msg)?;
+    let principal = match &args.act_as {
+        Some(chain) => {
+            wyrd_eval::Principal::parse(chain).map_err(|why| anyhow::anyhow!("--as: {why}"))?
+        }
+        None => wyrd_eval::operator(),
+    };
+    let held = match policy::load(&policy::read_files(&args.policy)?, "wyrd.audit.v0", json) {
+        Ok(held) => held,
+        Err(report) => return Ok((report, 1)),
+    };
+    let log = read_store(&args.store)?;
+    let given = !args.grant.is_empty() || args.act_as.is_some();
+    let (report, failed) = audit::audit_report(
+        &audit::Audit {
+            path: file,
+            source: &source,
+            entry: &args.entry,
+            run: given.then_some((&grants, &principal)),
+            policies: held.as_deref(),
+            store: log.as_deref(),
+        },
+        json,
+    );
+    Ok((report, i32::from(failed)))
 }
 
 /// The flags of `wyrd run`. Each bool is a flag of its own on the command line, not a
@@ -725,7 +785,7 @@ fn store_log(dir: &str) -> std::path::PathBuf {
 }
 
 /// A store's log, or `None` if there is no store there yet.
-fn read_store(dir: &str) -> Result<Option<String>> {
+pub(crate) fn read_store(dir: &str) -> Result<Option<String>> {
     let path = store_log(dir);
     match std::fs::read_to_string(&path) {
         Ok(text) => Ok(Some(text)),
@@ -938,6 +998,7 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
         Command::Elaborate { file } => on_source(file, cli.json, elaborate_report),
         Command::Defs { file } => on_source(file, cli.json, defs_report),
         Command::Run(args) => run_command(args, cli.json),
+        Command::Audit(args) => audit_command(args, cli.json),
         Command::Session(args) => {
             // The session streams its answers itself; nothing is left to print after.
             let stdin = std::io::stdin();
@@ -2410,7 +2471,7 @@ fn actors_line(actors: &wyrd_eval::ActorStats) -> String {
 /// The grants a program's own text points at: the hosts and paths it names, as
 /// literals, in the operations that reach them. A hint for the operator and no more —
 /// the program does not get to say what it is allowed.
-fn suggested_grants(module: &Module) -> Vec<String> {
+pub(crate) fn suggested_grants(module: &Module) -> Vec<String> {
     fn visit(expr: &Expr, found: &mut BTreeSet<String>) {
         if let Expr::Call { callee, args, .. } = expr {
             if let (Expr::Field { field, .. }, Some(target)) = (callee.as_ref(), args.first()) {

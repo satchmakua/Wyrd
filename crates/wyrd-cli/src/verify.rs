@@ -178,7 +178,7 @@ fn property_json(tested: &PropertyTest) -> Value {
     }
 }
 
-fn report_json(path: &str, source: &str, report: &Report) -> Value {
+pub(crate) fn report_json(path: &str, source: &str, report: &Report) -> Value {
     let summary = report.summary();
     json!({
         "schema": SCHEMA,
@@ -225,7 +225,7 @@ fn sites_text(out: &mut String, source: &str, sites: &[Held]) {
     }
 }
 
-fn function_text(out: &mut String, source: &str, definition: &Definition) {
+pub(crate) fn function_text(out: &mut String, source: &str, definition: &Definition) {
     let row = definition
         .row
         .as_ref()
@@ -345,6 +345,13 @@ fn report_text(path: &str, source: &str, report: &Report) -> String {
         );
     }
     let _ = writeln!(out);
+    summary_text(&mut out, &summary);
+    out
+}
+
+/// What a report comes to, class by class: the lines that end `wyrd verify`'s report,
+/// and that `wyrd audit` shows for what an entry point reaches (M30).
+pub(crate) fn summary_text(out: &mut String, summary: &obligations::Summary) {
     let left = match summary.left_to_run_time {
         0 => String::new(),
         n => format!(" except {} left to run time", counted(n, "site")),
@@ -410,5 +417,4 @@ fn report_text(path: &str, source: &str, report: &Report) -> String {
             "             a contract is not evaluated when the program runs"
         );
     }
-    out
 }

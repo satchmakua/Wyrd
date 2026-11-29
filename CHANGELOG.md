@@ -7,9 +7,8 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M29 of the
-[roadmap](ROADMAP.md): Phases 0 to 2, with each of their gates met, and Phase 3 under
-way. Each milestone's tests and measured results are in the roadmap, and each decision
+built with them. It is everything through milestone M30 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -73,7 +72,7 @@ is in an [ADR](docs/adr).
 ### The toolchain
 
 `wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
-`policy`, `verify`, `test`, `admit`, `authors`, `replay`, `why`,
+`policy`, `audit`, `verify`, `test`, `admit`, `authors`, `replay`, `why`,
 `journal verify|show|redact`, `durable resume`, `session`, `lsp`, `bench`, `hash`,
 `tokens`, `parse`, and `version`.
 Each has a `--json` face with a versioned schema, tested by round-tripping it, except
@@ -81,6 +80,11 @@ Each has a `--json` face with a versioned schema, tested by round-tripping it, e
 keeps every comment: comments stay beside the tree and are woven back into the
 canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030);
 `--write` writes the result back to the file.
+
+`wyrd audit` renders, before anything runs, what an entry point can ever do and the
+authority it takes, everything it reaches and who wrote it, and what the checker held
+it to. Given a run's grants and policies, it says whether the run would start (M30,
+ADR-0035).
 
 `wyrd lsp` serves an editor over the Language Server Protocol: `check`'s diagnostics as
 the code changes, each repair as a quick fix, formatting, an outline, and hover, which
@@ -113,6 +117,10 @@ it is planned again.
 - **A durable step (G4):** 1.7 to 2.4 ms on one machine's disk.
 - **The ledger (G3):** 0.020% of a run on Reeve's own workload, reading the real GitHub
   API ([results](crates/reeve/results/README.md)).
+- **Structural checks (Phase 3's gate):** every row of the standard library, the
+  prelude, has a signature and an effect class, and Reeve's libraries written in Wyrd
+  are total. All 312 functions of the repository's 40 modules are total except four
+  sites, each named (M30, ADR-0035).
 - **Authority safety (G6):** a theorem on paper, every lemma citing the code and tests
   that hold it ([docs/authority-safety.md](docs/authority-safety.md)). It is not yet
   mechanized.

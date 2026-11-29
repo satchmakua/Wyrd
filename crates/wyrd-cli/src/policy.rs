@@ -316,7 +316,7 @@ fn grant_edit(unmet: &Unmet, written: &[String]) -> Option<GrantEdit> {
 }
 
 /// The refusal as a diagnostic, and its repair when a flag edit meets the rule.
-fn refusal_json(refusal: &Refusal, written: &[String]) -> Value {
+pub(crate) fn refusal_json(refusal: &Refusal, written: &[String]) -> Value {
     let edit = refusal
         .unmet
         .as_ref()

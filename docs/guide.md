@@ -69,6 +69,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. `--policy <file>` holds the module to a policy file too |
 | `cargo run --bin wyrd -- policy <file>` | Read a policy file: each policy in canonical form, its hash, and where each rule is held (`wyrd.policy.v0`). `run`, `check`, and `admit` take `--policy <file>` |
+| `cargo run --bin wyrd -- audit <file>` | Before anything runs (§16.1): the most an entry point can perform and the authority it takes, every definition it reaches and who wrote it (`--store`), what the checker held it to, and, under `--grant`, `--as`, and `--policy`, whether a run would start. Runs nothing; exits 1 when the run given would be refused (`wyrd.audit.v0`) |
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
@@ -866,6 +867,47 @@ answered from the record, `label` not run, nothing read or written.
 
 [ADR-0008](../docs/adr/0008-weft-for-processes.md) has the design;
 [`sdk/python/README.md`](../sdk/python/README.md) the API.
+
+### Before it runs: the audit
+
+`wyrd audit` is what a person reads before deciding to run code
+([ADR-0035](../docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1). It runs nothing and
+reaches nothing:
+
+```text
+$ wyrd audit examples/delegate.wy
+examples/delegate.wy: an audit of `main`, before anything runs (§16.1)
+
+the ceiling
+  performs   at most `uses { io.fs.read, io.print }` (declared): a run stops at any other effect
+  takes      fs: Fs, supplied by `--grant fs.read=<path>`
+             me: Principal, the principal the run acts as (`--as`)
+  declares   no capability of its own
+
+what it reaches: 3 definitions
+  fn         load                   c87aaccac6f6770e  uses { io.fs.read }
+  fn         count_sites            e665e6d33cb1ec47  uses {}
+  fn         main                   d925a6ff883fc38e  uses { io.fs.read, io.print }
+…
+under the grants given
+  none given: nothing is granted by default, so a run is refused until it is granted `--grant fs.read=<path>`
+```
+
+- **The ceiling** is the entry point's row: the most a run can perform, since the
+  interpreter stops any effect outside it. Each capability the entry point takes is
+  listed with the least grant that supplies it, so one that only reads is offered
+  `fs.read`, not `fs`. The capabilities the module declares are listed with what can
+  narrow them.
+- **What it reaches**, by hash and row. With `--store`, each shows its author from
+  `wyrd admit`, or that it is not on the record.
+- **What the checker held it to**: `wyrd verify`'s report, for what it reaches.
+- **Under the grants given.** Name the run with `--grant`, `--as`, and `--policy`, as
+  `wyrd run` takes them. The audit says what is still ungranted, which policy would
+  refuse the run (with the repair the run would give), and whether a run would start.
+  Each policy rule is shown with what it does to this entry point.
+
+It exits 1 when the module does not check, or when the run named would be refused, so a
+deployment can be gated on it.
 
 ### What the checker held it to
 
