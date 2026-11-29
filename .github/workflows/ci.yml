@@ -30,6 +30,13 @@ jobs:
         with:
           python-version: "3.11"
 
+      # The VS Code client's tests run inside `cargo test` too
+      # (crates/wyrd-cli/tests/vscode.rs), and are required here in the same way.
+      - name: Install Node for the VS Code client's tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Format
         run: cargo fmt --all --check
 

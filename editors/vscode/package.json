@@ -1,7 +1,7 @@
 {
   "name": "wyrd",
   "displayName": "Wyrd",
-  "description": "Highlighting, brackets, and comments for Wyrd (.wy) programs.",
+  "description": "Wyrd (.wy) in VS Code: the checker's diagnostics with their repairs as quick fixes, formatting, an outline, hover with what a function may perform, and highlighting.",
   "version": "0.1.0",
   "publisher": "satchmakua",
   "license": "Apache-2.0",
@@ -12,7 +12,8 @@
   "engines": {
     "vscode": "^1.75.0"
   },
-  "categories": ["Programming Languages"],
+  "categories": ["Programming Languages", "Linters", "Formatters"],
+  "main": "./extension.js",
   "contributes": {
     "languages": [
       {
@@ -28,6 +29,16 @@
         "scopeName": "source.wyrd",
         "path": "./syntaxes/wyrd.tmLanguage.json"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Wyrd",
+      "properties": {
+        "wyrd.path": {
+          "type": "string",
+          "default": "wyrd",
+          "markdownDescription": "The `wyrd` binary that serves Wyrd files, as a name on `PATH` or a full path. A change takes effect when the window is reloaded."
+        }
+      }
+    }
   }
 }

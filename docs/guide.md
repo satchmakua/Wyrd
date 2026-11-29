@@ -85,7 +85,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
-| `cargo run --bin wyrd -- lsp` | Serve an editor over the Language Server Protocol: `check`'s diagnostics as the code changes, each repair as a quick fix, formatting, and an outline ([editors](../editors/README.md)) |
+| `cargo run --bin wyrd -- lsp` | Serve an editor over the Language Server Protocol: `check`'s diagnostics as the code changes, each repair as a quick fix, formatting, an outline, and hover ([editors](../editors/README.md)) |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
 | `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
 | `cargo run --bin wyrd -- holes <file>` | List open holes and their obligations: functions declared `= ???`, and `???` in a body with the case it stands for and the type a fill gives back |
@@ -98,7 +98,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (715 passing) |
+| `cargo test --all` | Run the tests (737 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -108,10 +108,25 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 shows each diagnostic `wyrd check` would give, where it would give it, as the code is
 written, and applies the diagnostic's repair as a quick fix. It also formats a document
 in canonical form, with its comments, and outlines its definitions
-([ADR-0031](../docs/adr/0031-editor-support.md)). [`editors/`](../editors/README.md) has
-highlighting for VS Code, a grammar whose keywords a test holds to the lexer's, and the
-settings for Neovim and Helix. VS Code reaches a language server through an extension of
-its own, which is not there yet, so in VS Code the grammar gives highlighting only.
+([ADR-0031](../docs/adr/0031-editor-support.md)). Hovering a function shows its signature
+and, when its row is not written, what the checker found it may perform:
+
+```text
+fn greet(name: Str)
+
+performs `io.print` (inferred)
+```
+
+A struct, an enum, a trait, or a capability shows its declaration.
+
+[`editors/vscode`](../editors/README.md) is the VS Code extension: a client with no
+dependencies that starts `wyrd lsp` and connects all of this, and a grammar whose
+keywords a test holds to the lexer's
+([ADR-0032](../docs/adr/0032-the-vscode-client-and-hover.md)). A release carries it as
+`wyrd-vscode-<version>.vsix`, for `code --install-extension`, and `python
+scripts/package.py vsix dist` packs it from a checkout. It finds `wyrd` on `PATH`, or
+wherever the setting `wyrd.path` says. [`editors/`](../editors/README.md) also has the
+settings for Neovim and Helix.
 
 ### What a run may touch
 

@@ -621,8 +621,12 @@ for adversarial review (§20.3). The ones that bear on early building:
   with no protocol library. It shows each document's diagnostics, computed as `wyrd
   check` computes them (`diagnostics_of`), and each repair as a quick fix. It also
   formats with `format_source` and outlines a module's items. Columns are UTF-16 code
-  units. `editors/vscode` is a declarative grammar. The lexer's keywords are a table
-  (`token::KEYWORDS`), which the grammar is held to by a test.
+  units. Hover shows a definition's signature and, for a function with no written row,
+  the row the checker inferred. `editors/vscode` holds a grammar and a client with no
+  dependencies ([ADR-0032](docs/adr/0032-the-vscode-client-and-hover.md)). The client
+  frames the protocol by hand and is handed VS Code's API, so its test hands it a
+  stand-in and plays the editor against the real server. The lexer's keywords are a
+  table (`token::KEYWORDS`), which the grammar is held to by a test.
 - **Whether to build the Weft kernel at all (§20.2.8): decided — build, on one machine**
   ([ADR-0022](docs/adr/0022-build-the-kernel-on-one-machine.md)). The kernel's four
   services already work end to end, and they stand behind the `Host` trait, an interface

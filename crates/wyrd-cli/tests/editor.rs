@@ -75,8 +75,107 @@ fn the_extension_manifest_names_files_that_exist() {
     let grammar = &manifest["contributes"]["grammars"][0];
     assert_eq!(grammar["scopeName"], "source.wyrd");
     assert!(dir.join(grammar["path"].as_str().unwrap()).is_file());
+    // The client (M28.8): the file VS Code loads, and the one setting it reads.
+    assert!(dir.join(manifest["main"].as_str().unwrap()).is_file());
+    let setting = &manifest["contributes"]["configuration"]["properties"]["wyrd.path"];
+    assert_eq!(setting["default"], "wyrd");
     // The extension's version is the toolchain's.
     assert_eq!(manifest["version"], wyrd_cli::VERSION);
+}
+
+#[test]
+fn the_client_needs_nothing_but_vscode_and_node() {
+    let dir = root().join("editors/vscode");
+    let manifest = json_file(&dir.join("package.json"));
+    assert!(manifest.get("dependencies").is_none(), "{manifest}");
+    for file in ["extension.js", "client.js"] {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        let mut required = Vec::new();
+        for (at, _) in text.match_indices("require(") {
+            let rest = &text[at + "require(".len()..];
+            let named = rest.split(')').next().unwrap().trim_matches(['\'', '"']);
+            assert!(
+                named == "vscode" || named == "child_process" || named.starts_with("./"),
+                "{file} requires `{named}`"
+            );
+            required.push(named);
+        }
+        assert!(!required.is_empty(), "{file} requires nothing?");
+    }
+}
+
+/// A Python 3 to run the packaging script with (`WYRD_PYTHON` names one).
+fn python() -> Option<String> {
+    if let Ok(python) = std::env::var("WYRD_PYTHON") {
+        return Some(python);
+    }
+    ["python3", "python"].into_iter().find_map(|candidate| {
+        let out = Command::new(candidate).arg("--version").output().ok()?;
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success() && said.starts_with("Python 3")).then(|| candidate.to_string())
+    })
+}
+
+#[test]
+fn the_vsix_carries_the_extension_and_not_its_tests() {
+    let Some(python) = python() else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI needs Python 3 to package the extension (WYRD_PYTHON names one)"
+        );
+        eprintln!("skipped: no Python 3 found; set WYRD_PYTHON to package the extension");
+        return;
+    };
+    let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vsix");
+    let _ = fs::remove_dir_all(&out_dir);
+    let packed = Command::new(&python)
+        .args(["-I", "scripts/package.py", "vsix"])
+        .arg(&out_dir)
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        packed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packed.stderr)
+    );
+    let vsix = out_dir.join(format!("wyrd-vscode-{}.vsix", wyrd_cli::VERSION));
+    // The package's entries, and its package.json, read back by Python's zipfile.
+    let listed = Command::new(&python)
+        .args([
+            "-I",
+            "-c",
+            "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); \
+             print('\\n'.join(z.namelist())); print(z.read('extension/package.json').decode())",
+        ])
+        .arg(&vsix)
+        .output()
+        .unwrap();
+    assert!(listed.status.success());
+    let said = String::from_utf8_lossy(&listed.stdout);
+    let (names, manifest) = said.split_once("\n{").unwrap();
+    let names: BTreeSet<&str> = names.lines().map(str::trim_end).collect();
+    let expected: BTreeSet<&str> = [
+        "[Content_Types].xml",
+        "extension.vsixmanifest",
+        "extension/LICENSE.txt",
+        "extension/client.js",
+        "extension/extension.js",
+        "extension/language-configuration.json",
+        "extension/package.json",
+        "extension/syntaxes/wyrd.tmLanguage.json",
+    ]
+    .into();
+    assert_eq!(names, expected);
+    let packed: Value = serde_json::from_str(&format!("{{{manifest}")).unwrap();
+    assert_eq!(
+        packed,
+        json_file(&root().join("editors/vscode/package.json"))
+    );
 }
 
 fn wyrd(args: &[&str]) -> Output {

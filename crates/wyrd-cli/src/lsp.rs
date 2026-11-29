@@ -1,8 +1,8 @@
 //! `wyrd lsp`: the Language Server Protocol (3.17) over standard input and output
 //! (M28.7, ADR-0031). An editor shows what `wyrd check` says as the code is written, and
 //! offers each diagnostic's repair as a quick fix: the repair law (§6.3), one click away.
-//! It formats with `wyrd fmt`'s canonical form, comments kept, and outlines a module's
-//! definitions.
+//! It formats with `wyrd fmt`'s canonical form, comments kept, outlines a module's
+//! definitions, and on hover says what a function may perform (M28.8).
 //!
 //! The protocol is the interface, so this subcommand has no `--json` face of its own:
 //! every message it reads and writes is JSON already, framed as LSP frames it.
@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 
 use serde_json::{json, Value};
-use wyrd_syntax::ast::Item;
-use wyrd_syntax::{format_source, parse, Diagnostic, Severity, Span};
+use wyrd_syntax::ast::{FnBody, Item};
+use wyrd_syntax::{format_item, format_source, lex, parse, Diagnostic, Severity, Span, TokenKind};
 
 /// LSP's error codes, as the specification numbers them.
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -165,27 +165,13 @@ impl Server {
                 );
                 (vec![cleared], None)
             }
-            ("textDocument/formatting", Some(id)) => {
-                let edits = self
-                    .documents
-                    .get(&uri)
-                    .map_or_else(|| json!([]), |document| formatting(&document.text));
-                (vec![result(&id, &edits)], None)
-            }
-            ("textDocument/codeAction", Some(id)) => {
-                let actions = self.documents.get(&uri).map_or_else(
-                    || json!([]),
-                    |document| code_actions(&uri, document, &params["range"]),
-                );
-                (vec![result(&id, &actions)], None)
-            }
-            ("textDocument/documentSymbol", Some(id)) => {
-                let symbols = self
-                    .documents
-                    .get(&uri)
-                    .map_or_else(|| json!([]), |document| symbols(&document.text));
-                (vec![result(&id, &symbols)], None)
-            }
+            (
+                "textDocument/formatting"
+                | "textDocument/codeAction"
+                | "textDocument/hover"
+                | "textDocument/documentSymbol",
+                Some(id),
+            ) => (vec![result(&id, &self.answer(method, &uri, params))], None),
             (_, Some(id)) => (
                 vec![error(
                     &id,
@@ -199,6 +185,26 @@ impl Server {
             (_, None) => (Vec::new(), None),
         }
     }
+
+    /// The answer to a request about one document. A document the editor never opened
+    /// gets the empty answer: no edits, no actions, no hover, no symbols.
+    fn answer(&self, method: &str, uri: &str, params: &Value) -> Value {
+        let Some(document) = self.documents.get(uri) else {
+            return if method == "textDocument/hover" {
+                Value::Null
+            } else {
+                json!([])
+            };
+        };
+        match method {
+            "textDocument/formatting" => formatting(&document.text),
+            "textDocument/codeAction" => code_actions(uri, document, &params["range"]),
+            "textDocument/hover" => {
+                hover(&document.text, &params["position"]).unwrap_or(Value::Null)
+            }
+            _ => symbols(&document.text),
+        }
+    }
 }
 
 /// What the server can do, told to the editor on `initialize`.
@@ -210,6 +216,7 @@ fn capabilities() -> Value {
             "documentFormattingProvider": true,
             "codeActionProvider": { "codeActionKinds": ["quickfix"] },
             "documentSymbolProvider": true,
+            "hoverProvider": true,
         },
         "serverInfo": { "name": "wyrd", "version": crate::VERSION },
     })
@@ -329,6 +336,61 @@ fn symbols(text: &str) -> Value {
     Value::Array(symbols)
 }
 
+/// For the name under the cursor, when it is one of the module's own definitions: its
+/// signature, and for a function whose row is not written, the row of effects the
+/// checker inferred for it. That is what the function may perform, which is the
+/// question Wyrd is built to answer. A name after a `.` is a method, a field, or a
+/// case, never one of the module's own definitions.
+fn hover(text: &str, position: &Value) -> Option<Value> {
+    let at = offset(text, point(position));
+    let lexed = lex(text);
+    let index = lexed.tokens.iter().position(|token| {
+        matches!(token.kind, TokenKind::Ident(_))
+            && token.span.start as usize <= at
+            && at <= token.span.end as usize
+    })?;
+    if index > 0 && matches!(lexed.tokens[index - 1].kind, TokenKind::Dot) {
+        return None;
+    }
+    let token = &lexed.tokens[index];
+    let TokenKind::Ident(name) = &token.kind else {
+        return None;
+    };
+    let parsed = parse(text);
+    let item = parsed
+        .module
+        .items
+        .iter()
+        .find(|item| item.name() == Some(name.as_str()))?;
+    let mut parts = Vec::new();
+    match item {
+        Item::Fn { sig, span, .. } => {
+            let signature = Item::Fn {
+                sig: sig.clone(),
+                body: FnBody::Signature,
+                span: *span,
+            };
+            parts.push(format!("```wyrd\n{}\n```", format_item(&signature, 0)));
+            if !sig.is_effect_annotated() && parsed.is_whole() {
+                let checked = wyrd_check::check_module(&parsed.module);
+                if let Some(row) = checked.effects_of(name) {
+                    let performs = if row.is_empty() {
+                        "nothing: it is pure".to_string()
+                    } else {
+                        format!("`{}`", row.to_vec().join("`, `"))
+                    };
+                    parts.push(format!("performs {performs} (inferred)"));
+                }
+            }
+        }
+        other => parts.push(format!("```wyrd\n{}\n```", format_item(other, 0))),
+    }
+    Some(json!({
+        "contents": { "kind": "markdown", "value": parts.join("\n\n") },
+        "range": range(text, token.span),
+    }))
+}
+
 fn range(text: &str, span: Span) -> Value {
     let (start, end) = range_points(text, span);
     json!({
@@ -355,6 +417,26 @@ fn position(text: &str, offset: u32) -> (usize, usize) {
     (line, column)
 }
 
+/// The byte offset of an LSP position in `text`, a line from 0 and a column in UTF-16
+/// code units: past the end of a line is its end, past the last line the text's end.
+fn offset(text: &str, (line, column): (usize, usize)) -> usize {
+    let mut start = 0;
+    for _ in 0..line {
+        match text[start..].find('\n') {
+            Some(newline) => start += newline + 1,
+            None => return text.len(),
+        }
+    }
+    let mut units = 0;
+    for (at, ch) in text[start..].char_indices() {
+        if ch == '\n' || units >= column {
+            return start + at;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
 /// A position the editor sent: its line and column.
 fn point(position: &Value) -> (usize, usize) {
     let field = |name: &str| {
@@ -368,7 +450,21 @@ fn point(position: &Value) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::position;
+    use super::{offset, position};
+
+    #[test]
+    fn an_offset_is_where_a_position_points() {
+        let text = "ab\nx😀y = 1\n";
+        assert_eq!(offset(text, (0, 0)), 0);
+        assert_eq!(offset(text, (1, 0)), 3);
+        assert_eq!(offset(text, (1, 3)), 8);
+        // Past a line's end is the line's end; past the last line, the text's end.
+        assert_eq!(offset(text, (0, 40)), 2);
+        assert_eq!(offset(text, (9, 0)), text.len());
+        for at in [0, 3, 8, 12] {
+            assert_eq!(offset(text, position(text, u32::try_from(at).unwrap())), at);
+        }
+    }
 
     #[test]
     fn a_position_counts_lines_from_zero_and_columns_in_utf_16() {

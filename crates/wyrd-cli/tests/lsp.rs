@@ -157,6 +157,7 @@ fn an_editor_sees_what_the_checker_says_and_applies_its_repair() {
         json!(["quickfix"])
     );
     assert_eq!(capabilities["documentSymbolProvider"], true);
+    assert_eq!(capabilities["hoverProvider"], true);
 
     // Opened: what `wyrd check` says, where it says it, with the repair named.
     editor.notify(
@@ -263,11 +264,11 @@ fn an_editor_formats_outlines_and_closes() {
     assert_eq!(symbols["result"][0]["kind"], 12);
 
     // A method it does not serve is said to be one.
-    let hover = editor.request(
-        "textDocument/hover",
+    let definition = editor.request(
+        "textDocument/definition",
         json!({ "textDocument": { "uri": URI }, "position": { "line": 0, "character": 0 } }),
     );
-    assert_eq!(hover["error"]["code"], -32601, "{hover}");
+    assert_eq!(definition["error"]["code"], -32601, "{definition}");
 
     // Closed: its diagnostics are cleared.
     editor.notify(
@@ -277,6 +278,72 @@ fn an_editor_formats_outlines_and_closes() {
     let cleared = editor.next("textDocument/publishDiagnostics");
     assert_eq!(cleared["params"]["diagnostics"], json!([]));
 
+    assert_eq!(editor.stop(), Some(0));
+}
+
+/// A module whose functions say what they perform: one inferred to print, one inferred
+/// pure, and one whose row is written.
+const PERFORMING: &str = "module m
+struct Point { x: Int, y: Int }
+fn greet(name: Str) {
+    io.print(\"hello, \" ++ name)
+}
+fn twice(n: Int) -> Int = n * 2
+fn main() uses { io.print } {
+    greet(\"you\")
+    io.print(twice(2).to_str())
+}
+";
+
+#[test]
+fn hovering_a_function_says_what_it_may_perform() {
+    let mut editor = Editor::start();
+    editor.initialize();
+    editor.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": URI, "languageId": "wyrd", "version": 1, "text": PERFORMING } }),
+    );
+    let published = editor.next("textDocument/publishDiagnostics");
+    assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+    let mut hover = |line: u64, character: u64| {
+        editor.request(
+            "textDocument/hover",
+            json!({ "textDocument": { "uri": URI }, "position": { "line": line, "character": character } }),
+        )["result"]
+            .clone()
+    };
+    let shown = |hover: &Value| hover["contents"]["value"].as_str().unwrap().to_string();
+
+    // `greet`, where `main` calls it: its signature, and the row the checker inferred.
+    let greet = hover(7, 6);
+    assert_eq!(greet["contents"]["kind"], "markdown", "{greet}");
+    assert_eq!(
+        shown(&greet),
+        "```wyrd\nfn greet(name: Str)\n```\n\nperforms `io.print` (inferred)"
+    );
+    assert_eq!(
+        greet["range"],
+        json!({ "start": { "line": 7, "character": 4 }, "end": { "line": 7, "character": 9 } })
+    );
+    // `twice` performs nothing; the checker says so.
+    assert_eq!(
+        shown(&hover(8, 13)),
+        "```wyrd\nfn twice(n: Int) -> Int\n```\n\nperforms nothing: it is pure (inferred)"
+    );
+    // `main` writes its row, and the signature shows it as written.
+    assert_eq!(
+        shown(&hover(6, 4)),
+        "```wyrd\nfn main()\n    uses { io.print }\n```"
+    );
+    // A struct shows its declaration.
+    assert_eq!(
+        shown(&hover(1, 8)),
+        "```wyrd\nstruct Point { x: Int, y: Int }\n```"
+    );
+    // Nothing for a method after a `.`, a parameter, or a space.
+    assert_eq!(hover(8, 9), Value::Null);
+    assert_eq!(hover(2, 10), Value::Null);
+    assert_eq!(hover(3, 0), Value::Null);
     assert_eq!(editor.stop(), Some(0));
 }
 

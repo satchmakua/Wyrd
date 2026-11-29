@@ -2150,6 +2150,75 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   language client, so in VS Code the grammar gives highlighting only; the Neovim and
   Helix settings are untried here; one document at a time.
 
+- [x] **M28.8 — VS Code, connected: a client of its own, hover, and a `.vsix`.** M28.7
+  left VS Code with highlighting only, and hover unserved.
+  - **Hover in `wyrd lsp`.** It answers for a name that is one of the module's own
+    definitions and does not follow a `.`. A function shows its signature in a `wyrd`
+    code block. If its row is not written, the hover adds the row the checker inferred:
+    `` performs `io.print` (inferred) ``, or `performs nothing: it is pure (inferred)`.
+    A struct, enum, trait, or capability shows its declaration.
+  - **`editors/vscode/client.js`**, a language client with no dependencies. It starts
+    `wyrd.path` (by default `wyrd`) with `lsp`, frames the protocol by hand, and waits
+    for `initialize`, keeping the editor's order after it. It connects diagnostics,
+    quick fixes, Format Document, the outline, and hover. A `wyrd` that cannot start, or
+    a server that stops, is said once, with what fixes it. `extension.js` hands it VS
+    Code's API.
+  - **A `.vsix`.** VS Code ignores a folder copied into an extensions directory that
+    already has its index, which every real one has, so M28.7's way to install did not
+    work. `scripts/package.py vsix` packs the extension without its tests, and the
+    release workflow attaches the result.
+  - **CI** installs Node 22 for the client's test.
+
+  **Test:**
+  - `wyrd lsp`, over its standard input and output:
+    - Hover over `greet`, where `main` calls it, gives its signature and
+      `` performs `io.print` (inferred) ``, over the name's range.
+    - `twice` is pure, `main`'s written row is shown as written, and a struct shows its
+      declaration.
+    - Nothing comes back for a method after a `.`, a parameter, or a space.
+  - The client under Node, against this build's `wyrd lsp`, with a stand-in for VS
+    Code's API (`editors/vscode/test/client.test.js`, run by
+    `crates/wyrd-cli/tests/vscode.rs`):
+    - An open document shows `W0104` at line 2, columns 4 to 11, as an error, with its
+      repair named.
+    - The quick fix's edit, applied, checks clean.
+    - Formatting gives the canonical form with its comments, then nothing.
+    - The outline is `f`, a function, which is 11 in VS Code's count.
+    - Hover gives the signature and its row, and closing clears the diagnostics.
+    - Stopping ends the server with 0, and nothing was said to the person.
+    - A `wyrd` that cannot be started is said once, naming `wyrd.path`, and the
+      providers answer nothing.
+  - Six deliberate breaks to the client each fail that test: symbol kinds left in LSP's
+    count, severities not converted, a change sent without its text, the quick fix's
+    edit dropped, `exit` sent without `shutdown`, and a failed start not reported.
+  - The manifest names `extension.js` and `wyrd.path`. The client requires only
+    `vscode`, `child_process`, and its own files, and the manifest has no dependencies.
+  - The `.vsix` holds exactly the extension's files, the license, and the package's two
+    files, and its `package.json` is the source's.
+  - By hand, with VS Code's own CLI on a throwaway profile whose extensions directory
+    has an index: the `.vsix` installs and is listed as `satchmakua.wyrd@0.1.0`, and a
+    folder copied there, under either name, is not listed.
+
+  **How it is built** ([ADR-0032](docs/adr/0032-the-vscode-client-and-hover.md)):
+  - `crates/wyrd-cli/src/lsp.rs`: `hover`, and `offset`, which takes an LSP position to
+    a byte and is the inverse of `position`.
+  - `editors/vscode/client.js` (`Connection`, `connect`), `extension.js`, and
+    `package.json` (`main`, `wyrd.path`).
+  - `editors/vscode/test/`: `client.test.js`, `stand-in.js`, `programs.js`, and
+    `in-vscode.js`.
+  - `crates/wyrd-cli/tests/vscode.rs`; `scripts/package.py` (`vsix`).
+
+  **What it is not:**
+  - Not yet run inside VS Code itself. The ignored test
+    `the_client_works_inside_vscode_itself` checks the same flow through VS Code's own
+    commands, on a profile of its own. It has not passed yet, because the installed VS
+    Code was in the middle of updating and would not start another instance.
+  - Not in the Marketplace or Open VSX.
+  - No completion, go-to-definition, rename, or workspace symbols.
+  - Hover covers the module's own definitions, not the prelude or a capability's
+    operations, and a local named like a definition hovers as that definition.
+  - One server for the window, and a change to `wyrd.path` waits for a reload.
+
 - **Later in Phase 3, in this order** (drafted, not yet specified):
   1. **M29 — Policy (§11.4).** Declarative, content-addressed rules over effects,
      capabilities, and principals, evaluated by the checker and the broker. The hashes

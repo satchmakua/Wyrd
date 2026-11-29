@@ -1,5 +1,6 @@
-# Release — build `wyrd` and `reeve` for each platform, and the WebAssembly component, and
-# put them on a draft GitHub release when a version tag (v0.1.0, …) is pushed. A draft is
+# Release — build `wyrd` and `reeve` for each platform, the WebAssembly component, and the
+# VS Code extension's .vsix, and put them on a draft GitHub release when a version tag
+# (v0.1.0, …) is pushed. A draft is
 # published by hand, once its notes and files have been looked at. Run it by hand
 # (workflow_dispatch) to build the files without a release; they are kept as the run's
 # artifacts.
@@ -71,9 +72,26 @@ jobs:
           name: weft-component
           path: dist/*
 
+  vscode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Package the VS Code extension
+        run: python scripts/package.py vsix dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wyrd-vscode
+          path: dist/*
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, component]
+    needs: [build, component, vscode]
     runs-on: ubuntu-latest
     permissions:
       contents: write

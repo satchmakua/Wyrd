@@ -82,14 +82,16 @@ WYRD="$PWD/target/release/wyrd" sh examples/flagship/flagship.sh   # the demonst
 ```
 
 A release carries archives for Linux and Windows on x86-64, with `wyrd`, `reeve`, the
-examples, and the editor support: unpack one and run the same commands with `./wyrd`. The Python SDK installs
-with pip from [`sdk/python`](sdk/python/README.md) (package `wyrd-weft`), and finds
-`wyrd` through `WYRD` or on `PATH`.
+examples, and the editor support: unpack one and run the same commands with `./wyrd`.
+It also carries the VS Code extension as a `.vsix`. The Python SDK installs with pip
+from [`sdk/python`](sdk/python/README.md) (package `wyrd-weft`), and finds `wyrd`
+through `WYRD` or on `PATH`.
 
-In an editor, `wyrd lsp` shows the checker's diagnostics as the code is written and
-applies each repair as a quick fix; [`editors/`](editors/README.md) has highlighting for
-VS Code and the settings for Neovim and Helix. The **[guide](docs/guide.md)** covers
-every command and every part of the runtime.
+In an editor, `wyrd lsp` shows the checker's diagnostics as the code is written, applies
+each repair as a quick fix, and on hover says what a function may perform. In VS Code,
+install the release's extension with `code --install-extension wyrd-vscode-0.1.0.vsix`;
+[`editors/`](editors/README.md) also has the settings for Neovim and Helix. The
+**[guide](docs/guide.md)** covers every command and every part of the runtime.
 
 ## A taste of the language
 

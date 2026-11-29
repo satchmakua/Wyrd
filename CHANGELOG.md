@@ -76,8 +76,10 @@ canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030
 `--write` writes the result back to the file.
 
 `wyrd lsp` serves an editor over the Language Server Protocol: `check`'s diagnostics as
-the code changes, each repair as a quick fix, formatting, and an outline.
-`editors/vscode` highlights Wyrd in VS Code (M28.7, ADR-0031).
+the code changes, each repair as a quick fix, formatting, an outline, and hover, which
+shows what a function may perform (M28.7, M28.8; ADR-0031, ADR-0032). `editors/vscode`
+is a VS Code extension with no dependencies that connects all of it and highlights
+Wyrd. A release carries it as a `.vsix`.
 
 ### Reeve
 

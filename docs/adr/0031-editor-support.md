@@ -1,6 +1,7 @@
 # 31. Editor support: a language server, and a grammar
 
-- **Status:** Accepted
+- **Status:** Accepted. Hover and a VS Code client followed in
+  [ADR-0032](0032-the-vscode-client-and-hover.md).
 - **Date:** 2026-11-28
 
 ## Context
