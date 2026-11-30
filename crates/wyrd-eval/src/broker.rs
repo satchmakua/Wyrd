@@ -874,7 +874,7 @@ pub struct Broker {
 /// Windows confines a program as a build for Windows does (M23). Every path compared
 /// here is one a host answered, and a host that is not Windows never answers one
 /// written that way.
-fn beneath(place: &Path, root: &Path) -> bool {
+pub(crate) fn beneath(place: &Path, root: &Path) -> bool {
     #[cfg(not(windows))]
     if let (Some(place), Some(root)) = (place.to_str(), root.to_str()) {
         if crate::winpath::written(place) || crate::winpath::written(root) {

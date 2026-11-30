@@ -56,6 +56,23 @@ pub struct Failure {
     pub step_limit: bool,
     /// For a grant that narrows nothing, the flag it might have been meant as.
     pub narrows_nothing: Option<NarrowsNothing>,
+    /// For a flow the clearances refused (M31): what was being sent where, and the
+    /// `--clear` flags that would let it go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<Flow>,
+}
+
+/// What a run was stopped from sending, and where (M31).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flow {
+    /// The operation: `Fs.write`, `Net.post`, `Model.complete`.
+    pub operation: String,
+    /// The labels nothing clears for the place.
+    pub labels: Vec<String>,
+    /// Where it would have gone, as a `--clear` names it.
+    pub place: String,
+    /// The flags that would clear it, one `--clear` for each label.
+    pub clear: String,
 }
 
 /// A grant that narrows something the program does not have.
@@ -71,7 +88,7 @@ impl Outcome {
     pub fn of(outcome: &Result<Run, RuntimeError>) -> Self {
         match outcome {
             Ok(run) => Outcome::Finished(Finished {
-                shown: run.value.to_string(),
+                shown: run.value.shown(),
                 value: serde_json::to_value(&run.value).unwrap_or(serde_json::Value::Null),
                 output: run.output.clone(),
                 performances: run.performances,
@@ -100,6 +117,15 @@ impl Failure {
             EvalError::NarrowsNothing { fix, .. } => Some(NarrowsNothing { fix: fix.clone() }),
             _ => None,
         };
+        let flow = match &err.error {
+            EvalError::FlowRefused(refusal) => Some(Flow {
+                operation: refusal.operation.clone(),
+                labels: refusal.labels.clone(),
+                place: refusal.place.clone(),
+                clear: refusal.clear_flags(),
+            }),
+            _ => None,
+        };
         Failure {
             code: err.error.code().to_string(),
             message: err.error.to_string(),
@@ -110,6 +136,7 @@ impl Failure {
             limit,
             step_limit: matches!(err.error, EvalError::StepLimit(_)),
             narrows_nothing,
+            flow,
         }
     }
 }

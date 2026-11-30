@@ -93,6 +93,16 @@ pub(crate) fn recording(
             .as_ref()
             .map(|held| held.notes())
             .unwrap_or_default(),
+        labels: options
+            .labels
+            .as_ref()
+            .map(|rules| rules.sources_written())
+            .unwrap_or_default(),
+        clearances: options
+            .labels
+            .as_ref()
+            .map(|rules| rules.clearances_written())
+            .unwrap_or_default(),
     }
 }
 
@@ -445,6 +455,8 @@ fn show_json(path: &str, journal: &Journal) -> Value {
             "durable": header.durable,
             "ledger": header.ledger,
             "policies": header.policies,
+            "labels": header.labels,
+            "clearances": header.clearances,
         },
         "in_doubt": journal.in_doubt,
         "resumptions": journal.resumptions,
@@ -588,6 +600,12 @@ fn kind_lines(out: &mut String, journal: &Journal) {
     }
     if let Some(line) = crate::policy::notes_line(&header.policies) {
         let _ = writeln!(out, "held to {}", line.trim_start_matches("policies: "));
+    }
+    if !header.labels.is_empty() {
+        let _ = writeln!(out, "labeled  {}", header.labels.join(", "));
+    }
+    if !header.clearances.is_empty() {
+        let _ = writeln!(out, "cleared  {}", header.clearances.join(", "));
     }
     for note in &header.credentials {
         let _ = writeln!(

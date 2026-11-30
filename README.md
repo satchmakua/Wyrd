@@ -68,6 +68,11 @@ CI holds it to.
   acting as a model spends more than $5" or "nothing failing its property tests is
   admitted". Runs are checked before they start and as they go, and each journal names
   the policies in force by hash ([ADR-0034](docs/adr/0034-policy.md)).
+- **Labels on data.** A struct field declared `name: Str @ {internal}`, or a source the
+  operator labels (`--label private=net:api.github.com`), labels a value, and everything
+  computed from it carries the label. A write, a request, or a model call given labeled
+  data is refused before anything is sent, unless the operator cleared that label for
+  where it goes ([ADR-0036](docs/adr/0036-labels-on-values.md)).
 - **Written down.** Every `wyrd run` writes a ledger unless told not to: what ran, and
   each interaction by what it touched and the hash of what passed. `--record` writes a
   journal that replays offline. `wyrd why` says what produced an output. `--preview`
@@ -134,8 +139,9 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 - **Not signed.** Journals and ledgers are tamper-evident through their hash chains, not
   signed. A ledger keeps hashes, and the hash of a short payload can be found by trying
   values.
-- **Not yet about data flow.** Wyrd bounds what a run may touch, not where a value goes
-  once read; that needs data labels (Phase 4).
+- **Not noninterference.** Labels follow a value through what a program computes and are
+  held where data leaves a run, but control flow carries none: a branch taken on labeled
+  data is not labeled. There is no declassification or static flow check yet (Phase 4).
 - **One machine,** with learnability measured on one model. Every milestone in the
   [roadmap](ROADMAP.md) says what it is not.
 
@@ -157,8 +163,8 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 **0.1.0**, not yet released. Phases 0 to 3 have met their gates; fiber mode and `weftd`,
 from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
 obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
-`wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow: data labels)
-is next. Built in Rust: a Cargo workspace of thirteen crates, with Cranelift for native
+`wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
+values carry labels, held where data leaves a run (M31). Built in Rust: a Cargo workspace of thirteen crates, with Cranelift for native
 code and Wasmtime for the component target.
 
 ## How to report an issue

@@ -28,6 +28,7 @@ pub mod effects;
 mod extract;
 pub mod grants;
 pub mod host;
+pub mod labels;
 mod ops;
 pub mod outcome;
 pub mod policy;
@@ -123,6 +124,10 @@ pub struct RunConfig {
     /// checked against their `deny effect` rules, for the principal acting then. `None`
     /// holds it to none.
     pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
+    /// The operator's labels and clearances (M31, ADR-0036): what each source answers is
+    /// labeled, and where labeled data may go. `None` labels no source and clears
+    /// nothing, as for a run given no `--label` or `--clear`.
+    pub labels: Option<std::sync::Arc<labels::Rules>>,
 }
 
 /// The principal a run acts as when its operator names none: the person who ran it,
@@ -154,6 +159,7 @@ impl Default for RunConfig {
             principal: operator(),
             compile: None,
             policies: None,
+            labels: None,
         }
     }
 }
@@ -283,9 +289,10 @@ fn run_here(
             )
         })?));
     }
-    let outcome = interp
-        .root_grants(entry)
-        .and_then(|roots| interp.call_named(entry, roots, module.span));
+    let outcome = interp.root_grants(entry).and_then(|roots| {
+        interp.hold_labels(module.span)?;
+        interp.call_named(entry, roots, module.span)
+    });
     interp.tell_end();
     let mut failure = match outcome {
         Ok(value) => {
@@ -363,6 +370,21 @@ struct Interpreter<'a> {
     enums: HashMap<&'a str, Vec<(&'a str, usize)>>,
     /// Declared structs: name → field names, in declaration order.
     structs: HashMap<&'a str, Vec<&'a str>>,
+    /// The labels each declared field adds to what is stored in it (M31): struct name →
+    /// (field, labels), for the fields that declare any.
+    field_labels: HashMap<&'a str, Vec<(&'a str, labels::Labels)>>,
+    /// Whether values can carry labels in this run: the module declares a labeled field,
+    /// or the operator labels a source. Off, no value is ever wrapped, and an operation
+    /// tests only this.
+    labels_on: bool,
+    /// The operator's labels and clearances, each path resolved (M31).
+    held: labels::Held,
+    /// The labels the next operation the host is told of sends and answers with, for its
+    /// record (§13.4): set just before it is told.
+    flowing: (labels::Labels, labels::Labels),
+    /// The last operation the host was told of, with labels on, so its record's labels
+    /// can be told once they are known: a real path, a redirect's host.
+    told: Provenance,
     /// Declared capabilities: name → the operations it authorizes, each with its
     /// parameters after `self`, in order: a name, and the type it declares.
     capabilities: BTreeMap<String, Declared>,
@@ -445,6 +467,7 @@ impl<'a> Interpreter<'a> {
         let mut fns = HashMap::new();
         let mut enums = HashMap::new();
         let mut structs = HashMap::new();
+        let mut field_labels = HashMap::new();
         let mut capabilities = BTreeMap::new();
         for item in &module.items {
             match item {
@@ -459,6 +482,17 @@ impl<'a> Interpreter<'a> {
                     enums.insert(name.text.as_str(), variants);
                 }
                 Item::Struct { name, fields, .. } => {
+                    let labeled: Vec<(&str, labels::Labels)> = fields
+                        .iter()
+                        .filter(|f| !f.labels.is_empty())
+                        .map(|f| {
+                            let names = f.labels.iter().map(|l| l.text.as_str());
+                            (f.name.text.as_str(), labels::Labels::of(names))
+                        })
+                        .collect();
+                    if !labeled.is_empty() {
+                        field_labels.insert(name.text.as_str(), labeled);
+                    }
                     let fields = fields.iter().map(|f| f.name.text.as_str()).collect();
                     structs.insert(name.text.as_str(), fields);
                 }
@@ -507,6 +541,15 @@ impl<'a> Interpreter<'a> {
         Self {
             fns,
             enums,
+            labels_on: !field_labels.is_empty()
+                || config
+                    .labels
+                    .as_ref()
+                    .is_some_and(|rules| !rules.sources.is_empty()),
+            field_labels,
+            held: labels::Held::default(),
+            flowing: Default::default(),
+            told: Provenance::default(),
             structs,
             capabilities,
             defined,
@@ -679,6 +722,11 @@ impl<'a> Interpreter<'a> {
     /// the host, and nothing happens twice. Its steps are charged to the run's budget,
     /// and the functions it ran are added to what the next interaction says ran.
     fn native_call(&mut self, name: &str, args: &[Value]) -> Option<Flowing> {
+        // Compiled code builds values without labels, so a run that carries them does
+        // not call it (M31).
+        if self.labels_on {
+            return None;
+        }
         // While a call handed back runs again, what its compiled code asked for is
         // answered from the record, so nothing runs as compiled code until those answers
         // are spent.
@@ -857,6 +905,13 @@ impl<'a> Interpreter<'a> {
     }
 
     fn call_value(&mut self, callee: &Value, args: Vec<Value>, span: Span) -> Flowing {
+        // A function taken with labels gives a result that carries them (M31).
+        if let Value::Labeled { labels, value } = callee {
+            let (labels, callee) = (labels.clone(), Arc::clone(value));
+            return self
+                .call_value(&callee, args, span)
+                .map(|v| v.labeled(&labels));
+        }
         match callee {
             Value::Fn { name } => {
                 let name = name.clone();
@@ -871,6 +926,17 @@ impl<'a> Interpreter<'a> {
                 span,
             )),
         }
+    }
+
+    /// Arguments that govern a capability, beneath their labels: a narrowing or a budget
+    /// is authority, and the labels on what it was made from do not change it (M31).
+    fn eval_plain(&mut self, args: &'a [Arg]) -> Result<Vec<Value>, Flow> {
+        let values = self.eval_args(args)?;
+        Ok(if self.labels_on {
+            labels::read(&values).0
+        } else {
+            values
+        })
     }
 
     fn eval_args(&mut self, args: &'a [Arg]) -> Result<Vec<Value>, Flow> {
@@ -1216,10 +1282,20 @@ impl<'a> Interpreter<'a> {
             Some(target) => self.call_value(&target, values, span),
             // A module's own function of the same name wins over the prelude's.
             None if !self.fns.contains_key(name) && prelude::function(name).is_some() => {
-                Self::call_builtin(name, &values, span)
+                self.builtin(name, &values, span)
             }
             None => self.call_named(name, values, span),
         }
+    }
+
+    /// A prelude function, which reads what it is given: with labels on, it computes on
+    /// the values beneath every label, and its result carries them all (M31).
+    fn builtin(&self, path: &str, args: &[Value], span: Span) -> Flowing {
+        if self.labels_on {
+            let (plain, labels) = labels::read(args);
+            return Self::call_builtin(path, &plain, span).map(|v| v.labeled(&labels));
+        }
+        Self::call_builtin(path, args, span)
     }
 
     /// A prelude function. A wrong argument count is reported against the prelude's
@@ -1271,7 +1347,7 @@ impl<'a> Interpreter<'a> {
             let root = path.split('.').next().unwrap_or_default();
             if prelude::function(&path).is_some() && self.lookup(root).is_none() {
                 let values = self.eval_args(args)?;
-                return Self::call_builtin(&path, &values, span);
+                return self.builtin(&path, &values, span);
             }
         }
         // `xs.push(x)`: a mutating method writes through the variable it is called on.
@@ -1279,21 +1355,29 @@ impl<'a> Interpreter<'a> {
             let values = self.eval_args(args)?;
             return self.mutate_in_place(base, field, &values, span);
         }
-        let receiver = self.eval(base)?;
-        if let Value::Capability { name, id } = &receiver {
+        let held = self.eval(base)?;
+        // A capability or a principal is authority, not data: the labels it was taken
+        // with do not change what it may do (M31).
+        let receiver = held.beneath();
+        if let Value::Capability { name, id } = receiver {
             return self.capability_op(name, *id, field, args, span);
         }
-        if let Value::Principal { principal } = &receiver {
+        if let Value::Principal { principal } = receiver {
             let values = self.eval_args(args)?;
+            let values = if self.labels_on {
+                labels::read(&values).0
+            } else {
+                values
+            };
             return self.principal_op(principal, field, &values, span);
         }
         let values = self.eval_args(args)?;
-        match self.call_method(&receiver, field, &values, span) {
+        match self.call_method(&held, field, &values, span) {
             Err(Flow::Fail(failure)) => Err(Flow::Fail(self.method_repair(
                 failure,
                 base,
                 method,
-                &receiver,
+                receiver,
                 values.len(),
             ))),
             result => result,
@@ -1444,7 +1528,7 @@ impl<'a> Interpreter<'a> {
         };
         self.lookup(root)
             .and_then(|value| field_ref(value, &fields))
-            .and_then(|value| stdlib::method(value, name))
+            .and_then(|value| stdlib::method(value.beneath(), name))
             .is_some_and(|m| m.mutating)
     }
 
@@ -1456,11 +1540,12 @@ impl<'a> Interpreter<'a> {
         let Some(root) = place_path(base, &mut fields) else {
             return Err(other("a mutating method needs a variable to write", span));
         };
+        let labels_on = self.labels_on;
         let Some(slot) = self.lookup_mut(root) else {
             return Err(fail(EvalError::Unbound(root.to_string()), span));
         };
         let slot = field_slot(slot, &fields).map_err(|e| other(e, span))?;
-        let expected = stdlib::method(slot, name).map(|m| m.arity);
+        let expected = stdlib::method(slot.beneath(), name).map(|m| m.arity);
         if let Some(arities) = expected {
             if !arities.contains(&args.len()) {
                 return Err(fail(
@@ -1474,7 +1559,12 @@ impl<'a> Interpreter<'a> {
             }
         }
         let type_name = slot.type_name().to_string();
-        match stdlib::call_mutating(slot, name, args) {
+        let mutated = if labels_on {
+            labels::mutate(slot, name, args)
+        } else {
+            stdlib::call_mutating(slot, name, args)
+        };
+        match mutated {
             Some(result) => result.map_err(|e| fail(e, span)),
             None => Err(fail(
                 EvalError::NoSuchMethod {
@@ -1486,8 +1576,12 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// A non-mutating prelude method on a value.
+    /// A non-mutating prelude method on a value. With labels on (M31, ADR-0036), one that
+    /// reads what it is given computes on the values beneath every label, and its result
+    /// carries them all; one that moves values keeps each one's own labels, and adds the
+    /// receiver's own and its arguments'.
     fn call_method(&mut self, receiver: &Value, name: &str, args: &[Value], span: Span) -> Flowing {
+        let (receiver, own) = receiver.peeled();
         let Some(sig) = stdlib::method(receiver, name) else {
             return Err(fail(
                 EvalError::NoSuchMethod {
@@ -1516,7 +1610,10 @@ impl<'a> Interpreter<'a> {
             ));
         }
         if stdlib::is_higher_order(name) {
-            return self.higher_order(receiver, name, &args[0], span);
+            return self.higher_order(receiver, &own, name, &args[0], span);
+        }
+        if self.labels_on {
+            return Self::labeled_method(receiver, own, name, args, span);
         }
         match stdlib::call_pure(receiver, name, args) {
             Some(result) => result.map_err(|e| fail(e, span)),
@@ -1530,63 +1627,141 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// A prelude method on a value beneath its labels (`own`), with labels on.
+    fn labeled_method(
+        receiver: &Value,
+        own: labels::Labels,
+        name: &str,
+        args: &[Value],
+        span: Span,
+    ) -> Flowing {
+        let (receiver, args, labels) = match labels::treats(receiver, name) {
+            labels::Treats::Reads => {
+                let mut given = Vec::with_capacity(args.len() + 1);
+                given.push(receiver.clone());
+                given.extend_from_slice(args);
+                let (mut plain, mut labels) = labels::read(&given);
+                labels.add(&own);
+                let receiver = plain.remove(0);
+                (receiver, plain, labels)
+            }
+            labels::Treats::Moves { kept } => {
+                let mut labels = own;
+                let mut plain = Vec::with_capacity(args.len());
+                for (i, arg) in args.iter().enumerate() {
+                    if Some(i) == kept {
+                        plain.push(arg.clone());
+                    } else {
+                        let (arg, by) = arg.clone().into_peeled();
+                        labels.add(&by);
+                        plain.push(arg);
+                    }
+                }
+                (receiver.clone(), plain, labels)
+            }
+        };
+        match stdlib::call_pure(&receiver, name, &args) {
+            Some(result) => result
+                .map(|v| v.labeled(&labels))
+                .map_err(|e| fail(e, span)),
+            None => Err(fail(
+                EvalError::NoSuchMethod {
+                    kind: receiver.type_name().to_string(),
+                    method: name.to_string(),
+                },
+                span,
+            )),
+        }
+    }
+
     /// `map`, `filter`, `any`, `all`, `sorted_by`: list methods that call a function
-    /// for each item.
-    fn higher_order(&mut self, receiver: &Value, name: &str, f: &Value, span: Span) -> Flowing {
+    /// for each item. Each item is taken from the list, so it carries the list's own
+    /// labels (`own`); what `f` decided a result by is carried by that result (M31).
+    fn higher_order(
+        &mut self,
+        receiver: &Value,
+        own: &labels::Labels,
+        name: &str,
+        f: &Value,
+        span: Span,
+    ) -> Flowing {
         let Value::List { items } = receiver else {
             return Err(other(
                 format!("`.{name}` is not a method of {}", receiver.type_name()),
                 span,
             ));
         };
-        if !matches!(f, Value::Fn { .. } | Value::Closure { .. }) {
+        if !matches!(f.beneath(), Value::Fn { .. } | Value::Closure { .. }) {
             return Err(other(
                 format!("`{name}` needs a function, got {}", f.type_name()),
                 span,
             ));
         }
+        let taken = |item: &Value| item.clone().labeled(own);
+        let mut decided = own.clone();
         match name {
             "map" => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    out.push(self.call_value(f, vec![item.clone()], span)?);
+                    out.push(self.call_value(f, vec![taken(item)], span)?);
                 }
-                Ok(Value::list(out))
+                Ok(Value::list(out).labeled(own))
             }
             "filter" => {
                 let mut out = Vec::new();
                 for item in items.iter() {
-                    if self.predicate(f, item, name, span)? {
+                    let (keep, by) = self.predicate(f, taken(item), name, span)?;
+                    decided.add(&by);
+                    if keep {
                         out.push(item.clone());
                     }
                 }
-                Ok(Value::list(out))
+                Ok(Value::list(out).labeled(&decided))
             }
             "any" | "all" => {
                 let want = name == "any";
                 for item in items.iter() {
-                    if self.predicate(f, item, name, span)? == want {
-                        return Ok(Value::bool(want));
+                    let (holds, by) = self.predicate(f, taken(item), name, span)?;
+                    decided.add(&by);
+                    if holds == want {
+                        return Ok(Value::bool(want).labeled(&decided));
                     }
                 }
-                Ok(Value::bool(!want))
+                Ok(Value::bool(!want).labeled(&decided))
             }
             _ => {
                 let mut keyed = Vec::with_capacity(items.len());
                 for item in items.iter() {
-                    keyed.push((self.call_value(f, vec![item.clone()], span)?, item.clone()));
+                    let key = self.call_value(f, vec![taken(item)], span)?;
+                    // The order is decided by every key, beneath its labels.
+                    let key = if self.labels_on {
+                        let (mut plain, by) = labels::read(std::slice::from_ref(&key));
+                        decided.add(&by);
+                        plain.pop().unwrap_or(key)
+                    } else {
+                        key
+                    };
+                    keyed.push((key, item.clone()));
                 }
                 stdlib::sort_keyed(&mut keyed, |(key, _)| key).map_err(|e| fail(e, span))?;
-                Ok(Value::list(
-                    keyed.into_iter().map(|(_, item)| item).collect(),
-                ))
+                Ok(
+                    Value::list(keyed.into_iter().map(|(_, item)| item).collect())
+                        .labeled(&decided),
+                )
             }
         }
     }
 
-    fn predicate(&mut self, f: &Value, item: &Value, name: &str, span: Span) -> Result<bool, Flow> {
-        match self.call_value(f, vec![item.clone()], span)? {
-            Value::Bool { value } => Ok(value),
+    fn predicate(
+        &mut self,
+        f: &Value,
+        item: Value,
+        name: &str,
+        span: Span,
+    ) -> Result<(bool, labels::Labels), Flow> {
+        let (decided, labels) = self.call_value(f, vec![item], span)?.into_peeled();
+        match decided {
+            Value::Bool { value } => Ok((value, labels)),
             other_value => Err(other(
                 format!(
                     "the function given to `{name}` must return a Bool, got {}",
@@ -1644,7 +1819,7 @@ impl<'a> Interpreter<'a> {
             "narrow" if is_model => Ok(derived(self.model_narrowed(id, args, span)?)),
             "metered" if is_model => Ok(derived(self.model_metered(id, args, span)?)),
             "narrow" if is_fs => {
-                let values = self.eval_args(args)?;
+                let values = self.eval_plain(args)?;
                 let Some(dir) = values.first().and_then(Value::as_str) else {
                     return Err(other(
                         "`narrow` on an `Fs` takes the directory to confine it to: \
@@ -1675,7 +1850,7 @@ impl<'a> Interpreter<'a> {
             "metered" => {
                 let mut budget = 0u64;
                 let mut site = None;
-                for (arg, value) in args.iter().zip(self.eval_args(args)?) {
+                for (arg, value) in args.iter().zip(self.eval_plain(args)?) {
                     if let Value::Int { value } = value {
                         budget = u64::try_from(value).unwrap_or(0);
                         site = Some(BudgetSite {
@@ -1716,7 +1891,7 @@ impl<'a> Interpreter<'a> {
         args: &'a [Arg],
         span: Span,
     ) -> Result<usize, Flow> {
-        let values = self.eval_args(args)?;
+        let values = self.eval_plain(args)?;
         let declared = self.capabilities.get(cap_name);
         let is_net = declared.is_none() && cap_name == "Net";
         // `hosts` keeps its meaning on a declared capability unless one of its
@@ -1814,7 +1989,7 @@ impl<'a> Interpreter<'a> {
     /// `model.narrow(models: [...])`: a `Model` that may call only those of its models.
     fn model_narrowed(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
         let mut models = Vec::new();
-        for value in self.eval_args(args)? {
+        for value in self.eval_plain(args)? {
             match value {
                 Value::List { items } => {
                     models.extend(items.iter().map(ToString::to_string));
@@ -1835,7 +2010,7 @@ impl<'a> Interpreter<'a> {
     /// `model.metered(calls: n, tokens: n, usd: d)`: a `Model` with budgets, whichever
     /// are named. A budget that is not a positive amount is a budget of nothing.
     fn model_metered(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
-        let values = self.eval_args(args)?;
+        let values = self.eval_plain(args)?;
         let (mut calls, mut tokens, mut money) = (None, None, None);
         let mut sites = MeterSites::default();
         for (arg, value) in args.iter().zip(&values) {
@@ -1968,7 +2143,7 @@ impl<'a> Interpreter<'a> {
     /// principal can narrow who it acts as, never widen it: code acting as an agent
     /// cannot act as the person it acts for, nor as a sibling.
     fn eval_as(&mut self, principal: &'a Expr, body: &'a Block, span: Span) -> Flowing {
-        let target = match self.eval(principal)? {
+        let target = match self.eval(principal)?.into_peeled().0 {
             Value::Principal { principal } => principal,
             value => {
                 return Err(other(
@@ -2137,7 +2312,8 @@ impl<'a> Interpreter<'a> {
             ));
         }
         let authority = capability.map_or_else(Vec::new, |id| self.broker.lineage(id));
-        self.host.provenance(&Provenance {
+        let (labels_in, labels_out) = std::mem::take(&mut self.flowing);
+        let told = Provenance {
             operation: operation.to_string(),
             target: target.to_string(),
             authority,
@@ -2151,8 +2327,131 @@ impl<'a> Interpreter<'a> {
                 .into_iter()
                 .map(|name| name.to_string())
                 .collect(),
-        });
+            labels_in: labels_in.names(),
+            labels_out: labels_out.names(),
+        };
+        self.host.provenance(&told);
+        if self.labels_on {
+            self.told = told;
+        }
         Ok(())
+    }
+
+    /// Tell the host again of the operation it was last told of, now that the labels it
+    /// sends and answers with are known, so its record carries them (§13.4, M31).
+    fn retell(&mut self, labels_in: &labels::Labels, labels_out: &labels::Labels) {
+        let (labels_in, labels_out) = (labels_in.names(), labels_out.names());
+        if self.told.labels_in != labels_in || self.told.labels_out != labels_out {
+            self.told.labels_in = labels_in;
+            self.told.labels_out = labels_out;
+            let told = self.told.clone();
+            self.host.provenance(&told);
+        }
+    }
+
+    /// Resolve where each path the operator's labels and clearances name really is, so
+    /// they are held to real paths, as grants are (M31). Nothing is resolved for a run
+    /// whose values cannot carry labels.
+    fn hold_labels(&mut self, span: Span) -> Result<(), Flow> {
+        let Some(rules) = self.config.labels.clone() else {
+            return Ok(());
+        };
+        if !self.labels_on {
+            return Ok(());
+        }
+        let mut roots = Vec::new();
+        for path in rules.paths() {
+            self.tell("labels", path, None, span)?;
+            let resolved = self.host.fs_resolve(path);
+            self.halt_check(span)?;
+            let real = resolved.map_err(|why| {
+                other(
+                    format!("the path `{path}` a label or a clearance names cannot be used: {why}"),
+                    span,
+                )
+            })?;
+            roots.push((path.to_string(), real));
+        }
+        self.held = labels::Held::new(rules, roots);
+        Ok(())
+    }
+
+    /// What an operation's answer carries, with labels on: what it was sent, and the
+    /// labels the operator put on where it answers from. Its record says so (M31).
+    fn answering(&mut self, here: labels::Here<'_>, sent: &labels::Labels) -> labels::Labels {
+        if !self.labels_on {
+            return labels::Labels::default();
+        }
+        let answering = sent.join(&self.held.of_source(here));
+        self.retell(sent, &answering);
+        answering
+    }
+
+    /// A request to `host`, with labels on: held to the clearances for the host, and
+    /// what its answer carries (M31). A redirect's request is held again.
+    fn hop(
+        &mut self,
+        path: &str,
+        host: &str,
+        sent: &labels::Labels,
+        span: Span,
+    ) -> Result<labels::Labels, Flow> {
+        if self.labels_on {
+            let here = labels::Here::Net(host);
+            self.flow(path, here, &format!("net:{host}"), sent, span)?;
+            return Ok(self.answering(here, sent));
+        }
+        Ok(labels::Labels::default())
+    }
+
+    /// `env.get(name)`. The program's environment is what the operator named for this
+    /// run, and nothing else: a variable they did not name does not exist (§13.8). What a
+    /// variable holds carries the labels the operator put on it, and those of the name
+    /// it was asked by (M31).
+    fn env_get(&mut self, name: &str, sent: &labels::Labels, span: Span) -> Flowing {
+        let labels = if self.labels_on {
+            sent.join(&self.held.of_source(labels::Here::Env(name)))
+        } else {
+            labels::Labels::default()
+        };
+        let value = match self.config.env.get(name) {
+            Some(Some(value)) => Some(value.clone()),
+            Some(None) => {
+                let name = name.to_string();
+                self.flowing = (sent.clone(), labels.clone());
+                self.tell("env.get", &name, None, span)?;
+                let value = self.host.env(&name);
+                self.halt_check(span)?;
+                value
+            }
+            None => None,
+        };
+        Ok(Value::option(value.map(Value::str)).labeled(&labels))
+    }
+
+    /// Hold what an operation sends to the clearances for where it goes (M31): each
+    /// label it carries has to be cleared for `here`, or the run stops before anything
+    /// is sent. `place` is where that is, as a `--clear` names it.
+    fn flow(
+        &self,
+        operation: &str,
+        here: labels::Here<'_>,
+        place: &str,
+        sent: &labels::Labels,
+        span: Span,
+    ) -> Result<(), Flow> {
+        let labels = self.held.uncleared(sent, here);
+        if labels.is_empty() {
+            return Ok(());
+        }
+        Err(fail(
+            EvalError::FlowRefused(Box::new(value::FlowRefusal {
+                operation: operation.to_string(),
+                labels,
+                place: place.to_string(),
+            })),
+            span,
+        ))
     }
 
     /// Tell the host the run has ended, with the definitions that ran after its last
@@ -2249,6 +2548,10 @@ impl<'a> Interpreter<'a> {
             return Err(Self::unknown_operation(cap_name, op, span));
         };
         let values = self.eval_args(args)?;
+        // The broker judges what an operation is given beneath its labels; a handler is
+        // given the values themselves (M31).
+        let read = self.labels_on.then(|| labels::read(&values).0);
+        let world: &[Value] = read.as_deref().unwrap_or(&values);
         if self.broker.narrowed_by_argument(id) {
             // The broker judges an argument by its parameter's name, and a handler's
             // arm receives arguments by position. Each has to be in its parameter's
@@ -2275,7 +2578,7 @@ impl<'a> Interpreter<'a> {
                 .map(|(index, (parameter, _))| {
                     (
                         parameter.as_str(),
-                        values.get(index).map_or(Given::Nothing, given),
+                        world.get(index).map_or(Given::Nothing, given),
                     )
                 })
                 .collect();
@@ -2290,7 +2593,7 @@ impl<'a> Interpreter<'a> {
         }
         // The target host, where the operation names one — the point at which a
         // narrowed capability actually bites.
-        let host = values
+        let host = world
             .iter()
             .find_map(|v| v.as_str().and_then(broker::host_of));
         let access = host
@@ -2335,10 +2638,11 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
+        let sent = Sent::new(values, self.labels_on);
         match capability.name {
-            "Fs" => self.fs_op(id, operation, &path, values, span),
-            "Model" => self.model_op(id, operation, &path, args, values, span),
-            _ => self.net_op(id, operation, &path, values, span),
+            "Fs" => self.fs_op(id, operation, &path, sent, span),
+            "Model" => self.model_op(id, operation, &path, args, sent, span),
+            _ => self.net_op(id, operation, &path, sent, span),
         }
     }
 
@@ -2358,7 +2662,7 @@ impl<'a> Interpreter<'a> {
         operation: &'static prelude::CapabilityOperation,
         path: &str,
         args: &'a [Arg],
-        values: Vec<Value>,
+        sent: Sent,
         span: Span,
     ) -> Flowing {
         let Asked {
@@ -2366,7 +2670,7 @@ impl<'a> Interpreter<'a> {
             shape,
             system,
             max_tokens,
-        } = asked(operation.name == "extract", path, args, &values, span)?;
+        } = asked(operation.name == "extract", path, args, sent.world(), span)?;
 
         // Which model: the one every limit on the chain names. The program chooses by
         // narrowing and the operator by granting, never an argument of the call.
@@ -2387,8 +2691,8 @@ impl<'a> Interpreter<'a> {
             ));
         };
         let price = self.config.grants.prices.get(&model).copied();
-        let sent = system.as_ref().map_or(0, String::len) + text.len();
-        let most_in = u64::try_from(sent)
+        let bytes = system.as_ref().map_or(0, String::len) + text.len();
+        let most_in = u64::try_from(bytes)
             .unwrap_or(u64::MAX)
             .saturating_add(MODEL_FRAMING_TOKENS);
         let most = most_in.saturating_add(max_tokens);
@@ -2397,10 +2701,18 @@ impl<'a> Interpreter<'a> {
         admitted.map_err(|denial| self.refused(&denial, span))?;
         self.authorize(id, Access::Model { id: &model }, span)?;
         if self.has_handler(path) {
-            return self.perform(path, values, span);
+            return self.perform(path, sent.values, span);
         }
         self.reach(operation.effect, span)?;
+        // A model is sent what it is asked, so that is held to the clearances for it;
+        // what it answers can hold what it was sent, and carries those labels too (M31).
+        let labels = sent.labels();
+        let here = labels::Here::Model(&model);
+        if self.labels_on {
+            self.flow(path, here, &format!("model:{model}"), &labels, span)?;
+        }
         self.tell(path, &model, Some(id), span)?;
+        let answering = self.answering(here, &labels);
         let call = ModelCall {
             provider: provider.to_string(),
             model: name.to_string(),
@@ -2414,7 +2726,7 @@ impl<'a> Interpreter<'a> {
         self.halt_check(span)?;
         let answer = match answered {
             Ok(answer) => answer,
-            Err(why) => return Ok(as_result(Err(why))),
+            Err(why) => return Ok(as_result(Err(why)).labeled(&answering)),
         };
         // What the service says the call used, whatever became of the answer.
         self.broker.charge(
@@ -2435,7 +2747,7 @@ impl<'a> Interpreter<'a> {
                 "the model stopped at `{other}` before finishing its answer"
             )),
         };
-        Ok(as_result(outcome))
+        Ok(as_result(outcome).labeled(&answering))
     }
 
     fn fs_op(
@@ -2443,10 +2755,11 @@ impl<'a> Interpreter<'a> {
         id: usize,
         operation: &'static prelude::CapabilityOperation,
         path: &str,
-        values: Vec<Value>,
+        sent: Sent,
         span: Span,
     ) -> Flowing {
-        let Some(written) = values.first().and_then(Value::as_str).map(str::to_string) else {
+        let given = sent.world();
+        let Some(written) = given.first().and_then(Value::as_str).map(str::to_string) else {
             return Err(other(format!("`{path}` takes a path as text"), span));
         };
         let write = operation.effect == "io.fs.write";
@@ -2479,17 +2792,30 @@ impl<'a> Interpreter<'a> {
         };
         self.authorize(id, access, span)?;
         if handled {
-            return self.perform(path, values, span);
+            return self.perform(path, sent.values, span);
         }
+        // A write is held to the clearances for where it really goes; what a read, a
+        // listing, or a look answers carries the labels the operator put on that place,
+        // and the path's (M31).
+        let labels = sent.labels();
+        let here = labels::Here::Fs(&real);
+        let answering = if self.labels_on && write {
+            self.flow(path, here, &format!("fs:{written}"), &labels, span)?;
+            self.retell(&labels, &labels::Labels::default());
+            labels::Labels::default()
+        } else {
+            self.answering(here, &labels)
+        };
         if operation.name == "exists" {
             let there = self.host.fs_exists(&real);
             self.halt_check(span)?;
-            return Ok(Value::bool(there));
+            return Ok(Value::bool(there).labeled(&answering));
         }
+        let given = sent.world();
         let outcome = match operation.name {
             "read" => self.host.fs_read(&real).map(Value::str),
             "write" => {
-                let Some(text) = values.get(1).and_then(Value::as_str) else {
+                let Some(text) = given.get(1).and_then(Value::as_str) else {
                     return Err(other(format!("`{path}` writes text"), span));
                 };
                 self.host.fs_write(&real, text).map(|()| Value::Unit)
@@ -2500,7 +2826,7 @@ impl<'a> Interpreter<'a> {
                 .map(|names| Value::list(names.into_iter().map(Value::str).collect())),
         };
         self.halt_check(span)?;
-        Ok(as_result(outcome))
+        Ok(as_result(outcome).labeled(&answering))
     }
 
     fn net_op(
@@ -2508,7 +2834,7 @@ impl<'a> Interpreter<'a> {
         id: usize,
         operation: &'static prelude::CapabilityOperation,
         path: &str,
-        values: Vec<Value>,
+        sent: Sent,
         span: Span,
     ) -> Flowing {
         // The method is the operation's: `get` makes a GET, and so on.
@@ -2519,24 +2845,27 @@ impl<'a> Interpreter<'a> {
             return Err(Self::unknown_operation("Net", operation.name, span));
         };
         let sends = matches!(method, "POST" | "PUT" | "PATCH");
-        let Some(text) = values.first().and_then(Value::as_str) else {
+        let labels = sent.labels();
+        let given = sent.world();
+        let Some(text) = given.first().and_then(Value::as_str) else {
             return Err(other(format!("`{path}` takes a URL as text"), span));
         };
-        let mut url = match Url::parse(text) {
+        let text = text.to_string();
+        let mut url = match Url::parse(&text) {
             Ok(url) => url,
             Err(why) => {
-                return Ok(as_result(Err(format!(
-                    "`{text}` is not a usable URL: {why}"
-                ))))
+                return Ok(
+                    as_result(Err(format!("`{text}` is not a usable URL: {why}"))).labeled(&labels),
+                )
             }
         };
         let (mut body, as_json) = if sends {
-            let (body, as_json) = body_of(path, values.get(1), span)?;
+            let (body, as_json) = body_of(path, given.get(1), span)?;
             (Some(body), as_json)
         } else {
             (None, false)
         };
-        let mut headers = match headers_of(path, values.get(if sends { 2 } else { 1 }), span)? {
+        let mut headers = match headers_of(path, given.get(if sends { 2 } else { 1 }), span)? {
             Ok(headers) => headers,
             Err(problem) => return Ok(as_result(Err(problem))),
         };
@@ -2556,9 +2885,9 @@ impl<'a> Interpreter<'a> {
         };
         self.authorize(id, first, span)?;
         if self.has_handler(path) {
-            return self.perform(path, values, span);
+            return self.perform(path, sent.values, span);
         }
-        self.tell(path, text, Some(id), span)?;
+        self.tell(path, &text, Some(id), span)?;
         for hop in 0..=MAX_REDIRECTS {
             if hop > 0 {
                 // A redirect is a new request to wherever it points, so it is
@@ -2573,6 +2902,10 @@ impl<'a> Interpreter<'a> {
                 self.authorize(id, next, span)?;
             }
             self.reach(operation.effect, span)?;
+            // Each request is held to the clearances for the host it goes to, a
+            // redirect's as well. What a host answers can hold what it was sent, and
+            // carries those labels besides the ones the operator put on it (M31).
+            let answering = self.hop(path, &url.host, &labels, span)?;
             let request = HttpRequest {
                 method,
                 url: url.to_string(),
@@ -2583,20 +2916,20 @@ impl<'a> Interpreter<'a> {
             self.halt_check(span)?;
             let response = match answered {
                 Ok(response) => response,
-                Err(why) => return Ok(as_result(Err(why))),
+                Err(why) => return Ok(as_result(Err(why)).labeled(&answering)),
             };
             let location = matches!(response.status, 301 | 302 | 303 | 307 | 308)
                 .then(|| response.header("location").map(str::to_string))
                 .flatten();
             let Some(location) = location else {
-                return Ok(as_result(Ok(response_value(response))));
+                return Ok(as_result(Ok(response_value(response))).labeled(&answering));
             };
             let next = match url.join(&location) {
                 Ok(next) => next,
                 Err(why) => {
                     let message =
                         format!("redirected to `{location}`, which cannot be followed: {why}");
-                    return Ok(as_result(Err(message)));
+                    return Ok(as_result(Err(message)).labeled(&answering));
                 }
             };
             // 303 always, and 301 / 302 after a POST, continue as a GET without the
@@ -2730,7 +3063,15 @@ impl<'a> Interpreter<'a> {
         if let Some(op) = effects::lookup(path) {
             self.within_policy(op.effect, span)?;
         }
-        match path {
+        // An ambient operation is given its arguments beneath their labels, and what it
+        // gives back carries them (M31). An actor's operations move a message and a state
+        // as they are.
+        let read = (self.labels_on && !path.starts_with("Actor.")).then(|| labels::read(args));
+        let (args, sent) = match &read {
+            Some((plain, sent)) => (plain.as_slice(), sent.clone()),
+            None => (args, labels::Labels::default()),
+        };
+        let answered = match path {
             "random.next_u64" => {
                 let raw = self.rng.next_u64();
                 Ok(Value::int(i64::try_from(raw >> 1).unwrap_or(i64::MAX)))
@@ -2770,22 +3111,9 @@ impl<'a> Interpreter<'a> {
             "clock.now" => Ok(Value::int(
                 self.config.clock_start_ms.saturating_add(self.slept_ms),
             )),
-            // The program's environment is what the operator named for this run, and
-            // nothing else: a variable they did not name does not exist (§13.8).
             "env.get" => {
                 let name = args.first().and_then(Value::as_str).unwrap_or_default();
-                let value = match self.config.env.get(name) {
-                    Some(Some(value)) => Some(value.clone()),
-                    Some(None) => {
-                        let name = name.to_string();
-                        self.tell("env.get", &name, None, span)?;
-                        let value = self.host.env(&name);
-                        self.halt_check(span)?;
-                        value
-                    }
-                    None => None,
-                };
-                Ok(Value::option(value.map(Value::str)))
+                self.env_get(name, &sent, span)
             }
             "io.print" => {
                 let line = args.first().map_or(String::new(), ToString::to_string);
@@ -2808,7 +3136,11 @@ impl<'a> Interpreter<'a> {
                 )),
             },
             _ => Err(fail(EvalError::UnhandledEffect(path.to_string()), span)),
-        }
+        };
+        answered.map(|value| match value {
+            Value::Unit => value,
+            value => value.labeled(&sent),
+        })
     }
 
     // --- Statements and blocks --------------------------------------------------
@@ -2863,17 +3195,63 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         };
+        let labels_on = self.labels_on;
+        // A field declared with labels adds them to what is stored in it (M31).
+        let declared = if labels_on {
+            self.declared_at(root, &fields)
+        } else {
+            None
+        };
         let Some(slot) = self.lookup_mut(root) else {
             return Err(fail(EvalError::Unbound(root.to_string()), span));
         };
         let slot = field_slot(slot, &fields).map_err(|e| other(e, span))?;
         let updated = match op {
             AssignOp::Set => value,
+            AssignOp::Add | AssignOp::Sub if labels_on => {
+                let bin = if op == AssignOp::Add {
+                    BinOp::Add
+                } else {
+                    BinOp::Sub
+                };
+                let (current, given, labels) =
+                    labels::operands(op == AssignOp::Add, slot.clone(), value);
+                ops::compound(bin, &current, &given)
+                    .map(|v| v.labeled(&labels))
+                    .map_err(|e| fail(e, span))?
+            }
             AssignOp::Add => ops::compound(BinOp::Add, slot, &value).map_err(|e| fail(e, span))?,
             AssignOp::Sub => ops::compound(BinOp::Sub, slot, &value).map_err(|e| fail(e, span))?,
         };
-        *slot = updated;
+        *slot = match declared {
+            Some(labels) => updated.labeled(&labels),
+            None => updated,
+        };
         Ok(())
+    }
+
+    /// The labels a struct field declares, where it declares any (M31). A module that
+    /// declares none is not looked up at all.
+    fn declared_labels(&self, record: &str, field: &str) -> Option<&labels::Labels> {
+        if self.field_labels.is_empty() {
+            return None;
+        }
+        self.field_labels
+            .get(record)?
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, labels)| labels)
+    }
+
+    /// The labels declared by the field `root.fields` names, where it is a field of a
+    /// struct that declares any.
+    fn declared_at(&self, root: &str, fields: &[&str]) -> Option<labels::Labels> {
+        let (last, parent) = fields.split_last()?;
+        let record = field_ref(self.lookup(root)?, parent)?;
+        let Value::Record { name, .. } = record.beneath() else {
+            return None;
+        };
+        self.declared_labels(name, last).cloned()
     }
 
     // --- Expressions ------------------------------------------------------------
@@ -2892,6 +3270,9 @@ impl<'a> Interpreter<'a> {
             Expr::Call { callee, args, span } => self.eval_call(callee, args, *span),
             Expr::Unary { op, expr, span } => {
                 let value = self.eval(expr)?;
+                if let Value::Labeled { .. } = value {
+                    return labeled_unary(*op, value, *span);
+                }
                 ops::unary(*op, value).map_err(|e| fail(e, *span))
             }
             Expr::Binary { op, lhs, rhs, span } => self.eval_binary(*op, lhs, rhs, *span),
@@ -2984,12 +3365,20 @@ impl<'a> Interpreter<'a> {
         if let Some(owner) = self.enum_named(base) {
             return self.variant(owner, field, Vec::new(), span);
         }
-        let value = self.eval(base)?;
-        if let Value::Record { name, fields } = &value {
+        let held = self.eval(base)?;
+        // What is taken from a labeled record carries the record's own labels too (M31).
+        let (value, labels) = match &held {
+            Value::Labeled { labels, value } => (&**value, Some(labels)),
+            plain => (plain, None),
+        };
+        if let Value::Record { name, fields } = value {
             return fields
                 .iter()
                 .find(|(f, _)| &**f == field)
-                .map(|(_, v)| v.clone())
+                .map(|(_, v)| match labels {
+                    Some(labels) => v.clone().labeled(labels),
+                    None => v.clone(),
+                })
                 .ok_or_else(|| {
                     fail(
                         EvalError::NoSuchField {
@@ -3001,9 +3390,9 @@ impl<'a> Interpreter<'a> {
                 });
         }
         // `found.x`, where `found` is `Some(point)`: the field of what is inside.
-        if repair::contents(&value).is_some() {
+        if repair::contents(value).is_some() {
             let needs = format!("`.{field}`");
-            return Err(Flow::Fail(self.wrapped(&value, base, needs, None, span)));
+            return Err(Flow::Fail(self.wrapped(value, base, needs, None, span)));
         }
         Err(fail(
             EvalError::NoSuchField {
@@ -3016,34 +3405,73 @@ impl<'a> Interpreter<'a> {
 
     fn eval_binary(&mut self, op: BinOp, lhs: &'a Expr, rhs: &'a Expr, span: Span) -> Flowing {
         if matches!(op, BinOp::And | BinOp::Or) {
-            // Short-circuit: the right side runs only when it decides the result.
-            let left = self.boolean(lhs, op)?;
+            // Short-circuit: the right side runs only when it decides the result. The
+            // result carries the labels of each side that was evaluated (M31).
+            let (left, mut labels) = self.boolean(lhs, op)?;
             if left == (op == BinOp::Or) {
-                return Ok(Value::bool(left));
+                return Ok(Value::bool(left).labeled(&labels));
             }
-            return Ok(Value::bool(self.boolean(rhs, op)?));
+            let (right, more) = self.boolean(rhs, op)?;
+            labels.add(&more);
+            return Ok(Value::bool(right).labeled(&labels));
         }
         let l = self.eval(lhs)?;
         let r = self.eval(rhs)?;
-        ops::binary(op, &l, &r).map_err(|e| {
-            // `m.get(k) + 1`: one side wraps the value the operator needed.
-            if matches!(e, EvalError::BadOperands { .. }) {
-                let wrapped = |v: &Value| repair::contents(v).is_some();
-                let needs = format!("`{}`", op.symbol());
-                if wrapped(&l) && !wrapped(&r) {
-                    return Flow::Fail(self.wrapped(&l, lhs, needs, repair::kind_of(&r), span));
-                }
-                if wrapped(&r) && !wrapped(&l) {
-                    return Flow::Fail(self.wrapped(&r, rhs, needs, repair::kind_of(&l), span));
-                }
-            }
-            fail(e, span)
-        })
+        if self.labels_on {
+            return self.labeled_binary(op, l, r, (lhs, rhs), span);
+        }
+        ops::binary(op, &l, &r).map_err(|e| self.binary_failed(e, op, [(&l, lhs), (&r, rhs)], span))
     }
 
-    fn boolean(&mut self, expr: &'a Expr, op: BinOp) -> Result<bool, Flow> {
-        match self.eval(expr)? {
-            Value::Bool { value } => Ok(value),
+    /// A binary operator with labels on (M31): it computes on the values beneath their
+    /// labels, and its result carries all of them. Two lists `++` joins keep each item's
+    /// own.
+    #[inline(never)]
+    fn labeled_binary(
+        &self,
+        op: BinOp,
+        l: Value,
+        r: Value,
+        (lhs, rhs): (&Expr, &Expr),
+        span: Span,
+    ) -> Flowing {
+        let (l, r, labels) = labels::operands(op == BinOp::Concat, l, r);
+        ops::binary(op, &l, &r)
+            .map(|v| v.labeled(&labels))
+            .map_err(|e| self.binary_failed(e, op, [(&l, lhs), (&r, rhs)], span))
+    }
+
+    /// Why a binary operator failed. `m.get(k) + 1`: one side wraps the value the operator
+    /// needed, and the repair takes it out.
+    fn binary_failed(
+        &self,
+        e: EvalError,
+        op: BinOp,
+        [(l, lhs), (r, rhs)]: [(&Value, &Expr); 2],
+        span: Span,
+    ) -> Flow {
+        if matches!(e, EvalError::BadOperands { .. }) {
+            let wrapped = |v: &Value| repair::contents(v).is_some();
+            let needs = format!("`{}`", op.symbol());
+            if wrapped(l) && !wrapped(r) {
+                return Flow::Fail(self.wrapped(l, lhs, needs, repair::kind_of(r), span));
+            }
+            if wrapped(r) && !wrapped(l) {
+                return Flow::Fail(self.wrapped(r, rhs, needs, repair::kind_of(l), span));
+            }
+        }
+        fail(e, span)
+    }
+
+    fn boolean(&mut self, expr: &'a Expr, op: BinOp) -> Result<(bool, labels::Labels), Flow> {
+        let value = match self.eval(expr)? {
+            Value::Bool { value } => return Ok((value, labels::Labels::default())),
+            labeled @ Value::Labeled { .. } => labeled,
+            value => value,
+        };
+        let (value, labels) = value.into_peeled();
+        match value {
+            Value::Bool { value } => Ok((value, labels)),
             v => Err(other(
                 format!(
                     "`{}` needs Bool operands, got {}",
@@ -3056,7 +3484,13 @@ impl<'a> Interpreter<'a> {
     }
 
     fn condition(&mut self, cond: &'a Expr) -> Result<bool, Flow> {
-        match self.eval(cond)? {
+        let value = match self.eval(cond)? {
+            Value::Bool { value } => return Ok(value),
+            // A branch taken on labeled data carries no label: no implicit flows (§11.3).
+            labeled @ Value::Labeled { .. } => labeled.into_peeled().0,
+            value => value,
+        };
+        match value {
             Value::Bool { value } => Ok(value),
             v => Err(other(
                 format!("a condition must be a Bool, got {}", v.type_name()),
@@ -3068,19 +3502,22 @@ impl<'a> Interpreter<'a> {
     /// `e?` — unwrap `Ok` / `Some`, or return the `Err` / `None` from the enclosing
     /// function (§9.7). Propagation is a return, so it runs no further code here.
     fn eval_try(&mut self, expr: &'a Expr, span: Span) -> Flowing {
-        let value = self.eval(expr)?;
+        let held = self.eval(expr)?;
+        // What `?` takes out of a labeled value carries its labels; what it returns is
+        // the value as it was (M31).
+        let (value, labels) = held.peeled();
         if let Value::Variant {
             owner,
             name,
             payload,
-        } = &value
+        } = value
         {
             match (&**owner, &**name) {
                 (value::RESULT, "Ok") | (value::OPTION, "Some") if payload.len() == 1 => {
-                    return Ok(payload[0].clone());
+                    return Ok(payload[0].clone().labeled(&labels));
                 }
                 (value::RESULT, "Err") | (value::OPTION, "None") => {
-                    return Err(Flow::Return(value));
+                    return Err(Flow::Return(held.clone()));
                 }
                 _ => {}
             }
@@ -3120,6 +3557,11 @@ impl<'a> Interpreter<'a> {
                 return Err(other(format!("`{name}` is missing field `{field}`"), span));
             };
             let (_, value) = given.swap_remove(index);
+            // A field declared with labels adds them to what is stored in it (M31).
+            let value = match self.declared_labels(name, field) {
+                Some(labels) => value.labeled(labels),
+                None => value,
+            };
             fields.push((Arc::from(field), value));
         }
         Ok(Value::Record {
@@ -3153,16 +3595,20 @@ impl<'a> Interpreter<'a> {
     }
 
     fn eval_for(&mut self, var: &str, iter: &'a Expr, body: &'a Block, span: Span) -> Flowing {
-        let collection = self.eval(iter)?;
-        let Some(items) = ops::iteration_items(&collection) else {
+        let held = self.eval(iter)?;
+        // Each item taken from a labeled collection carries its labels too (M31).
+        let (collection, labels) = held.peeled();
+        let Some(items) = ops::iteration_items(collection) else {
             return Err(other(
                 format!("cannot iterate over a {}", collection.type_name()),
                 span,
             ));
         };
         for item in items.iter() {
-            self.env
-                .push(Scope::from([(var.to_string(), item.clone())]));
+            self.env.push(Scope::from([(
+                var.to_string(),
+                item.clone().labeled(&labels),
+            )]));
             let result = self.eval_block(body);
             self.env.pop();
             match result {
@@ -3172,6 +3618,44 @@ impl<'a> Interpreter<'a> {
             }
         }
         Ok(Value::Unit)
+    }
+}
+
+/// A unary operator on a labeled value (M31): computed on the value beneath, and its
+/// result carries the labels.
+#[inline(never)]
+fn labeled_unary(op: wyrd_syntax::ast::UnOp, value: Value, span: Span) -> Flowing {
+    let (value, labels) = value.into_peeled();
+    ops::unary(op, value)
+        .map(|v| v.labeled(&labels))
+        .map_err(|e| fail(e, span))
+}
+
+/// What a capability operation is given (M31): the values, as a handler answering in
+/// the world's place receives them, and with labels on, the same beneath every label,
+/// with the labels they carry out of the run.
+struct Sent {
+    values: Vec<Value>,
+    plain: Option<(Vec<Value>, labels::Labels)>,
+}
+
+impl Sent {
+    fn new(values: Vec<Value>, labels_on: bool) -> Sent {
+        let plain = labels_on.then(|| labels::read(&values));
+        Sent { values, plain }
+    }
+
+    /// The values as the world is given them.
+    fn world(&self) -> &[Value] {
+        self.plain.as_ref().map_or(&self.values, |(plain, _)| plain)
+    }
+
+    /// The labels they carry.
+    fn labels(&self) -> labels::Labels {
+        self.plain
+            .as_ref()
+            .map(|(_, labels)| labels.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -3253,7 +3737,7 @@ fn place_path<'e>(target: &'e Expr, fields: &mut Vec<&'e str>) -> Option<&'e str
 /// The value `fields` names beneath `value`, without writing anything.
 fn field_ref<'v>(mut value: &'v Value, fields: &[&str]) -> Option<&'v Value> {
     for field in fields {
-        let Value::Record { fields, .. } = value else {
+        let Value::Record { fields, .. } = value.beneath() else {
             return None;
         };
         value = fields
@@ -3267,6 +3751,10 @@ fn field_ref<'v>(mut value: &'v Value, fields: &[&str]) -> Option<&'v Value> {
 /// The slot `fields` names beneath `slot`, copying any shared record on the way down.
 fn field_slot<'v>(mut slot: &'v mut Value, fields: &[&str]) -> Result<&'v mut Value, String> {
     for field in fields {
+        // A field of a labeled record is written beneath the record's labels, which stay.
+        if let Value::Labeled { value, .. } = slot {
+            slot = Arc::make_mut(value);
+        }
         let Value::Record { name, fields } = slot else {
             return Err(format!("{} has no field `{field}`", slot.type_name()));
         };

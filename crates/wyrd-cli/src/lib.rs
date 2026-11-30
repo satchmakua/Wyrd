@@ -82,7 +82,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); next: Phase 4 — Flow (data labels)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31); next: declassification (M32)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -485,6 +485,29 @@ pub struct RunArgs {
         conflicts_with_all = ["native", "component", "execute"]
     )]
     pub policy: Vec<String>,
+    /// Label what a source answers (§11.3, M31): `<label>=fs:<path>` for what is read
+    /// at or beneath a path, `<label>=net:<host>` for what a host answers,
+    /// `<label>=model:<provider>/<id>` for what a model answers, and
+    /// `<label>=env:<NAME>` for a variable's value. A value keeps its labels through
+    /// what the program computes, and an operation that would send it out of the run
+    /// where they are not cleared is refused. One label to a flag; repeatable. An
+    /// execution or a resumption is held to the labels it recorded.
+    #[arg(
+        long = "label",
+        value_name = "LABEL=PLACE",
+        conflicts_with_all = ["native", "compiled", "component", "execute"]
+    )]
+    pub label: Vec<String>,
+    /// Let data carrying a label leave the run for a place (M31): `<label>=fs:<path>`
+    /// for a write at or beneath a path, `<label>=net:<host>` for a request to a host,
+    /// and `<label>=model:<provider>/<id>` for a call to a model. Nothing is cleared by
+    /// default. One label to a flag; repeatable.
+    #[arg(
+        long = "clear",
+        value_name = "LABEL=PLACE",
+        conflicts_with_all = ["native", "compiled", "component", "execute"]
+    )]
+    pub clear: Vec<String>,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -521,7 +544,15 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         Ok(held) => held,
         Err(report) => return Ok((report, 1)),
     };
+    if !args.label.is_empty() || !args.clear.is_empty() {
+        let rules = wyrd_eval::labels::Rules::parse(&args.label, &args.clear)
+            .map_err(anyhow::Error::msg)?;
+        options.labels = Some(std::sync::Arc::new(rules));
+    }
     if args.compiled {
+        if declares_labels(&parse(&source).module) {
+            return Ok((labels_not_compiled(file, &options, "--compiled", json), 1));
+        }
         let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
         let report = native.report();
         options.compiled = Some((report.iter().filter(|f| f.native).count(), report.len()));
@@ -1805,6 +1836,8 @@ pub struct RunOptions<'a> {
     pub ledger: Option<LedgerAt>,
     /// The policies the run is held to (M29), if any.
     pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
+    /// The operator's labels and clearances (M31), if any.
+    pub labels: Option<std::sync::Arc<wyrd_eval::labels::Rules>>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1827,6 +1860,7 @@ impl<'a> RunOptions<'a> {
             durable: false,
             ledger: None,
             policies: None,
+            labels: None,
         }
     }
 
@@ -1899,6 +1933,12 @@ fn run_facts(
     if let Some(policies) = &options.policies {
         facts["policies"] = policy::notes_json(&policies.notes());
     }
+    if let Some(rules) = &options.labels {
+        facts["labels"] = serde_json::json!({
+            "labels": rules.sources_written(),
+            "clearances": rules.clearances_written(),
+        });
+    }
     match facts {
         serde_json::Value::Object(map) => map,
         _ => unreachable!("an object literal is an object"),
@@ -1937,6 +1977,7 @@ pub fn run_report(
             .compiled
             .map(|_| wyrd_native::tiered as wyrd_eval::Compile),
         policies: options.policies.clone(),
+        labels: options.labels.clone(),
         ..wyrd_eval::RunConfig::default()
     };
     // The ledger is beneath every other host, so it writes down what reached the world:
@@ -2267,9 +2308,12 @@ fn native_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         return Ok((checked, 1));
     }
     let parsed = parse(&source);
-    let native = wyrd_native::compile(&parsed.module).map_err(anyhow::Error::msg)?;
     let mut options = RunOptions::new(&args.entry);
     options.max_steps = args.max_steps;
+    if declares_labels(&parsed.module) {
+        return Ok((labels_not_compiled(file, &options, "--native", json), 1));
+    }
+    let native = wyrd_native::compile(&parsed.module).map_err(anyhow::Error::msg)?;
     let functions = native.report().len();
     let compiled = native.report().iter().filter(|f| f.native).count();
     if let Some(why) = native.why_not(&args.entry) {
@@ -2605,6 +2649,42 @@ fn refusal_report(
     out
 }
 
+/// What a flow refusal's repair says (M31): where data may go is the operator's call, as
+/// what a run may touch is.
+const FLOW_REPAIR: &str = "if this data may go there, clear it";
+
+/// Whether a module declares a labeled field (M31): its values carry labels, which
+/// compiled code does not.
+fn declares_labels(module: &Module) -> bool {
+    module.items.iter().any(|item| {
+        matches!(item, Item::Struct { fields, .. }
+            if fields.iter().any(|field| !field.labels.is_empty()))
+    })
+}
+
+/// The refusal of compiled code for a module whose values carry labels (M31).
+fn labels_not_compiled(file: &str, options: &RunOptions, flag: &str, json: bool) -> String {
+    let why = "the module declares labels, which compiled code does not carry: a run \
+               with labels is interpreted";
+    let repair = format!("run it on the interpreter: leave out `{flag}`");
+    if json {
+        let mut facts = run_facts(file, options, "refused");
+        facts.insert(
+            "refusals".into(),
+            serde_json::json!([{
+                "code": codes::NOT_COMPILED,
+                "message": why,
+                "repair": { "description": repair, "flag": flag },
+            }]),
+        );
+        return serde_json::Value::Object(facts).to_string();
+    }
+    format!(
+        "not run compiled:\nerror[{}]: {why}\n  repair: {repair}\n",
+        codes::NOT_COMPILED
+    )
+}
+
 /// The report for a run that failed at runtime.
 fn runtime_error_report(
     path: &str,
@@ -2668,6 +2748,15 @@ fn failure_report(
                     "flag": flag,
                 }),
             );
+        } else if let Some(flow) = &err.flow {
+            facts.insert("flow".into(), serde_json::json!(flow));
+            facts.insert(
+                "repair".into(),
+                serde_json::json!({
+                    "description": FLOW_REPAIR,
+                    "flag": flow.clear,
+                }),
+            );
         }
         return serde_json::Value::Object(facts).to_string();
     }
@@ -2689,6 +2778,8 @@ fn failure_report(
             out,
             "  repair: if the program should be allowed this, grant it: `{flag}`"
         );
+    } else if let Some(flow) = &err.flow {
+        let _ = writeln!(out, "  repair: {FLOW_REPAIR}: `{}`", flow.clear);
     }
     if err.step_limit {
         let _ = writeln!(

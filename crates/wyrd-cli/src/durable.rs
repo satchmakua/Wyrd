@@ -364,6 +364,7 @@ fn resume(
     options.principal = config.principal.clone();
     options.credentials.clone_from(&header.credentials);
     options.policies.clone_from(&config.policies);
+    options.labels.clone_from(&config.labels);
     options.record = Some(path.into());
     options.durable = true;
     if compiled {

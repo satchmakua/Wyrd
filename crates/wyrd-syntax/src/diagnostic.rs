@@ -248,6 +248,13 @@ pub mod codes {
     pub const POLICY_REFUSES_EFFECT: &str = "W7004";
     /// An admission a policy refuses: nothing is written to the store.
     pub const POLICY_REFUSES_ADMISSION: &str = "W7005";
+
+    // --- Flow (M31, ADR-0036): met only where values carry labels ---
+
+    /// An operation about to send data out of a run (`Fs.write`, a `Net` request, a
+    /// model call) whose data carries a label nothing clears for where it would go.
+    /// Nothing is sent. The repair is the operator's `--clear` flag.
+    pub const FLOW_REFUSED: &str = "W8001";
 }
 
 /// How serious a diagnostic is.

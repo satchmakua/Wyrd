@@ -41,6 +41,8 @@ fn config(grants: &[&str]) -> SessionConfig {
 fn recording(dir: &Path, grants: &[&str]) -> Recording {
     Recording {
         policies: Vec::new(),
+        labels: Vec::new(),
+        clearances: Vec::new(),
         durable: false,
         wyrd: "test".to_string(),
         recorded_at_ms: 0,

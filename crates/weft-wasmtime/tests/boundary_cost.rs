@@ -112,6 +112,8 @@ impl Workload {
     fn recording(&self, root: &Path) -> Option<Recording> {
         self.recorded.then(|| Recording {
             policies: Vec::new(),
+            labels: Vec::new(),
+            clearances: Vec::new(),
             wyrd: "bench".to_string(),
             recorded_at_ms: 0,
             program_path: "bench.wy".to_string(),

@@ -292,6 +292,7 @@ pub fn execute_report(
     options.principal = config.principal.clone();
     options.credentials.clone_from(&header.credentials);
     options.policies.clone_from(&config.policies);
+    options.labels.clone_from(&config.labels);
     if let Some(first) = wyrd_eval::ungranted(&parsed.module, &header.entry, &config.grants).first()
     {
         let reason = format!(

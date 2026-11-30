@@ -88,6 +88,15 @@ pub fn run_config(journal: &Journal) -> Result<RunConfig, String> {
             wyrd_check::policy::Policies::from_notes(&header.policies)?,
         ))
     };
+    // And to the labels and clearances it was recorded under (M31).
+    let labels = if header.labels.is_empty() && header.clearances.is_empty() {
+        None
+    } else {
+        Some(std::sync::Arc::new(wyrd_eval::labels::Rules::parse(
+            &header.labels,
+            &header.clearances,
+        )?))
+    };
     Ok(RunConfig {
         seed: header.seed,
         clock_start_ms: header.clock.start_ms,
@@ -97,19 +106,23 @@ pub fn run_config(journal: &Journal) -> Result<RunConfig, String> {
         real_clock: header.clock.real,
         principal,
         policies,
+        labels,
         ..RunConfig::default()
     })
 }
 
 /// Whether a call was made with the provenance it was recorded with: the same
-/// operation, target, authority, and actor, and the same principal where the record
-/// names one (a journal recorded before principals were has none to compare).
+/// operation, target, authority, and actor, the same principal where the record names
+/// one (a journal recorded before principals were has none to compare), and the same
+/// labels sent and answered with (M31; none, in a record made before labels).
 fn same_provenance(recorded: &Provenance, now: &Provenance) -> bool {
     recorded.operation == now.operation
         && recorded.target == now.target
         && recorded.authority == now.authority
         && recorded.actor == now.actor
         && (recorded.principal.is_empty() || recorded.principal == now.principal)
+        && recorded.labels_in == now.labels_in
+        && recorded.labels_out == now.labels_out
 }
 
 impl<'j> Replay<'j> {

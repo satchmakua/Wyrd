@@ -2426,9 +2426,210 @@ T0, the cheap tier that is always on, and G3 is measured against it.
   what came through `wyrd admit`; an audit judges the grants and policies it is given,
   not every deployment; the gate's corpus is this repository's.
 
+## Phase 4 — Flow
+
+Gate to exit (§17): *label overhead within budget with labels off and on; erasure design
+reviewed by counsel.* G5 (§18) gives the budget: near zero with labels off, bounded and
+published with labels on. Phase 4 delivers the labels layer (runtime taint, enforcement at
+the sinks, advisory static checks, declassification) and, for the journal, signing,
+crypto-shredding, and keyed payload hashing.
+
+Labels stay out of the metatheory (§10.3), and what they defend against is fixed before
+anything is built (§11.3): *labels defend against mistakes and policy drift, the agent
+that helpfully forwards customer data to a third-party endpoint, not against a malicious
+implementation. The property is explicit secrecy, not noninterference.* No milestone adds
+an implicit-flow analysis, a covert-channel defense, or a soundness claim, and no report
+says it has one.
+
+The phase opens with the half that is enforced: labels carried on values as a run
+computes, and held at the sinks, the brokered operations through which data leaves a
+run. Declassification and the static checks are about values that already carry labels,
+so they follow. The journal's half (keyed hashing, erasure, signing) has to know which
+payloads carry labels, so it comes after them.
+
+- [x] **M31 — Labels on values, held at the sinks** (§11.3, §13.4; 2026-11-29).
+  - **Where labels come from.**
+    - A struct field declared `@ {internal}`, as the north-star example writes `name`
+      (§9.9), adds `internal` to whatever is stored in it, by a struct literal or by an
+      assignment to the field.
+    - The operator labels a source: `--label private=net:api.github.com` labels what
+      that host answers. `fs:<path>` (a file, or a directory and what is beneath it, by
+      its real path), `model:<provider>/<id>`, and `env:<NAME>` name the others. One
+      label to a flag; repeat it for more.
+  - **How they move.** A labeled value carries a set of label names, and labels join by
+    union.
+    - Computing carries them: an operator, or a prelude method or function that reads
+      its inputs, gives a result carrying every label its inputs carried, the labels
+      inside a container it reads included. That is the conservative join §12.2 gives a
+      foreign function, and the prelude is native code.
+    - Moving keeps them: a list, a map, a record, or a variant holds each value with its
+      own labels. What is taken out, by index, key, field, pattern, `?`, or loop, also
+      carries the labels of what held it and of the index or key it was taken by. The
+      prelude methods that only move values (`get`, `first`, `last`, `slice`, `take`,
+      `skip`, `reversed`, `push`, `insert`, `set`, `extend`, `pop`, `remove`, `keys`,
+      `values`, `entries`, `unwrap`, `unwrap_or`, `ok`, `err`) keep to this. The ones
+      that read only a container's shape (`len`, `is_empty`, a map's `contains`,
+      `is_some` and its kind) carry only the container's own labels.
+    - A map key holds no labels of its own: a labeled key's go to the map.
+    - What a `Net` request and a model call answer carries every label of what was
+      sent, besides the source's: a service's answer can hold what it was given.
+  - **Where they are held.** An operation that sends data out of the run is a sink:
+    `Fs.write`, every request `Net` makes (each redirect as well), and a model call.
+    Each label on what it is given (the path, the URL, the body and headers, the prompt
+    and system text) has to be cleared for where it goes, with `--clear internal=fs:out`,
+    `net:<host>`, or `model:<provider>/<id>`. Otherwise the run stops with `W8001`
+    before anything is sent, and the repair is the `--clear` flag that would allow it.
+    Nothing is cleared by default. A handler that answers in the world's place is not a
+    sink. A capability's narrowing and budget are authority, not data: what they are
+    made from is read beneath its labels.
+  - **What does not move them.** Control flow: a branch taken on labeled data, a loop's
+    count, the arm a `match` chose. The run's own output, its value and what it prints,
+    goes to the operator and is not held. Its value shows its labels
+    (`"Portland" @ {internal}`, and `labels` beside a value in `--json`); what it prints
+    is the text alone.
+  - **Off unless asked for.** Labels are on for a run whose module declares a labeled
+    field or whose operator labels a source. Off, an operation pays a test of the value
+    or of one flag. Compiled code does not carry labels: with labels on a tiered run
+    interprets everything, and `--native` and `--compiled` refuse a module that declares
+    one (`W4001`, whose repair is to leave the flag out).
+  - **The record.** Each event says which labels were sent (`labels_in`) and which its
+    answer was given (`labels_out`), in the journal and in the ledger, and says nothing
+    when there are none (§13.4). The journal's header holds the operator's labels and
+    clearances, and replay, execute, and resume hold a run to them; replay compares an
+    event's labels as it compares its authority. Each `fs:` path the rules name is
+    resolved when the run starts, as a granted path is. `wyrd journal show` prints the
+    rules, and each event's labels.
+  - `--label` and `--clear` conflict with `--native`, `--compiled`, `--component`, and
+    `--execute`, which takes the preview's. A malformed one is refused as a malformed
+    `--grant` is.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/labels.rs`, 9):
+    - The north-star's precision: `Site`'s ids are written to a file nothing clears, and
+      its names are refused there (`W8001`, the `flow` in `--json`, the `--clear`
+      repair). Given the repair, both are written, and the value shows `@ {internal}`.
+    - Twenty-three values computed from a secret, each in its own way, carry its label
+      or do not, as the rules say: operators, a method and a function that read, a
+      list holding it read whole, methods that move (`first`, `get`, `push`) and one
+      that reads a shape (`len`), `map` and `filter`, a loop's explicit value, a
+      pattern, `?`, a key, a position, a sort, and `to_str`.
+    - Each source labels what it answers: `fs:`, `env:`, and `net:`.
+    - Each sink. A POST of labeled data, a GET with it in the URL, and a model asked it
+      are each refused before the server sees anything. Cleared, the POST is sent and
+      its answer carries the label. A redirect to a host that is not cleared is refused
+      at the second hop. A model cleared for it is asked, and its answer carries the
+      label.
+    - A handler answering in the world's place is given the labeled value, and is not a
+      sink.
+    - A capability narrowed with a labeled host is narrowed all the same.
+    - A recording with labels replays, and `journal show` prints its rules and each
+      event's labels. A preview without the clearance stops at the first write and
+      writes nothing; one with it executes under its own rules, and an execution cannot
+      be given rules of its own.
+    - The ledger records what was sent. A run without labels has none of the new fields
+      in its journal or its ledger.
+    - `--native` and `--compiled` refuse a labeled module (`W4001`); a malformed flag,
+      and `env:` as somewhere to send data, are refused.
+  - Unit tests in `labels.rs` (7): sets, wrapping once, taking off only what holds a
+    label, rules and places, matching a path by where it really is, and the move table,
+    each of whose rows is a prelude method.
+  - Five deliberate breaks each fail a test: reading that drops labels (six tests fail),
+    every flow cleared (three), a pattern that drops what held it (one), every method
+    taken to read (one), and a record that never hears the labels (two).
+  - No diagnostic changed. The sixth G1 journal replays (622 interactions, interpreted
+    and compiled), WyrdBench converges 87/87 with 88/88 repairs, the ten published
+    planner journals replay, and the flagship's transcript is as it was.
+  - **G5.** Release builds, this one against one from before this milestone, 20 rounds
+    in one sitting with the arms alternating, each a process's wall time. The baseline
+    against itself: −0.1%.
+    - Labels off: `fib(28)` +2.1% (medians 558 and 560 ms), plumbing over 300,000
+      records +0.8%, a word count over a 1.4 MB file +0.4%.
+    - Labels on: the plumbing with one field labeled +27.7%; the word count with the
+      file labeled, so every word carries it, +34.9%.
+
+    A first build cost `fib` +7.0% with labels off, so the operators, conditions, and
+    field reads were changed to run as they did, with the labeled case out of line.
+  - `cargo test --all`: 790 passed, 0 failed, 7 ignored; clippy clean (host and
+    wasm32); fmt clean.
+
+  **How it is built** ([ADR-0036](docs/adr/0036-labels-on-values.md)):
+  - `crates/wyrd-eval/src/labels.rs`: `Labels`; `Value::{labeled, peeled,
+    into_peeled, beneath}`; `read` and `within`, the walk that takes labels off what an
+    operation reads and copies only what held one; `operands`; `mutate`; `Treats` and
+    the `MOVES` table; `Place`, `Rule`, `Rules`, `Here`, and `Held`.
+  - `value.rs`: `Value::Labeled`, its `--json` shape, and `shown()`;
+    `EvalError::FlowRefused` (`W8001`) and `FlowRefusal`.
+  - `lib.rs`: `RunConfig.labels`; the interpreter's `labels_on`, `field_labels`,
+    `held`, `flowing`, and `told`; the labeled cases of operators (`labeled_binary`,
+    `labeled_unary`), fields, `?`, loops, patterns (`ops::matches`), methods
+    (`labeled_method`, `higher_order`), prelude functions (`builtin`), assignment
+    (`declared_at`), and ambient operations; the sinks (`flow`, `answering`, `hop`,
+    `retell`, `hold_labels`, `Sent`); arguments that govern a capability
+    (`eval_plain`); compiled code left out with labels on.
+  - `host.rs`: `Provenance.labels_in` and `labels_out`. `outcome.rs`: `Failure.flow`.
+  - `weft-journal`: `Header.labels` and `clearances`, `Recording`, `run_config`,
+    `same_provenance`, `describe_provenance`.
+  - `wyrd-cli`: `--label` and `--clear`, `RunOptions.labels`, the refusal's report,
+    `labels_not_compiled`, and `journal show`.
+  - `examples/labels.wy`, with `examples/data/sites.txt`.
+
+  **What it is not:**
+  - No declassification (M32): what is labeled stays labeled, and a clearance is the
+    only way out of a run.
+  - No static check (M33): a flow is refused when the run reaches the sink. A preview
+    finds it before any act.
+  - Explicit flows only: no implicit flows, covert channels, or noninterference (§11.3).
+  - Labels are sets of names, with no order among them, and any name is a label.
+  - The run's own output is shown, not held.
+  - Not in compiled code, sessions, or the SDK. Inside the component a module's declared
+    labels are carried, but the operator's flags cannot be given.
+  - A policy cannot name a flow (M34).
+  - The journal holds labeled payloads in the clear, and the ledger hashes them unkeyed
+    (M35).
+
+- [ ] **M32 — Declassification.** `declassify(value, to: {internal}, using: d, reason:
+  "aggregate, k>=50")` from `std.labels`, as §11.3 writes it: the result carries only
+  the labels in `to`. It needs a `Declassify` capability, granted by the operator with
+  the labels it may remove (`--grant declassify=pii`) and narrowed like any other. Each
+  declassification is an act of the run, journaled and ledgered with its reason, the
+  labels it removed, and the principal that made it, and listed by `journal show` and
+  `wyrd why`. The north-star's `use std.labels.{declassify}` resolves to it. A refusal
+  at a sink gains a second repair where the program holds a `Declassify` that covers
+  it.
+
+- [ ] **M33 — Labels at declared boundaries.** A signature may bound the labels a
+  parameter accepts and its result gives. The checker reports a value whose declared
+  labels pass a bound as an advisory diagnostic, never a soundness claim (§11.3): only
+  declared labels are seen statically, and a source's are not. `wyrd audit` shows a
+  module's labeled fields and bounds and, under the flags given, the sinks they can
+  reach. Only code that writes labels can meet the new diagnostics, so no G1
+  measurement is needed, and the sixth journal is replayed to show it.
+
+- [ ] **M34 — Flows in policy.** M29's rules gain `deny flow`, over the labels data
+  carries and the sink it is given to (§11.4's `NoPrivateDataToRemoteModels`), held at
+  every sink beside the clearances and recorded with the run's policies. `wyrd audit`
+  shows what each flow rule bears on.
+
+- [ ] **M35 — Keyed hashes and erasure.** The ledger refers to a labeled payload by a
+  keyed hash, so the hash of a short value cannot be reversed by trying (§13.4). The
+  journal stores labeled payloads encrypted, under a key kept outside it. `wyrd journal
+  shred` destroys the key and appends a tombstone saying what was redacted, when, by
+  whom, and under what authority. The record's shape and chain still verify, and a
+  replay stops at the first payload it cannot read, saying so. Keeping the hash of
+  erased data is not called erasure.
+
+- [ ] **M36 — Signed journals.** A runtime instance key signs each segment of a journal
+  and a ledger, and `wyrd journal verify` checks the signatures. The custody of the key,
+  its rotation, and the threat model it leaves (an operator who controls the runtime can
+  rewrite history that nothing outside it anchors) are written down. Anchoring to a
+  transparency log is not in this phase.
+
+- [ ] **M37 — The gate.** G5: label overhead with labels off against the build before
+  M31, and with labels on, measured on Reeve's workload as G3 was, and published. The
+  erasure design written up for review. A review by counsel is not something a build can
+  do: until it is done the gate is not met, and the roadmap says so.
+
 ## Later phases (see foundational design §17 for the full table)
-- **Phase 4 — Flow.** Labels (runtime taint, sink enforcement, advisory static,
-  declassification); journal signing, crypto-shredding, keyed payload hashing.
 - **Phase 5 — Solver.** SMT discharge for arithmetic-shallow obligations.
 - **Phase 6 — Tensors.** Symbolic shapes + linear solver, `dyn` boundaries, CPU
   backend, DLPack, StableHLO/ONNX.

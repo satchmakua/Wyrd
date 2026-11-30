@@ -91,6 +91,14 @@ pub enum Value {
         id: usize,
         name: Arc<str>,
     },
+    /// A value carrying **labels** (§11.3, M31, ADR-0036), names for what kind of data
+    /// it is: `internal`, `pii`. Only a labeled value is wrapped, and never twice. An
+    /// operation peels the wrapper, computes on the value beneath, and labels its
+    /// result (see [`crate::labels`]).
+    Labeled {
+        labels: crate::labels::Labels,
+        value: Arc<Value>,
+    },
 }
 
 /// A map key: the values with a total order that is stable across runs.
@@ -228,6 +236,7 @@ impl Value {
             Value::Capability { .. } => "Capability",
             Value::Principal { .. } => "Principal",
             Value::Actor { .. } => "Actor",
+            Value::Labeled { value, .. } => value.type_name(),
         }
     }
 
@@ -238,15 +247,30 @@ impl Value {
         struct Written<'v>(&'v Value);
         impl fmt::Display for Written<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.render(f, true)
+                self.0.render(f, true, false)
             }
         }
         Written(self).to_string()
     }
 
+    /// The value as a run's report shows it: as it prints, with the labels on each part
+    /// written after it (`"Portland" @ {internal}`, M31). A value without labels shows
+    /// exactly as it prints.
+    #[must_use]
+    pub fn shown(&self) -> String {
+        struct Shown<'v>(&'v Value);
+        impl fmt::Display for Shown<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.render(f, false, true)
+            }
+        }
+        Shown(self).to_string()
+    }
+
     /// Render for display. A string is shown raw at the top level and quoted inside a
-    /// collection, so `[1, "1"]` stays unambiguous.
-    fn render(&self, f: &mut fmt::Formatter<'_>, nested: bool) -> fmt::Result {
+    /// collection, so `[1, "1"]` stays unambiguous. Labels are shown only when `labels`
+    /// asks for them: printing a value is not where its labels go.
+    fn render(&self, f: &mut fmt::Formatter<'_>, nested: bool, labels: bool) -> fmt::Result {
         match self {
             Value::Unit => f.write_str("()"),
             Value::Bool { value } => write!(f, "{value}"),
@@ -260,7 +284,7 @@ impl Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    item.render(f, true)?;
+                    item.render(f, true, labels)?;
                 }
                 f.write_str("]")
             }
@@ -270,9 +294,9 @@ impl Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    key.to_value().render(f, true)?;
+                    key.to_value().render(f, true, labels)?;
                     f.write_str(": ")?;
-                    value.render(f, true)?;
+                    value.render(f, true, labels)?;
                 }
                 f.write_str("}")
             }
@@ -281,7 +305,7 @@ impl Value {
                 for (i, (field, value)) in fields.iter().enumerate() {
                     f.write_str(if i == 0 { " " } else { ", " })?;
                     write!(f, "{field}: ")?;
-                    value.render(f, true)?;
+                    value.render(f, true, labels)?;
                 }
                 f.write_str(if fields.is_empty() { "}" } else { " }" })
             }
@@ -302,7 +326,7 @@ impl Value {
                         if i > 0 {
                             f.write_str(", ")?;
                         }
-                        item.render(f, true)?;
+                        item.render(f, true, labels)?;
                     }
                     f.write_str(")")?;
                 }
@@ -314,6 +338,11 @@ impl Value {
             // The chain is how a person reads a principal: `human:satchel/agent:bot`.
             Value::Principal { principal } => write!(f, "{principal}"),
             Value::Actor { name, .. } => write!(f, "<actor {name}>"),
+            Value::Labeled { labels: on, value } if labels => {
+                value.render(f, true, true)?;
+                write!(f, " @ {on}")
+            }
+            Value::Labeled { value, .. } => value.render(f, nested, false),
         }
     }
 }
@@ -344,7 +373,7 @@ fn write_quoted(f: &mut fmt::Formatter<'_>, value: &str) -> fmt::Result {
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.render(f, false)
+        self.render(f, false, false)
     }
 }
 
@@ -354,6 +383,14 @@ impl fmt::Display for Value {
 impl Serialize for Value {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
+        self.entries(&mut map)?;
+        map.end()
+    }
+}
+
+impl Value {
+    /// The entries of the value's `--json` shape.
+    fn entries<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
         match self {
             Value::Unit => map.serialize_entry("kind", "unit")?,
             Value::Bool { value } => {
@@ -419,8 +456,14 @@ impl Serialize for Value {
                 map.serialize_entry("name", &**name)?;
                 map.serialize_entry("id", id)?;
             }
+            // The shape of the value beneath, with its labels beside it (M31): a consumer
+            // that reads only `kind` reads it as it would the value without them.
+            Value::Labeled { labels, value } => {
+                value.entries(map)?;
+                map.serialize_entry("labels", labels)?;
+            }
         }
-        map.end()
+        Ok(())
     }
 }
 
@@ -456,6 +499,43 @@ impl Serialize for Fields<'_> {
             map.serialize_entry(&**name, value)?;
         }
         map.end()
+    }
+}
+
+/// What a run was stopped from sending, and where (M31): boxed in [`EvalError`], which
+/// every failure carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowRefusal {
+    /// The operation: `Fs.write`, `Net.post`, `Model.complete`.
+    pub operation: String,
+    /// The labels that nothing clears for the place, in order.
+    pub labels: Vec<String>,
+    /// Where the data would have gone, as a `--clear` names it: `net:example.com`.
+    pub place: String,
+}
+
+impl FlowRefusal {
+    /// The flags that would let it go: a `--clear` for each label.
+    #[must_use]
+    pub fn clear_flags(&self) -> String {
+        self.labels
+            .iter()
+            .map(|label| format!("--clear {label}={}", self.place))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn labels_written(&self) -> String {
+        let names: Vec<String> = self.labels.iter().map(|l| format!("`{l}`")).collect();
+        names.join(", ")
+    }
+
+    fn them(&self) -> &'static str {
+        if self.labels.len() == 1 {
+            "it"
+        } else {
+            "them"
+        }
     }
 }
 
@@ -498,6 +578,14 @@ pub enum EvalError {
         .0.policy, .0.hash, .0.effect, .0.principal, .0.rule
     )]
     PolicyRefused(Box<PolicyRefusal>),
+    /// Data a run was about to send out of it carries a label nothing clears for where
+    /// it would go (M31, ADR-0036). Nothing was sent. The repair is the operator's
+    /// `--clear`, which only they can decide to give.
+    #[error(
+        "`{}` would send data labeled {} to `{}`, and no clearance lets {} go there",
+        .0.operation, .0.labels_written(), .0.place, .0.them()
+    )]
+    FlowRefused(Box<FlowRefusal>),
     #[error("`{name}` expects {expected} argument(s), got {got}")]
     Arity {
         name: String,
@@ -743,6 +831,7 @@ impl EvalError {
             EvalError::Escalated { .. } => codes::ACTOR_FAILED,
             EvalError::Hole { .. } => codes::REACHED_HOLE,
             EvalError::PolicyRefused(_) => codes::POLICY_REFUSES_EFFECT,
+            EvalError::FlowRefused(_) => codes::FLOW_REFUSED,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)
             | EvalError::EffectOutsideRow { .. }

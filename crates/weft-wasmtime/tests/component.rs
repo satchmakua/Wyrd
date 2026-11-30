@@ -103,6 +103,8 @@ const FILES: &str = "module m\nfn main(fs: Fs) -> Int uses { io.fs.read, io.fs.w
 fn recording(source: &str, dir: &Path, grants: &[&str]) -> Recording {
     Recording {
         policies: Vec::new(),
+        labels: Vec::new(),
+        clearances: Vec::new(),
         wyrd: "test".to_string(),
         recorded_at_ms: 0,
         program_path: "prog.wy".to_string(),

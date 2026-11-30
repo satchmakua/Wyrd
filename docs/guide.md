@@ -73,6 +73,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
+| `cargo run --bin wyrd -- run <file> --label <l>=<place> --clear <l>=<place>` | Label what a source answers, and say where labeled data may go: a value keeps its labels through what the program computes, and an operation that would send it where they are not cleared is refused before anything is sent (`W8001`, with the `--clear` that would allow it) |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
 | `cargo run --bin wyrd -- run <file> --compiled` | Run with the module's functions compiled: they run as native code when called, and what they do not do themselves, every effect included, they ask the interpreter for — the same run, the same journal (`replay --compiled` too); the report says how many native calls were made, how many times compiled code called back, and how many calls it handed back |
@@ -100,7 +101,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (737 passing) |
+| `cargo test --all` | Run the tests (790 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -295,6 +296,84 @@ execution, and a resumption are held to the recorded policies, and a journal wit
 policy has no `policies` field at all. A policy can only refuse, never grant. A denied
 effect, a principal, and an admission carry no machine-applicable repair: the remedy is
 a change to the code or to the policy, which is a person's call.
+
+### Labels: what data may go where
+
+A grant says where a run may reach. A label says what a value is, and so where it may go
+([ADR-0036](../docs/adr/0036-labels-on-values.md), §11.3). A struct field declares one,
+as the north-star example does:
+
+```wyrd
+struct Site { id: Str, name: Str @ {internal} }
+```
+
+Whatever is stored in `name` carries `internal`, and so does everything computed from
+it: `site.name.upper()`, `"Site: " ++ site.name`, a list of names once it is joined into
+text. The `id` carries nothing, so a program can send a site's id where its name may not
+go.
+
+The operator labels sources, and says where labeled data may go:
+
+- `--label <label>=<place>`: what the place answers carries the label. A place is
+  `fs:<path>` (a file, or a directory and everything beneath it, by its real path),
+  `net:<host>`, `model:<provider>/<id>`, or `env:<NAME>`.
+- `--clear <label>=<place>`: data carrying the label may be sent there: `fs:<path>`,
+  `net:<host>`, or `model:<provider>/<id>`. Nothing is cleared by default.
+
+One label to a flag; repeat the flag for more. An operation that sends data out of the
+run is held to the clearances before anything is sent: `Fs.write`, every request `Net`
+makes (a redirect is a new request, held again), and a model call. Everything it is
+given counts: the path, the URL, the body and headers, the prompt and the system text.
+
+```text
+$ wyrd run examples/labels.wy --grant fs.read=examples/data --grant fs.write=out
+
+runtime error[W8001]: `Fs.write` would send data labeled `internal` to `fs:out/site-names.txt`, and no clearance lets it go there
+  --> 37:5
+  repair: if this data may go there, clear it: `--clear internal=fs:out/site-names.txt`
+```
+
+The ids were written and the names were not. Given the repair, the run writes both, and
+its value shows what it carries: `main -> "Portland\nSeattle\nBoise\n" @ {internal}`.
+In `--json`, a labeled value has `labels` beside its `kind`, and a refusal has a `flow`
+naming the operation, the labels, the place, and the flags that would clear it.
+
+How labels move:
+
+- **Computing carries them.** An operator, or a prelude method or function that reads
+  what it is given, gives a result carrying every label it was given, the labels inside
+  a list or a record it reads included.
+- **Moving keeps them.** A list, a map, a record, or a variant holds each value with its
+  own labels. What is taken out, by an index, a key, a field, a pattern, `?`, or a `for`
+  loop, also carries the labels of what held it. The prelude methods that only move
+  values (`get`, `first`, `slice`, `push`, `unwrap`, and the rest) or read only a shape
+  (`len`, `is_empty`) leave each value's labels as they were.
+- **A map key holds no labels:** a labeled key's labels go to the map.
+- **What a service answers** carries the labels of what it was sent, as well as the
+  ones the operator put on the service.
+- **Control flow carries none.** The branch an `if` takes, the arm a `match` chooses,
+  how often a loop runs: labels follow explicit flows only, and nothing claims
+  noninterference.
+
+A handler that answers an operation in the world's place is not a sink, because nothing
+leaves the run. A preview is held at the same point, so a refused flow stops it before
+any act. The run's own output, its value and what it prints, goes to the operator and is
+not held.
+
+On the record, each event says what it sent and what its answer carries (`journal show`
+prints `Fs.write `out/site-names.txt` … sending {internal}`; the journal and the ledger
+hold `labels_in` and `labels_out`), and the header holds the operator's labels and
+clearances, so replay, execute, and resume hold the run to them. A run without labels
+records exactly what it did before. Labels are on for a run whose module declares a
+labeled field or whose operator labels a source; with them off, an operation tests one
+flag. Compiled code does not carry labels: `--native` and `--compiled` refuse a module
+that declares them (`W4001`), and `--label` and `--clear` cannot be given with
+`--native`, `--compiled`, `--component`, or `--execute`.
+
+What it is not, yet: no declassification, so a clearance is the only way out of a run;
+no static check, so a flow is found when the run reaches the sink, or by a preview; no
+policy rule about flows; and the journal keeps a labeled payload in the clear, which the
+ledger hashes unkeyed.
 
 ### Asking a model
 

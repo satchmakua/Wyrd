@@ -68,6 +68,11 @@ pub struct Recording {
     /// The policies the run is held to (M29), as the header names them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<wyrd_check::policy::Note>,
+    /// The operator's labels and clearances (M31), as their flags wrote them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clearances: Vec<String>,
 }
 
 /// What a finished recording holds.
@@ -291,6 +296,8 @@ impl<H: Host, W: Write> Recorder<H, W> {
             durable: recording.durable,
             ledger,
             policies: recording.policies,
+            labels: recording.labels,
+            clearances: recording.clearances,
         })))?;
         // A ledger's header waits with what follows it, until something reaches past
         // the run or the run ends.

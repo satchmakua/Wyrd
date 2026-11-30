@@ -157,6 +157,7 @@ fn supervised(error: &EvalError) -> bool {
             | EvalError::PrincipalRefused(_)
             | EvalError::EffectOutsideRow { .. }
             | EvalError::PolicyRefused(_)
+            | EvalError::FlowRefused(_)
             | EvalError::Halted(_)
     )
 }
@@ -252,11 +253,17 @@ impl Interpreter<'_> {
     /// `.status`, reached as the `spawn` effect's default handler.
     pub(crate) fn actor_op(&mut self, path: &str, args: &[Value], span: Span) -> Flowing {
         match (path, args) {
-            ("Actor.spawn", [name, behavior, initial, policy]) => {
-                self.spawn(name, behavior, initial, policy, span)
-            }
+            // A handle, a name, a behavior, and a policy are taken beneath their labels;
+            // a message and a state are moved as they are (M31).
+            ("Actor.spawn", [name, behavior, initial, policy]) => self.spawn(
+                name.beneath(),
+                behavior.beneath(),
+                initial,
+                policy.beneath(),
+                span,
+            ),
             ("Actor.send", [actor, message]) => {
-                let id = self.actor_of(actor, path, span)?;
+                let id = self.actor_of(actor.beneath(), path, span)?;
                 if self.scheduler.actors[id].status == Status::Running {
                     self.scheduler.queue.push_back((id, message.clone()));
                 } else {
@@ -266,11 +273,11 @@ impl Interpreter<'_> {
             }
             ("Actor.run", []) => self.run_actors(span),
             ("Actor.state", [actor]) => {
-                let id = self.actor_of(actor, path, span)?;
+                let id = self.actor_of(actor.beneath(), path, span)?;
                 Ok(self.scheduler.actors[id].state.clone())
             }
             ("Actor.status", [actor]) => {
-                let id = self.actor_of(actor, path, span)?;
+                let id = self.actor_of(actor.beneath(), path, span)?;
                 Ok(Value::str(self.scheduler.actors[id].status.name()))
             }
             _ => Err(fail(

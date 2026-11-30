@@ -110,6 +110,8 @@ pub fn session_command<R: BufRead, W: Write>(
     let file = std::fs::File::create(path).with_context(|| format!("creating {path}"))?;
     let recording = Recording {
         policies: Vec::new(),
+        labels: Vec::new(),
+        clearances: Vec::new(),
         durable: false,
         wyrd: VERSION.to_string(),
         recorded_at_ms: SystemTime::now()

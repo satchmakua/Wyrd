@@ -69,6 +69,14 @@ pub struct Provenance {
     /// that ran after the last operation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ran: Vec<String>,
+    /// The labels on what the operation sent out of the run (§13.4, M31). Empty when it
+    /// sent nothing labeled, and in a record made before labels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels_in: Vec<String>,
+    /// The labels its answer was given: those of what it was sent, and those the
+    /// operator put on where it answered from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels_out: Vec<String>,
 }
 
 /// One HTTP request, to be made as written: no redirects followed, nothing added but

@@ -168,6 +168,18 @@ pub fn is_binding_name(name: &str) -> bool {
 /// Match `value` against `pattern`, pushing any bindings onto `out`.
 #[must_use]
 pub fn matches(pattern: &Pattern, value: &Value, out: &mut Vec<(String, Value)>) -> bool {
+    // A labeled value matches as the value beneath it does, and what a pattern binds
+    // from it carries its labels (M31).
+    if let Value::Labeled { labels, value } = value {
+        let from = out.len();
+        if !matches(pattern, value, out) {
+            return false;
+        }
+        for (_, bound) in &mut out[from..] {
+            *bound = std::mem::replace(bound, Value::Unit).labeled(labels);
+        }
+        return true;
+    }
     match pattern {
         Pattern::Wildcard { .. } => true,
         Pattern::Ident { ident, .. } if is_binding_name(&ident.text) => {

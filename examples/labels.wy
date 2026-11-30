@@ -1,0 +1,39 @@
+// Labels on values (M31): a struct field declared `@ {internal}` labels whatever is
+// stored in it, and everything computed from it. A write is refused data whose labels
+// nothing clears for where it would go, before anything is written.
+//
+// From the repository's root:
+//   wyrd run examples/labels.wy --grant fs.read=examples/data --grant fs.write=out
+//     writes out/site-ids.txt, and is refused out/site-names.txt (W8001)
+//   ... --clear internal=fs:out/site-names.txt
+//     writes both
+//   ... --label places=fs:examples/data --clear internal=fs:out --clear places=fs:out
+//     labels everything read from examples/data, the ids too, so both need clearing
+
+module labels
+
+struct Site { id: Str, name: Str @ {internal} }
+
+// A site for each line of `id,name`.
+fn sites(text: Str) -> List[Site] {
+    var found = []
+    for line in text.lines() {
+        let parts = line.split(",")
+        found.push(Site { id: parts.get(0).unwrap(), name: parts.get(1).unwrap() })
+    }
+    found
+}
+
+fn main(fs: Fs) -> Str
+    uses { io.fs.read, io.fs.write }
+{
+    var ids = ""
+    var names = ""
+    for site in sites(fs.read("examples/data/sites.txt")?) {
+        ids = ids ++ site.id ++ "\n"
+        names = names ++ site.name ++ "\n"
+    }
+    fs.write("out/site-ids.txt", ids)?
+    fs.write("out/site-names.txt", names)?
+    names
+}

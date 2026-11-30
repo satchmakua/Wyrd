@@ -637,6 +637,16 @@ for adversarial review (§20.3). The ones that bear on early building:
   identity is its hash, over its canonical text. The journal's header carries each
   policy's text, so replay holds the run to the same rules, and has no `policies` field
   when there are none, so other journals keep their bytes.
+- **Labels ride on values; the broker holds them at the sinks**
+  ([ADR-0036](docs/adr/0036-labels-on-values.md), §11.3). A labeled value is wrapped
+  once (`Value::Labeled`), and nothing else holds labels, so a run without them carries
+  no wrapper anywhere. `wyrd-eval/src/labels.rs` holds the label set, the operator's
+  places and rules, the table of prelude methods that only move values, and the walk
+  that takes labels off what an operation reads. The interpreter peels labels off its
+  operands and labels its results, and holds each sink (`Fs.write`, a `Net` request, a
+  model call) to the clearances (`flow`) after the broker authorizes it and before the
+  host is asked. Labels stay out of the metatheory (§10.3): the authority-safety theorem
+  does not mention them, and nothing claims noninterference.
 - **The audit renders what exists; the gate holds what ships**
   ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1, §17). `wyrd audit`
   (`wyrd-cli/src/audit.rs`) puts the checker's row of an entry point, the capabilities

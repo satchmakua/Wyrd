@@ -662,6 +662,8 @@ fn to_json(value: &Value) -> Result<serde_json::Value, EvalError> {
                 .collect(),
             ),
         },
+        // A labeled value's JSON is the value's: what reads it carries the labels (M31).
+        Value::Labeled { value, .. } => to_json(value)?,
         Value::Fn { .. }
         | Value::Closure { .. }
         | Value::Capability { .. }

@@ -208,6 +208,15 @@ pub struct Header {
     /// force when it was made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policies: Vec<wyrd_check::policy::Note>,
+    /// The operator's labels (M31, ADR-0036), each as its `--label` wrote it
+    /// (`private=net:api.github.com`), and absent when there were none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// The operator's clearances, each as its `--clear` wrote it (`private=fs:out`), and
+    /// absent when there were none. A run cannot change either, so every event says what
+    /// held what it sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clearances: Vec<String>,
 }
 
 /// A process recorded through an SDK, and what its journal can and cannot vouch for.

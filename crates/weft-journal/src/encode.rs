@@ -4,6 +4,7 @@
 //! can compare the call it is asked to make with the recorded one exactly: the same
 //! operation, on the same paths and URLs, with payloads of the same hashes.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -506,6 +507,17 @@ pub fn describe_provenance(provenance: &Provenance) -> String {
         out.push_str(" in actor `");
         out.push_str(&provenance.actor);
         out.push('`');
+    }
+    // The labels it sent out of the run, and those its answer was given (M31).
+    if !provenance.labels_in.is_empty() {
+        let _ = write!(out, ", sending {{{}}}", provenance.labels_in.join(", "));
+    }
+    if !provenance.labels_out.is_empty() {
+        let _ = write!(
+            out,
+            ", answered with {{{}}}",
+            provenance.labels_out.join(", ")
+        );
     }
     out
 }

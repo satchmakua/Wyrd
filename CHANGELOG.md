@@ -7,8 +7,9 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M30 of the
-[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met. Each milestone's tests and measured results are in the roadmap, and each decision
+built with them. It is everything through milestone M31 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, and the first milestone of
+Phase 4. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -55,6 +56,12 @@ is in an [ADR](docs/adr).
   `wyrd admit` take `--policy`. A run is refused before it starts (with the grant that
   meets the rule, where a flag can) and stopped at an effect denied to the principal
   acting. Its journal names each policy in force by its hash (M29, ADR-0034).
+- **Labels on values.** A struct field declared `@ {internal}`, or a source the operator
+  labels with `--label`, labels a value. Computing carries labels and moving keeps them.
+  `Fs.write`, every `Net` request, and a model call refuse labeled data that no `--clear`
+  lets go where it would go, before anything is sent (`W8001`, new). Each event records
+  what it sent and what its answer carries, and a run without labels records as before
+  (M31, ADR-0036).
 - **Preview and execute.** A preview makes a run's observations and only lists its
   acts. An execution makes exactly those acts, or stops before the first that differs
   (M17, ADR-0013).
@@ -119,7 +126,7 @@ it is planned again.
   API ([results](crates/reeve/results/README.md)).
 - **Structural checks (Phase 3's gate):** every row of the standard library, the
   prelude, has a signature and an effect class, and Reeve's libraries written in Wyrd
-  are total. All 312 functions of the repository's 40 modules are total except four
+  are total. All 314 functions of the repository's 41 modules are total except four
   sites, each named (M30, ADR-0035).
 - **Authority safety (G6):** a theorem on paper, every lemma citing the code and tests
   that hold it ([docs/authority-safety.md](docs/authority-safety.md)). It is not yet
@@ -129,7 +136,8 @@ it is planned again.
 
 - Types are gradual, with no soundness claim.
 - The journal and the ledger are tamper-evident, not signed.
-- There are no data labels yet, so nothing tracks where a value flows (Phase 4).
+- Labels follow explicit flows only: control flow carries none, and there is no
+  declassification or static flow check yet.
 - `wyrd fmt` moves a comment inside an expression or a declaration to the nearest
   line the canonical form has.
 - Runs on one machine: no distribution, no fiber mode, no `weftd`.
