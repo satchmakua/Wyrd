@@ -59,7 +59,7 @@ fn the_python_sdk_records_and_replays_its_tool_calls() {
         .unwrap();
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{said}");
-    assert!(said.contains("Ran 7 tests"), "{said}");
+    assert!(said.contains("Ran 10 tests"), "{said}");
 
     // The example, recorded, then replayed with its issues gone.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("python-triage");

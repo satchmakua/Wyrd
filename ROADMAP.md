@@ -2587,6 +2587,9 @@ payloads carry labels, so it comes after them.
   - The journal holds labeled payloads in the clear, and the ledger hashes them unkeyed
     (M35).
 
+Before M32 come the four milestones of
+[Weft in the toolkit](#weft-in-the-toolkit-alongside-phase-4), M31.5 to M31.8.
+
 - [ ] **M32 — Declassification.** `declassify(value, to: {internal}, using: d, reason:
   "aggregate, k>=50")` from `std.labels`, as §11.3 writes it: the result carries only
   the labels in `to`. It needs a `Declassify` capability, granted by the operator with
@@ -2628,6 +2631,182 @@ payloads carry labels, so it comes after them.
   M31, and with labels on, measured on Reeve's workload as G3 was, and published. The
   erasure design written up for review. A review by counsel is not something a build can
   do: until it is done the gate is not met, and the roadmap says so.
+
+## Weft in the toolkit (alongside Phase 4)
+
+Seven of my tools are meant to become one toolkit with one method behind it: the
+chip-verification playbook applied to AI output. Chip teams build their test setups on a
+shared standard, UVM. AI output has nothing like it yet. Each tool takes one part of the
+method:
+
+| Part of the method | Tool | What it does |
+|---|---|---|
+| Regression gates | gatecheck | Task suites graded by code or a judge, failing a build when a change makes things worse |
+| Exact replay | Kinescope | Every input of a Python agent that can't be predicted, recorded, replayed, and forkable |
+| Coverage | Manifold | Functional coverage and constrained-random stimulus for tool-using agents |
+| Equivalence proofs | Congruent | An AI-rewritten function proved the same as the original up to a bound, or a counterexample |
+| Formal checks | Toroid | Properties for a chip's RTL, written by a model and proved by a model checker |
+| Verifier-guided search | Crucible | Many reasoning traces scored by a verifier and searched over |
+| Provenance | Bonafide | Whether media was AI-generated, and saying so when it can't tell |
+
+Weft is the layer under them. It seals an agent run: what the run was allowed to do and
+did is kept in a chain anyone can check offline. And it makes the run replayable, a Wyrd
+program's exactly and a Python process's at the grain of its calls (§15.4). Two of the
+tools record, so the boundary is fixed here as it is in Kinescope's roadmap. Kinescope
+records what a Python program said and heard, byte for byte. Weft records what a run was
+allowed to do and did, under grants and principals, and cites the other tools' evidence
+by its hash. Neither takes over the other's job, and Weft takes on none of the others':
+it grades nothing, measures no coverage, and proves no equivalence. Anchoring a journal's
+head to an outside timestamp is Verderer's job, not Weft's.
+
+The design already puts this first. §5.3's first step is Weft before Wyrd: journaled,
+brokered, replayable execution, through SDKs, for the agent code teams already run.
+§19.1 asks for a journal format specification and a conformance suite built for a second
+implementation. Today Weft falls short of the role in four ways, and each milestone below
+closes one:
+
+- **It can't be installed.** A Python program using the SDK needs a Wyrd checkout and a
+  built `wyrd`, named by environment variables.
+- **It can't seal what the other tools make.** Nothing in a journal can cite a Kinescope
+  bundle or a gatecheck report so that `wyrd journal verify` checks it.
+- **Its learnability is measured with one model**, by a harness only Wyrd runs.
+- **Its format is written down only as code**, so checking a record means trusting the
+  program that wrote it.
+
+These come before M32. Phase 4's own order is unchanged.
+
+- [x] **M31.5 — Weft from `pip install`** (§5.3; 2026-11-30). The SDK, `wyrd-weft`, ships
+  as a wheel for each platform that carries the `wyrd` binary built for it. Installing the
+  wheel is all a Python program needs: no Rust toolchain, no checkout, no environment
+  variable.
+  - The SDK looks for `wyrd` in this order: the `wyrd=` argument, `WYRD`, the binary its
+    own wheel installed, then `PATH`. The wheel's binary counts only when the SDK that is
+    running is the one that wheel installed. `session.wyrd` says which binary ran, and a
+    session that finds none says how to get one. Every setup that worked before still
+    works.
+  - `scripts/package.py wheel <target>` writes the wheel with the standard library alone,
+    as it writes the `.vsix`. The binary goes in as a script, the metadata comes from
+    `sdk/python/pyproject.toml` (whose version must be the workspace's), and every entry is
+    sorted, dated alike, and written with LF line ends, so the same build packs to the same
+    bytes. There are three wheels: x86_64 Windows, x86_64 Linux, and `any`, with no binary,
+    for other platforms.
+  - A wheel's tag is what its binary earns. For Linux the script reads the ELF's libraries
+    and symbol versions, and tags the wheel `manylinux_<x>_<y>_x86_64` for the newest glibc
+    the binary asks for. It refuses a library other than glibc's own and `libgcc_s`, and any
+    other symbol version. For Windows it reads the PE imports and refuses the Visual C++
+    redistributable's DLLs.
+  - Every Windows build links the C runtime statically (`.cargo/config.toml`), so
+    `wyrd.exe` runs with no redistributable installed. The release archive's binaries gain
+    the same.
+  - The release job builds the wheels beside the archives, the Linux one on the oldest
+    Ubuntu runner, so its tag asks for the oldest glibc it can. A run by hand from a version
+    tag, with `pypi` checked, publishes them as the `pypi` environment's trusted publisher.
+    CI runs the SDK's tests and the wheel's on Python 3.11, 3.12, and 3.13.
+
+  **Test:**
+  - `crates/wyrd-cli/tests/wheel.rs` packs this build's `wyrd` twice and gets the same
+    bytes. It installs the wheel with pip into a fresh virtual environment from its file,
+    and runs a session there with no `WYRD` and no `wyrd` on `PATH`. The session records,
+    replays with its file gone, and runs the binary the wheel installed, and the
+    environment's own `wyrd journal verify` says the journal is intact. The SDK's own tests
+    gained three: the lookup's order, a checkout running no wheel's binary, and a missing
+    `wyrd` saying how to get one.
+  - The release wheel (`wyrd_weft-0.1.0-py3-none-win_amd64.whl`, 8.2 MB, carrying the 23.0 MB release `wyrd.exe`), by hand, in a fresh environment for each
+    Python on Windows, each with no `WYRD` and a `PATH` of the system folders alone:
+    - Python 3.11.9: a fresh environment made and the wheel installed in 34.5 s, then the session recorded, replayed, and verified in 1.4 s.
+    - Python 3.12.13: 17.6 s, then 3.0 s.
+    - Python 3.13.14: 32.6 s, then 2.5 s.
+    - Python 3.14.6: 15.1 s, then 1.2 s.
+    - Each journal: "intact — 8 records, 3 interactions". The SDK's own tests (10) pass on all four.
+  - Linux, on WSL 2 (Ubuntu 26.04, glibc 2.43): the wheel is `manylinux_2_34_x86_64` (8.1 MB). Its binary asks only `libc`, `libgcc_s`, and the loader for anything, and for nothing newer than `GLIBC_2.34`, so the tag covers RHEL 9, Ubuntu 22.04, Debian 12, and later. On Python 3.14.4 it installs in 3.9 s and the session records, replays, and verifies in 0.1 s. The SDK's tests pass there, and so do `wheel.rs` and `python_sdk.rs` under cargo.
+  - The sixth G1 journal replays with the wheel's binary: the same 622 interactions, output, and result, in 0.85 s, from the environment's own `wyrd.exe` (the release build, byte for byte).
+  - Each refusal holds: the `wyrd.exe` built before the static runtime is refused for
+    `VCRUNTIME140.dll`, and Ubuntu's `/usr/bin/python3` for `libexpat` and `libz`.
+    rustup's own `cargo` earns `manylinux_2_17`.
+  - `cargo test --all`: 791 passed, 0 failed, 7 ignored; clippy clean
+    (host and wasm32); fmt clean.
+  - Not shown here: a clean machine (the times above are fresh environments on this one,
+    from a file, not from PyPI); the release job itself, which can't start while Actions is
+    stopped by billing; a published package, which waits for me to set up the trusted
+    publisher and run it.
+
+  **How it is built** ([ADR-0037](docs/adr/0037-the-sdk-as-a-wheel.md)):
+  - `sdk/python/weft/__init__.py`: `_bundled` (the installed distribution's record, read
+    with `importlib.metadata`), `_find_wyrd`, `Session.wyrd`, and the message for a
+    missing binary. `sdk/python/tests/test_wyrd.py`.
+  - `scripts/package.py`: `wheel`, `PLATFORMS`, `project`, `lf`, `elf_needs`,
+    `manylinux_tag`, `MANYLINUX_LIBRARIES`, `pe_imports`, `windows_tag`,
+    `REDISTRIBUTABLE`, `wheel_metadata`, `record_hash`.
+  - `.cargo/config.toml`; `.github/workflows/release.yml` (the wheels, the `sdk` job, the
+    `pypi` job) and `ci.yml` (Python 3.12 and 3.13); `crates/wyrd-cli/tests/wheel.rs`.
+
+  **What it is not:**
+  - No macOS or ARM wheel, and no source distribution.
+  - A Linux wheel runs where its tag says and nowhere older.
+  - The package is not published yet.
+
+- [ ] **M31.6 — Evidence cited by hash.** A run can cite a file another tool made, such as
+  a Kinescope bundle, a gatecheck report, or a Manifold trace, as evidence.
+  - A citation is an observation made through the broker, so the file must be readable
+    under the run's grants. Weft reads it. The journal records the evidence's kind (any
+    name, such as `kinescope.bundle`), its path as written, its size, and its BLAKE3 and
+    SHA-256 hashes, but not its bytes. SHA-256 is there so a Python tool can check a
+    citation with the standard library.
+  - The SDK gains `Session.cite(path, kind)`, and `wyrd.session.v0` gains `cite`. A Wyrd
+    program doesn't get it yet.
+  - `wyrd journal show` lists a journal's evidence, and `wyrd why` names what the run
+    behind an output cited.
+  - `wyrd journal verify --evidence <dir>` hashes each cited file again under `<dir>` and
+    says which match, which changed, and which are missing. A changed file fails the check.
+  - Replay answers a citation from the record, so a run replays where its evidence is gone.
+    A journal that cites nothing keeps its bytes.
+
+  **Test:** a session cites a Kinescope bundle and a gatecheck report, both made by live
+  runs of those tools and kept as fixtures, and `verify --evidence` passes. It fails,
+  naming the citation, when one byte of the bundle changes, and it reports a deleted file
+  as missing. A citation outside the grants is refused as a read would be. The record
+  replays with the files gone, and the ledger holds the citation's hashes. Every journal
+  from before still verifies and replays.
+
+- [ ] **M31.7 — WyrdBench through gatecheck.** WyrdBench's twelve authoring tasks become a
+  gatecheck suite, so the toolkit's regression gate measures whether models other than one
+  can write Wyrd.
+  - A `python:` target in `bench/gatecheck/` gives a model the task, runs `wyrd check` and
+    `wyrd run` on its program, and hands the diagnostics back for up to five rounds, as the
+    G1 harness does.
+  - Gatecheck's `command` grader passes a task when `main` returns what the task expects.
+  - The suite runs cold and with the card, on models from at least two providers and on
+    one that runs locally. Each run is recorded with Kinescope, so its results replay
+    offline.
+  - The README reports learnability per model.
+  - The G1 harness stays the measurement this repository has published six times. This one
+    stands beside it.
+
+  **Test:** one live run, whose cost is stated before it starts (under $3), and whose
+  recording replays offline to the same results. The target's own tests run on that
+  recording, with no key. The README's learnability table has a row for each model.
+
+- [ ] **M31.8 — The journal format, written down.** `docs/spec/journal.md` specifies a
+  journal and a ledger as Weft writes them. It is a draft: the design makes it normative at
+  1.0.
+  - It covers the lines, the header and every field it may hold (and when one is left
+    out), each kind of record, the chain and what it hashes, blobs, secrets kept by size,
+    redaction, versions, and the compatibility rules: a field is skipped when it's empty
+    and never repurposed.
+  - A conformance corpus, `conformance/journal/`, holds journals with the verdict each must
+    get. Valid ones cover every kind of record. Broken ones include a changed byte, a
+    dropped line, a swapped blob, an act with no intent, and a torn last line.
+  - A second verifier, in the Python SDK, checks the corpus too. It uses only the standard
+    library, with BLAKE3 written out in Python. A stranger can then check a record without
+    trusting the program that wrote it.
+
+  **Test:** `wyrd journal verify` and the SDK's verifier give every verdict in the corpus,
+  and they agree. A test fails when the code writes a field or a record the specification
+  doesn't name. The published G1 and planner journals verify under both.
+
+**What waits for a host that needs it:** a TypeScript SDK (§5.3 names one, and none of the
+toolkit's tools is written in TypeScript), OpenTelemetry export (§15.5), macOS builds, and
+a Wyrd program citing evidence. Signing stays M36.
 
 ## Later phases (see foundational design §17 for the full table)
 - **Phase 5 — Solver.** SMT discharge for arithmetic-shallow obligations.

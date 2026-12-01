@@ -32,6 +32,7 @@ import json
 import os
 import subprocess
 import sys
+from importlib import metadata
 
 __all__ = ["Session", "Response", "WeftError", "Failed", "Denied", "Stopped", "SDK"]
 
@@ -39,6 +40,9 @@ __version__ = "0.1.0"
 
 #: How this SDK names itself in the journals it records.
 SDK = f"weft-python {__version__}"
+
+# The name this SDK is installed under, whose wheel for a platform carries `wyrd`.
+_DISTRIBUTION = "wyrd-weft"
 
 
 class WeftError(Exception):
@@ -93,6 +97,36 @@ def _main_file():
     return os.path.abspath(path) if path else None
 
 
+def _bundled():
+    """The ``wyrd`` this SDK's own wheel installed, or ``None``.
+
+    A wheel built for a platform carries the binary, and pip puts it among the
+    environment's scripts; the wheel's record says where. It counts only when this module
+    is the one that wheel installed, so a checkout on ``sys.path`` never runs a binary some
+    other install left behind.
+    """
+    try:
+        files = metadata.distribution(_DISTRIBUTION).files or []
+    except metadata.PackageNotFoundError:
+        return None
+    here = os.path.realpath(__file__)
+    own, binary = False, None
+    for file in files:
+        located = os.path.realpath(file.locate())
+        if located == here:
+            own = True
+        elif file.name in ("wyrd", "wyrd.exe") and os.path.isfile(located):
+            binary = located
+    return binary if own else None
+
+
+def _find_wyrd(given=None, environ=None, bundled=_bundled):
+    """Which ``wyrd`` a session runs: the one given, then ``WYRD``, then the one this SDK's
+    wheel installed, then ``wyrd`` on ``PATH``."""
+    environ = os.environ if environ is None else environ
+    return given or environ.get("WYRD") or bundled() or "wyrd"
+
+
 class Session:
     """A session with Weft, live, recorded, or replayed. Use it as a context manager, or
     call ``close`` when the process is done with it.
@@ -102,15 +136,19 @@ class Session:
     ``NAME=VALUE``), ``credentials`` (``HEADER@HOST=ENV``, attached by the session and never
     handed to Python), ``principal``, and ``net_requests``. Replayed, all of it comes from
     the journal, and none may be given.
+
+    The ``wyrd`` it runs is ``wyrd=``, else the ``WYRD`` environment variable, else the one
+    this SDK's wheel installed, else ``wyrd`` on ``PATH``. ``session.wyrd`` says which.
     """
 
     def __init__(self, *, grants=(), env=(), credentials=(), principal=None, record=None,
                  replay=None, net_requests=None, net_timeout=None, program=None, wyrd=None):
         if replay and (grants or env or credentials or principal or record or net_requests):
             raise WeftError("a replayed session runs under its journal's grants; give only replay=")
-        self._wyrd = wyrd or os.environ.get("WYRD") or "wyrd"
+        #: The ``wyrd`` binary the session runs.
+        self.wyrd = _find_wyrd(wyrd)
         program = program or _main_file()
-        command = [self._wyrd, "session", "--sdk", SDK]
+        command = [self.wyrd, "session", "--sdk", SDK]
         if program:
             command += ["--program", program]
         if replay:
@@ -135,7 +173,11 @@ class Session:
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", bufsize=1)
         except OSError as error:
-            raise WeftError(f"could not start `{self._wyrd} session`: {error}") from None
+            fix = ""
+            if isinstance(error, FileNotFoundError):
+                fix = (f" (install a {_DISTRIBUTION} wheel built for this platform, which carries"
+                       " `wyrd`, or name one with WYRD or wyrd=)")
+            raise WeftError(f"could not start `{self.wyrd} session`: {error}{fix}") from None
         self._next = 0
         self._closed = False
         #: What the session answered when it was closed: the journal's head, or whether a

@@ -23,12 +23,16 @@ jobs:
       - name: Cache cargo build
         uses: Swatinem/rust-cache@v2
 
-      # The Python SDK's tests run inside `cargo test` (crates/wyrd-cli/tests/python_sdk.rs),
-      # and in CI they are required rather than skipped.
+      # The Python SDK's tests and its wheel's run inside `cargo test`
+      # (crates/wyrd-cli/tests/python_sdk.rs and wheel.rs), and in CI they are required
+      # rather than skipped. The last version listed is the default.
       - name: Install Python for the SDK's tests
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: |
+            3.12
+            3.13
+            3.11
 
       # The VS Code client's tests run inside `cargo test` too
       # (crates/wyrd-cli/tests/vscode.rs), and are required here in the same way.
@@ -45,3 +49,10 @@ jobs:
 
       - name: Test
         run: cargo test --all
+
+      # The SDK and its wheel on the other Pythons it supports (3.11 ran above).
+      - name: The SDK on Python 3.12 and 3.13
+        run: |
+          for version in 3.12 3.13; do
+            WYRD_PYTHON=python$version cargo test -p wyrd-cli --test python_sdk --test wheel
+          done

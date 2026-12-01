@@ -76,6 +76,16 @@ most-learnable, most-purchasable mechanism.
 5. Not a bootable OS (initially); not a blockchain; not a compliance product; not a
    correctness oracle; not baking in today's AI fashions.
 
+**Beside the verification tools.** Weft is the layer that seals agent runs and makes them
+replayable for a family of verification tools, each taking one part of the
+chip-verification method: gatecheck's regression gates, Kinescope's exact replay,
+Manifold's coverage, Congruent's equivalence proofs, and Toroid's formal checks. Kinescope
+records too, so the boundary is fixed. Kinescope records what a Python program said and
+heard, byte for byte. Weft records what a run was allowed to do and did, in a chain anyone
+can check, and cites the other tools' evidence by its hash (M31.6). Neither takes over the
+other's job. The milestones are in
+[ROADMAP](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4).
+
 ## 3. Constraints (the non-negotiables)
 
 Lifted from §2–§4 and §8. These override convenience; a change that touches one must
@@ -181,6 +191,8 @@ examples/
   actors.wy      a supervised pool: a reader, two workers, a tally, and a
                  worker restarted after it fails
 docs/            the foundational design suite + ADRs
+sdk/python/      the Python SDK (`wyrd-weft`), standard library only; its wheels
+                 carry `wyrd` (scripts/package.py wheel, ADR-0037)       → §5.3, §15.4
 ```
 
 **Statement boundaries.** Statements need no terminator, so two rules settle where

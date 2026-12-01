@@ -101,7 +101,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (790 passing) |
+| `cargo test --all` | Run the tests (791 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -943,6 +943,13 @@ answered from the record, `label` not run, nothing read or written.
   Python's own `open` is not brokered; only what goes through the session is.
   `wyrd journal show` prints the ceiling, and `wyrd replay` explains that a process
   replays by running again under the SDK.
+- **It installs with pip.** A release's wheel of `wyrd-weft` for x86-64 Windows or Linux
+  carries `wyrd`, which pip puts among the environment's scripts, so `wyrd journal
+  verify` is there too. A session runs `wyrd=` if one is given, else `WYRD`, else the
+  `wyrd` its own wheel installed, else `wyrd` on `PATH`; `session.wyrd` says which. The
+  `any` wheel carries no binary. `python -I scripts/package.py wheel <target> <dir>`
+  builds one from a release build, and refuses a binary that would not run on a clean
+  system ([ADR-0037](../docs/adr/0037-the-sdk-as-a-wheel.md)).
 
 [ADR-0008](../docs/adr/0008-weft-for-processes.md) has the design;
 [`sdk/python/README.md`](../sdk/python/README.md) the API.

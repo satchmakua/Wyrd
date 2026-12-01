@@ -1,0 +1,6 @@
+# On Windows, every build links the C runtime statically, so `wyrd` and `reeve` run on a
+# machine with no Visual C++ redistributable installed: the binaries in a release archive,
+# and the `wyrd` a wheel of the Python SDK carries (ADR-0037). The tests run the same kind
+# of binary that ships.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

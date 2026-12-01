@@ -7,9 +7,9 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M31 of the
-[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, and the first milestone of
-Phase 4. Each milestone's tests and measured results are in the roadmap, and each decision
+built with them. It is everything through milestone M31.5 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first milestone of
+Phase 4, and the first of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -74,7 +74,10 @@ is in an [ADR](docs/adr).
 - **A WebAssembly component** of the pure crates, importing only the world a run
   reaches, run under Wasmtime (M23, ADR-0024).
 - **Weft for any process.** `wyrd session` serves Weft over JSON lines, and a Python
-  SDK uses it (M11, ADR-0008).
+  SDK uses it (M11, ADR-0008). The SDK installs with pip: a release's wheel of
+  `wyrd-weft` for x86-64 Windows or Linux carries `wyrd`, and a session runs it with
+  nothing named. Windows builds link the C runtime statically, so they run with no Visual
+  C++ redistributable installed (M31.5, ADR-0037).
 
 ### The toolchain
 

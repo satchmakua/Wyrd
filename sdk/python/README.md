@@ -52,15 +52,36 @@ the session is. A tool's inside is your code, and Weft does not see it.
   (`status`, `headers`, `body`, `header(name)`). A redirect is answered as it came.
 - `env(name)`, `now()`, `sleep(ms)`.
 - `@session.tool` — journal a function's calls; arguments and results are JSON values.
-- `session.ceiling`, `session.mode`, `session.principal`; after `close()`,
-  `session.summary` — the journal's head, or whether a replay matched its record.
+- `session.ceiling`, `session.mode`, `session.principal`, `session.wyrd` (the binary it
+  runs); after `close()`, `session.summary` — the journal's head, or whether a replay
+  matched its record.
 - Errors: `Failed` (an ordinary `Exception`: the world said no, or a tool failed);
   `Denied` and `Stopped` (not `Exception`s: the broker refused and the session ended, or a
   replay parted from its record).
 
-It needs Python 3 and nothing else (it is tested on 3.11), and a `wyrd` binary on `PATH` or named by
-the `WYRD` environment variable. The protocol it speaks, `wyrd.session.v0`, is described
-in [`crates/libweft/src/protocol.rs`](../../crates/libweft/src/protocol.rs); any language
+## Installing it
+
+The package is `wyrd-weft`. A release's wheel for x86-64 Windows or Linux carries the
+`wyrd` binary built for it, and pip puts it among the environment's scripts:
+
+```bash
+pip install wyrd_weft-0.1.0-py3-none-win_amd64.whl   # or the manylinux wheel
+```
+
+That is all a Python program needs, and `wyrd journal verify` works from the
+environment too. To build a wheel from this repository, after
+`cargo build --release --locked -p wyrd-cli`, from its root:
+`python -I scripts/package.py wheel x86_64-pc-windows-msvc dist` (or
+`x86_64-unknown-linux-gnu`). On other platforms, the `any` wheel (`wheel any`) has no
+binary: name a built `wyrd` with `WYRD`, or put one on `PATH`.
+
+A session runs `wyrd=` if one is given, else `WYRD`, else the `wyrd` its own wheel
+installed, else `wyrd` on `PATH`, and `session.wyrd` says which
+([ADR-0037](../../docs/adr/0037-the-sdk-as-a-wheel.md)).
+
+It needs Python 3.11 or later and nothing else. The protocol it speaks,
+`wyrd.session.v0`, is described in
+[`crates/libweft/src/protocol.rs`](../../crates/libweft/src/protocol.rs); any language
 can speak it.
 
 Its tests run against a real `wyrd session`:

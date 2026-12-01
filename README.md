@@ -94,9 +94,10 @@ WYRD="$PWD/target/release/wyrd" sh examples/flagship/flagship.sh   # the demonst
 
 A release carries archives for Linux and Windows on x86-64, with `wyrd`, `reeve`, the
 examples, and the editor support: unpack one and run the same commands with `./wyrd`.
-It also carries the VS Code extension as a `.vsix`. The Python SDK installs with pip
-from [`sdk/python`](sdk/python/README.md) (package `wyrd-weft`), and finds `wyrd`
-through `WYRD` or on `PATH`.
+It also carries the VS Code extension as a `.vsix`, and the
+[Python SDK](sdk/python/README.md) as wheels of `wyrd-weft`. On x86-64 Linux and Windows
+the wheel carries `wyrd` itself, so `pip install` is all a Python program needs.
+Elsewhere the SDK finds `wyrd` through `WYRD` or on `PATH`.
 
 In an editor, `wyrd lsp` shows the checker's diagnostics as the code is written, applies
 each repair as a quick fix, and on hover says what a function may perform. In VS Code,
@@ -164,8 +165,13 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
 obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
-values carry labels, held where data leaves a run (M31). Built in Rust: a Cargo workspace of thirteen crates, with Cranelift for native
-code and Wasmtime for the component target.
+values carry labels, held where data leaves a run (M31).
+[Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) has begun: the
+Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). Next come other
+verification tools' evidence cited by hash, WyrdBench through gatecheck, and the journal
+format written down (M31.6 to M31.8). Built in Rust: a Cargo
+workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
+component target.
 
 ## How to report an issue
 
