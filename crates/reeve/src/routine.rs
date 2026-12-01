@@ -17,7 +17,9 @@ pub const LIBRARY: &str = include_str!("../wyrd/github.wy");
 /// One parameter of `plan`: what it is called, and the capability it holds.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Parameter {
+    /// The parameter's name.
     pub name: String,
+    /// The capability it holds.
     pub capability: String,
 }
 

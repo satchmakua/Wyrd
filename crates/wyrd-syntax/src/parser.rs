@@ -26,7 +26,9 @@ use crate::token::{Span, Token, TokenKind};
 /// diagnostics, lexical and syntactic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parsed {
+    /// The module, partial where the source did not parse.
     pub module: Module,
+    /// Every diagnostic, lexical and syntactic.
     pub diagnostics: Vec<Diagnostic>,
 }
 

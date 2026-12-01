@@ -93,6 +93,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
 
+    /// The command to run.
     #[command(subcommand)]
     pub command: Command,
 }
@@ -238,12 +239,14 @@ pub enum Command {
     },
     /// Read a journal: check its chain, or show what the run did.
     Journal {
+        /// What to do with the journal.
         #[command(subcommand)]
         action: JournalAction,
     },
     /// Durable runs (§13.5): go on with a run that `wyrd run --durable` journaled, from
     /// where it stopped.
     Durable {
+        /// What to do with the durable run.
         #[command(subcommand)]
         action: DurableAction,
     },

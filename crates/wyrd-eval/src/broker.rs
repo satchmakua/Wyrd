@@ -47,7 +47,9 @@ pub struct Root {
     pub real: PathBuf,
     /// The path as the operator or the program wrote it, for messages.
     pub written: String,
+    /// Whether it may be read.
     pub read: bool,
+    /// Whether it may be written.
     pub write: bool,
 }
 
@@ -67,8 +69,11 @@ impl Root {
 /// text `"7"` is not the number `7`, and no other spelling of a value equals it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Exact {
+    /// Text.
     Str(String),
+    /// A whole number.
     Int(i64),
+    /// `true` or `false`.
     Bool(bool),
 }
 
@@ -134,30 +139,49 @@ pub enum Access<'a> {
     /// Nothing the broker can scope: only revocation and the budget apply.
     Operation,
     /// A network host. `port` is absent where the operation names none.
-    Host { host: &'a str, port: Option<u16> },
+    Host {
+        /// The host's name.
+        host: &'a str,
+        /// The port, where the operation names one.
+        port: Option<u16>,
+    },
     /// A filesystem path as written: where it points before any link is followed.
     /// Checked first, so that a path outside every granted directory is refused
     /// without the filesystem being consulted (see [`crate::host::Host::fs_locate`]).
     Written {
+        /// The path, before any link is followed.
         place: &'a Path,
+        /// The path as the program wrote it, for messages.
         written: &'a str,
+        /// Whether the operation writes.
         write: bool,
     },
     /// A filesystem location: where it really is, and the path as the program wrote
     /// it. A path has to be admitted both ways: as written, and as it resolves.
     Path {
+        /// Where it really is.
         real: &'a Path,
+        /// The path as the program wrote it, for messages.
         written: &'a str,
+        /// Whether the operation writes.
         write: bool,
     },
     /// A model, as `provider/id`.
-    Model { id: &'a str },
+    Model {
+        /// The model, as `provider/id`.
+        id: &'a str,
+    },
     /// The method of an HTTP request, in capitals.
-    Method { method: &'a str },
+    Method {
+        /// The method, in capitals.
+        method: &'a str,
+    },
     /// What an operation of a capability a module declares was given: its parameters
     /// in the order it declares them, each with its argument.
     Args {
+        /// The operation.
         operation: &'a str,
+        /// Its parameters in the order it declares them, each with its argument.
         given: &'a [(&'a str, Given)],
     },
 }
@@ -166,96 +190,155 @@ pub enum Access<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Denial {
     /// The capability, or one it was derived from, has been revoked.
-    Revoked { name: String },
+    Revoked {
+        /// The capability's name.
+        name: String,
+    },
     /// The host is outside what the capability may reach. `granted` says whether the
     /// limit that refused it is the operator's grant, rather than the program's own
     /// narrowing.
     HostNotAllowed {
+        /// The capability's name.
         name: String,
+        /// The host asked for.
         host: String,
+        /// The hosts it may reach.
         allowed: Vec<String>,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// The path is outside what the capability may reach, or may not be reached that
     /// way.
     PathNotAllowed {
+        /// The capability's name.
         name: String,
         /// The path as the program wrote it.
         path: String,
         /// Where that path really is.
         real: String,
+        /// Whether it was a write.
         write: bool,
+        /// The places it may reach, and how.
         allowed: Vec<String>,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// The capability was made read-only.
-    ReadOnly { name: String, path: String },
+    ReadOnly {
+        /// The capability's name.
+        name: String,
+        /// The path it tried to write.
+        path: String,
+    },
     /// The capability's budget is exhausted. `granted` says whether the budget is one
     /// the operator set; `at` is the capability on the chain whose budget it is.
     BudgetExhausted {
+        /// The capability's name.
         name: String,
+        /// Whether the budget is the operator's.
         granted: bool,
+        /// The capability on the chain whose budget it is.
         at: CapId,
     },
     /// The capability does not declare this operation.
-    UnknownOperation { name: String, operation: String },
+    UnknownOperation {
+        /// The capability's name.
+        name: String,
+        /// The operation asked for.
+        operation: String,
+    },
     /// The model is outside what the capability may call. `granted` says whether the
     /// limit that refused it is the operator's grant.
     ModelNotAllowed {
+        /// The capability's name.
         name: String,
+        /// The model asked for.
         model: String,
+        /// The models it may call.
         allowed: Vec<String>,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// A budget of tokens or of money does not cover the most this call could take.
     /// `needs` and `left` are tokens, or nanodollars. `granted` says whether the budget
     /// is one the operator set; `at` is the capability on the chain whose budget it is.
     OverBudget {
+        /// The capability's name.
         name: String,
+        /// Whether the budget is of money, rather than tokens.
         money: bool,
+        /// The most the call could take.
         needs: u64,
+        /// What the budget has left.
         left: u64,
+        /// Whether the budget is the operator's.
         granted: bool,
+        /// The capability on the chain whose budget it is.
         at: CapId,
     },
     /// The capability has a budget of money, and the operator gave no price for the
     /// model, so what a call could cost cannot be known.
-    Unpriced { name: String, model: String },
+    Unpriced {
+        /// The capability's name.
+        name: String,
+        /// The model with no price.
+        model: String,
+    },
     /// The capability may call several models, and a call goes to one: the broker
     /// does not choose for the program.
-    SeveralModels { name: String, models: Vec<String> },
+    SeveralModels {
+        /// The capability's name.
+        name: String,
+        /// The models it may call.
+        models: Vec<String>,
+    },
     /// The request's method is outside what the capability may use.
     MethodNotAllowed {
+        /// The capability's name.
         name: String,
+        /// The method asked for.
         method: String,
+        /// The methods it may use.
         allowed: Vec<String>,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// An argument is not one the capability was narrowed to.
     ArgNotAllowed {
+        /// The capability's name.
         name: String,
+        /// The operation.
         operation: String,
+        /// The parameter it was narrowed by.
         parameter: String,
         /// Boxed, so that a denial stays small enough to pass around.
         given: Box<Given>,
         /// The values it was narrowed to, as a message lists them.
         allowed: String,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// The capability is narrowed by a parameter this operation does not take, so the
     /// operation cannot be held to it.
     ArgNotTaken {
+        /// The capability's name.
         name: String,
+        /// The operation.
         operation: String,
+        /// The parameter it is narrowed by.
         parameter: String,
+        /// Whether the limit is the operator's grant.
         granted: bool,
     },
     /// On a capability narrowed by argument, an argument was named for one parameter
     /// and put in another's place. What the broker judges by name has to be what the
     /// operation receives by position.
     ArgOutOfPlace {
+        /// The capability's name.
         name: String,
+        /// The operation.
         operation: String,
+        /// The argument's name.
         argument: String,
         /// Where it was put: "in the place of `repo`".
         place: String,
@@ -267,6 +350,7 @@ pub enum Denial {
 /// the sentence, so that a tool reading a refusal does not have to parse one (§16.5).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Refused {
+    /// The capability's name.
     pub capability: String,
     /// `host`, `path`, `read-only`, `model`, `method`, `argument`, `budget`,
     /// `revoked`, or `operation`.
@@ -892,6 +976,7 @@ fn display_path(real: &Path) -> String {
 }
 
 impl Broker {
+    /// A broker that has issued no capability yet.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -1382,8 +1467,11 @@ impl Broker {
 /// The budgets one capability was metered with: whichever were set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Budgets {
+    /// The most operations.
     pub uses: Option<u64>,
+    /// The most model tokens.
     pub tokens: Option<u64>,
+    /// The most money, in nanodollars.
     pub nanodollars: Option<u64>,
 }
 

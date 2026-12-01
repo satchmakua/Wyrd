@@ -25,62 +25,85 @@ pub const OPTION: &str = "Option";
 /// A runtime value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
+    /// `()`: what a call made for what it does gives back.
     Unit,
+    /// `true` or `false`.
     Bool {
+        /// The value.
         value: bool,
     },
+    /// A 64-bit whole number. Arithmetic that leaves its range stops the run.
     Int {
+        /// The value.
         value: i64,
     },
+    /// A 64-bit floating-point number.
     Float {
+        /// The value.
         value: f64,
     },
+    /// Text.
     Str {
+        /// The text.
         value: Arc<str>,
     },
+    /// A list.
     List {
+        /// Its items, in order.
         items: Arc<Vec<Value>>,
     },
     /// An ordered map. Iteration follows key order, never insertion or hash order, so a
     /// program that walks a map behaves the same on every run and machine (§16.1).
     Map {
+        /// Its entries, in key order.
         entries: Arc<BTreeMap<Key, Value>>,
     },
     /// A record — an instance of a declared `struct`, fields in declaration order.
     Record {
+        /// The struct's name.
         name: Arc<str>,
+        /// Each field's name and value, in declaration order.
         fields: Arc<Vec<(Arc<str>, Value)>>,
     },
     /// A variant of an enum: a declared one (`Risk.Low`, `Shape.Circle(2.0)`) or the
     /// built-in `Result` / `Option`.
     Variant {
+        /// The enum's name: `Risk`, or `Result` or `Option`.
         owner: Arc<str>,
+        /// The case's name: `Low`, `Ok`.
         name: Arc<str>,
+        /// Its values, in order; empty for a case that carries none.
         payload: Arc<Vec<Value>>,
     },
     /// A reference to a top-level function, so a function can be passed as an
     /// argument (`with_seed(roll)`) — the shape §9.3's `with_seed` example needs.
     Fn {
+        /// The function's name.
         name: String,
     },
     /// A function literal, `fn(x) { x * 2 }`: which literal it is (`def`, an index the
     /// interpreter assigns per run) and the values of the locals it closed over, taken
     /// when it was made (§9.2) — later changes to those locals are not seen.
     Closure {
+        /// Which literal it is.
         def: usize,
+        /// Each local it closed over, with its value when the literal was made.
         captured: Arc<Vec<(String, Value)>>,
     },
     /// A **capability**: authority as a value (§9.4). The value is only a handle; the
     /// authority itself lives in the broker, which is what makes attenuation,
     /// metering, and revocation enforceable rather than advisory.
     Capability {
+        /// The capability's type name.
         name: String,
+        /// Its handle in the broker.
         id: usize,
     },
     /// A **principal**: who code runs as, with the lineage it was derived through
     /// (§9.5). A program cannot make one from text — only the runtime mints the one a
     /// run acts as, and a program derives others from it.
     Principal {
+        /// The principal.
         principal: wyrd_store::Principal,
     },
     /// An **actor** (§13.6, M24): a handle on one of the run's actors, whose mailbox,
@@ -88,7 +111,9 @@ pub enum Value {
     /// capability's authority lives in the broker. Only `Actor.spawn` makes one, so code
     /// can message only the actors it made or was handed.
     Actor {
+        /// Its handle in the run's scheduler.
         id: usize,
+        /// Its name, unique in the run: `worker#2`.
         name: Arc<str>,
     },
     /// A value carrying **labels** (§11.3, M31, ADR-0036), names for what kind of data
@@ -96,7 +121,9 @@ pub enum Value {
     /// operation peels the wrapper, computes on the value beneath, and labels its
     /// result (see [`crate::labels`]).
     Labeled {
+        /// The labels it carries.
         labels: crate::labels::Labels,
+        /// The value beneath.
         value: Arc<Value>,
     },
 }
@@ -104,8 +131,11 @@ pub enum Value {
 /// A map key: the values with a total order that is stable across runs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Key {
+    /// `true` or `false`.
     Bool(bool),
+    /// A whole number.
     Int(i64),
+    /// Text.
     Str(Arc<str>),
 }
 
@@ -135,6 +165,7 @@ impl Key {
 }
 
 impl Value {
+    /// A text value.
     #[must_use]
     pub fn str(value: impl Into<Arc<str>>) -> Value {
         Value::Str {
@@ -142,16 +173,19 @@ impl Value {
         }
     }
 
+    /// An `Int`.
     #[must_use]
     pub fn int(value: i64) -> Value {
         Value::Int { value }
     }
 
+    /// A `Bool`.
     #[must_use]
     pub fn bool(value: bool) -> Value {
         Value::Bool { value }
     }
 
+    /// A list of `items`.
     #[must_use]
     pub fn list(items: Vec<Value>) -> Value {
         Value::List {
@@ -159,6 +193,7 @@ impl Value {
         }
     }
 
+    /// A map of `entries`.
     #[must_use]
     pub fn map(entries: BTreeMap<Key, Value>) -> Value {
         Value::Map {
@@ -176,21 +211,25 @@ impl Value {
         }
     }
 
+    /// `Ok(value)`.
     #[must_use]
     pub fn ok(value: Value) -> Value {
         Value::variant(RESULT, "Ok", vec![value])
     }
 
+    /// `Err(value)`.
     #[must_use]
     pub fn err(value: Value) -> Value {
         Value::variant(RESULT, "Err", vec![value])
     }
 
+    /// `Some(value)`.
     #[must_use]
     pub fn some(value: Value) -> Value {
         Value::variant(OPTION, "Some", vec![value])
     }
 
+    /// `None`.
     #[must_use]
     pub fn none() -> Value {
         Value::variant(OPTION, "None", Vec::new())
@@ -202,6 +241,7 @@ impl Value {
         value.map_or_else(Value::none, Value::some)
     }
 
+    /// The text, if this is a text value.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
@@ -210,6 +250,7 @@ impl Value {
         }
     }
 
+    /// The number, if this is an `Int`.
     #[must_use]
     pub fn as_int(&self) -> Option<i64> {
         match self {
@@ -543,11 +584,15 @@ impl FlowRefusal {
 /// failure carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyRefusal {
+    /// The policy's name.
     pub policy: String,
     /// The policy's hash, shortened as reports show it.
     pub hash: String,
+    /// The rule, in canonical form.
     pub rule: String,
+    /// The effect it denies.
     pub effect: String,
+    /// The principal acting.
     pub principal: String,
 }
 
@@ -558,8 +603,10 @@ pub struct PolicyRefusal {
 /// which terminates the task and surfaces to supervision (§13.6).
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum EvalError {
+    /// A name with nothing bound to it.
     #[error("`{0}` is not defined")]
     Unbound(String),
+    /// An effect operation performed where no handler answers it.
     #[error("no handler is installed for effect operation `{0}`")]
     UnhandledEffect(String),
     /// An ambient effect reached the runtime outside the entry point's row. The checker
@@ -568,7 +615,12 @@ pub enum EvalError {
         "`{effect}` was performed, but the entry point's row is `uses {{ {row} }}`; the \
          run was stopped so that its row stays an upper bound on what it does"
     )]
-    EffectOutsideRow { effect: String, row: String },
+    EffectOutsideRow {
+        /// The effect performed.
+        effect: String,
+        /// The entry point's row.
+        row: String,
+    },
     /// An effect a policy denies the principal acting when it was performed (M29,
     /// ADR-0034). The remedy is a change to the code or to the policy, which is a
     /// person's call, so there is no machine-applicable repair.
@@ -586,30 +638,51 @@ pub enum EvalError {
         .0.operation, .0.labels_written(), .0.place, .0.them()
     )]
     FlowRefused(Box<FlowRefusal>),
+    /// A call with the wrong number of arguments.
     #[error("`{name}` expects {expected} argument(s), got {got}")]
     Arity {
+        /// What was called.
         name: String,
+        /// How many arguments it takes.
         expected: usize,
+        /// How many it was given.
         got: usize,
     },
+    /// An operator applied to values it does not take.
     #[error("cannot apply `{op}` to {lhs} and {rhs}")]
     BadOperands {
+        /// The operator.
         op: String,
+        /// What it was given on the left, by kind.
         lhs: String,
+        /// What it was given on the right, by kind.
         rhs: String,
     },
     /// A method the value it was called on does not have.
     #[error("`.{method}` is not a method of {kind}")]
-    NoSuchMethod { kind: String, method: String },
+    NoSuchMethod {
+        /// What it was called on, by kind.
+        kind: String,
+        /// The method.
+        method: String,
+    },
     /// A method that changes its receiver in place, called on a value that is not a
     /// variable or a field of one, so the change would be lost.
     #[error(
         "`{method}` modifies its receiver, so it must be called on a variable or a field of one"
     )]
-    InPlaceOnValue { method: String },
+    InPlaceOnValue {
+        /// The method.
+        method: String,
+    },
     /// A field the value does not have.
     #[error("{owner} has no field `{field}`")]
-    NoSuchField { owner: String, field: String },
+    NoSuchField {
+        /// What the value is.
+        owner: String,
+        /// The field.
+        field: String,
+    },
     /// An `Option` or a `Result` where the value inside it was meant (§9.7).
     #[error(
         "`{value}` is {}, and {needs} needs the value inside it{}",
@@ -619,18 +692,23 @@ pub enum EvalError {
     WrappedValue {
         /// The value as written, shortened if long.
         value: String,
+        /// Which it is.
         wrapper: Wrapper,
         /// What needed the contents: "`+`", "`.lower()`", "`.body`".
         needs: String,
         /// Whether there is a value inside (`Some`, `Ok`) or none (`None`, `Err`).
         present: bool,
     },
+    /// Integer arithmetic that left the range of an `Int`, in the operation named.
     #[error("integer overflow in `{0}`")]
     Overflow(&'static str),
+    /// A division or remainder by zero.
     #[error("division by zero")]
     DivisionByZero,
+    /// A `match` where no arm's pattern fit the value.
     #[error("no match arm applied")]
     NoMatchingArm,
+    /// A handler arm that resumed more than once.
     #[error("a continuation was resumed more than once (continuations are one-shot)")]
     ContinuationReused,
     /// The run used its whole budget of evaluation steps. That is a long run or a loop
@@ -645,15 +723,19 @@ pub enum EvalError {
          at each call and each turn of a loop"
     )]
     NativeStepLimit(u64),
+    /// Calls nested deeper than the run's depth limit.
     #[error("call stack deeper than {0} frames")]
     StackOverflow(usize),
+    /// Evaluation that would overflow the interpreter's own stack, at this call depth.
     #[error("evaluation nested too deeply for the interpreter's stack (at call depth {0})")]
     StackExhausted(usize),
     /// The broker refused an operation. `grant` names the flag that would permit it,
     /// when it was the operator's grant that refused: permitting it is their decision.
     #[error("capability denied: {message}")]
     Denied {
+        /// What was refused, in words.
         message: String,
+        /// The flag that would permit it, where the operator's grant refused it.
         grant: Option<String>,
         /// The limit that refused, as data, where it was a limit that did.
         limit: Option<Box<crate::broker::Refused>>,
@@ -665,8 +747,11 @@ pub enum EvalError {
          not granted (`--grant {grant}=…`)"
     )]
     Ungranted {
+        /// The capability's type name.
         capability: String,
+        /// The parameter that asks for it.
         parameter: String,
+        /// The kind of grant that supplies it.
         grant: String,
     },
     /// A grant narrows a capability the entry point does not take, or by a parameter
@@ -674,8 +759,11 @@ pub enum EvalError {
     /// be held to. The run does not start. `fix` is the flag that was probably meant.
     #[error("`--grant {grant}` narrows nothing: {why}")]
     NarrowsNothing {
+        /// The grant, as the operator wrote it.
         grant: String,
+        /// Why it narrows nothing.
         why: String,
+        /// The flag that was probably meant.
         fix: Option<String>,
     },
     /// The run's host stopped it: a replay that diverged from its record, a journal
@@ -694,7 +782,9 @@ pub enum EvalError {
          module, so a handler has to answer its operations"
     )]
     Unimplemented {
+        /// The capability the module declares.
         capability: String,
+        /// The operation performed.
         operation: String,
     },
     /// An actor's behavior failed, and its supervisor passed the failure up to the run
@@ -703,10 +793,12 @@ pub enum EvalError {
     /// the edit offered is the one that fixes what went wrong.
     #[error("actor `{actor}` failed {how}: {error}")]
     Escalated {
+        /// The actor's name.
         actor: String,
         /// How the failure came to be passed up: "and its supervisor escalated",
         /// "again after 3 restarts".
         how: String,
+        /// The failure.
         error: Box<EvalError>,
     },
     /// The run reached what is not written yet (§6.6): a function declared `= ???`, or
@@ -716,6 +808,7 @@ pub enum EvalError {
         /// The function declared a hole, when it was one that was called.
         function: Option<String>,
     },
+    /// Any other failure, in words.
     #[error("{0}")]
     Other(String),
 }
@@ -731,7 +824,9 @@ fn hole(function: Option<&str>) -> String {
 /// An `Option` or a `Result`, as a runtime error names one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wrapper {
+    /// An `Option`.
     Option,
+    /// A `Result`.
     Result,
 }
 
@@ -755,7 +850,9 @@ impl Wrapper {
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 #[error("{error}")]
 pub struct RuntimeError {
+    /// The failure.
     pub error: EvalError,
+    /// Where it was raised.
     pub span: Span,
     /// Lines written by `io.print` before the failure, in order.
     pub output: Vec<String>,
@@ -765,6 +862,7 @@ pub struct RuntimeError {
 }
 
 impl RuntimeError {
+    /// A failure at `span`, with no output and no repair yet.
     #[must_use]
     pub fn new(error: EvalError, span: Span) -> Self {
         Self {
@@ -843,4 +941,5 @@ impl EvalError {
     }
 }
 
+/// What evaluating an expression comes to: its value, or the failure that stopped it.
 pub type EvalResult = Result<Value, RuntimeError>;

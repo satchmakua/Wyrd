@@ -1,7 +1,9 @@
-"""G3 on Reeve's workload (M28): the `g3-reads` plan's routine, run under its warrant
-against the real GitHub API, with the T0 ledger and without, alternating within each
-round. What the ledger cost each run is the ledger's own count of the time it spent
-writing; the wall clock of each run is measured here too.
+"""G3 on Reeve's workload (M28), with the T0 ledger and without.
+
+The `g3-reads` plan's routine runs under its warrant against the real GitHub API, with
+the ledger and without, alternating within each round. What the ledger cost each run is
+the ledger's own count of the time it spent writing; the wall clock of each run is
+measured here too.
 
 Usage, from the repository's root, once `reeve plan g3-reads --from
 crates/reeve/results/g3/g3-reads.wy` has made the plan:
@@ -19,6 +21,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 repo = Path(sys.argv[1]).resolve()
 out = Path(sys.argv[2]).resolve()
@@ -54,7 +57,19 @@ for credential in warrant["credentials"]:
     base += ["--credential", credential]
 
 
-def once(arm, n):
+def once(arm: str, n: int) -> tuple[float, dict[str, Any]]:
+    """Run the routine once, with the ledger or without.
+
+    Args:
+        arm: ``ledger`` or ``plain``.
+        n: The round, which names the ledger.
+
+    Returns:
+        The run's wall clock in milliseconds, and its report.
+
+    Raises:
+        SystemExit: If the run gives no report, or does not finish.
+    """
     args = list(base)
     if arm == "ledger":
         args += ["--ledger", str(out / f"run-{n:03}.wyl")]
@@ -73,10 +88,10 @@ def once(arm, n):
     return wall_ms, report
 
 
-rows = []
+rows: list[dict[str, Any]] = []
 for n in range(1, rounds + 1):
     order = ["ledger", "plain"] if n % 2 else ["plain", "ledger"]
-    times = {}
+    times: dict[str, tuple[float, dict[str, Any]]] = {}
     for arm in order:
         times[arm] = once(arm, n)
     wall_ledger, with_ledger = times["ledger"]

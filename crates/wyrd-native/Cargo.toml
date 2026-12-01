@@ -26,8 +26,14 @@ cranelift-native = "0.136"
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
+missing_docs = "warn"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
+# pedantic already has missing_errors_doc and missing_panics_doc.
+undocumented_unsafe_blocks = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "deny"

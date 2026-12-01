@@ -18,9 +18,25 @@ import weft  # noqa: E402
 JOURNAL = "triage.wyj"
 
 
-def triage(session):
+def triage(session: weft.Session) -> str:
+    """Label every issue through the session, and write the report.
+
+    Args:
+        session: The session every read, write, and tool call goes through.
+
+    Returns:
+        The report: each issue's file and its label, a line each.
+    """
     @session.tool
-    def label(text):
+    def label(text: str) -> str:
+        """Label an issue's text: ``bug``, ``feature``, or ``question``.
+
+        Args:
+            text: The issue's text.
+
+        Returns:
+            The label.
+        """
         lowered = text.lower()
         if "crash" in lowered or "error" in lowered:
             return "bug"
@@ -28,7 +44,7 @@ def triage(session):
             return "feature"
         return "question"
 
-    lines = []
+    lines: list[str] = []
     for name in session.list("issues"):
         text = session.read(f"issues/{name}")
         lines.append(f"{name}: {label(text)}")
@@ -37,7 +53,12 @@ def triage(session):
     return report
 
 
-def main(mode):
+def main(mode: str) -> None:
+    """Triage the issues live, recorded, or replayed.
+
+    Args:
+        mode: ``live``, ``record``, or ``replay``.
+    """
     if mode == "replay":
         session = weft.Session(replay=JOURNAL)
     else:

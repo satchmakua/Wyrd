@@ -1,16 +1,19 @@
-"""What an agent's oplog holds, from `golem --format json agent oplog <agent>`: each
-entry's kind, and for each host call the function it named, in order, with the
-invocation it belongs to.
+"""What an agent's oplog holds, from `golem --format json agent oplog <agent>`.
+
+That is each entry's kind, and for each host call the function it named, in order, with
+the invocation it belongs to.
 
 Usage: python -I oplog.py oplog.jsonl
 """
 import collections
 import json
 import sys
+from typing import Any
 
 
-def main():
-    entries = []
+def main() -> None:
+    """Print each entry, then the host calls by invocation and function."""
+    entries: list[dict[str, Any]] = []
     with open(sys.argv[1], encoding="utf-8") as lines:
         for line in lines:
             line = line.strip()
@@ -21,7 +24,7 @@ def main():
     kinds = collections.Counter(entry["entry"]["type"] for entry in entries)
     print(f"{len(entries)} entries:", ", ".join(f"{kind} {count}" for kind, count in kinds.most_common()))
     invocation = "-"
-    calls = collections.Counter()
+    calls: collections.Counter[tuple[str, Any]] = collections.Counter()
     for entry in entries:
         body = entry["entry"]
         kind = body["type"]

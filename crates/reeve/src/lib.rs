@@ -49,6 +49,7 @@ pub struct Cli {
     /// The workspace: settings, plans, journals, and approvals.
     #[arg(long, global = true, default_value = ".reeve")]
     pub dir: PathBuf,
+    /// The command to run.
     #[command(subcommand)]
     pub command: Command,
 }
@@ -62,11 +63,18 @@ pub enum Command {
     Plan(PlanArgs),
     /// Show what a plan may do: its capabilities and their scopes, budgets, effects, and
     /// the flags to read before approving it.
-    Warrant { name: String },
+    Warrant {
+        /// The plan's name.
+        name: String,
+    },
     /// Run a plan with its observations made and its acts listed, none performed.
-    Preview { name: String },
+    Preview {
+        /// The plan's name.
+        name: String,
+    },
     /// Approve a plan's routine under its warrant.
     Approve {
+        /// The plan's name.
         name: String,
         /// Approve a warrant that flags private data, untrusted input, and an outbound
         /// channel together, or a scope its request does not name.
@@ -74,9 +82,15 @@ pub enum Command {
         accept_flows: bool,
     },
     /// Do exactly what the last preview listed, if its routine and warrant are approved.
-    Execute { name: String },
+    Execute {
+        /// The plan's name.
+        name: String,
+    },
     /// Preview a plan, and if its routine and warrant are approved, execute it.
-    Run { name: String },
+    Run {
+        /// The plan's name.
+        name: String,
+    },
 }
 
 /// The operator's settings.
@@ -100,30 +114,40 @@ pub struct InitArgs {
     /// The model that writes plans, `provider/id`.
     #[arg(long, default_value = "anthropic/claude-opus-5-5")]
     pub planner: String,
+    /// Where the planner's calls go, where that is not the provider's own endpoint.
     #[arg(long)]
     pub planner_endpoint: Option<String>,
+    /// The environment variable that holds the planner's key.
     #[arg(long, default_value = "ANTHROPIC_API_KEY")]
     pub planner_credential: String,
     /// What the planner's model costs: `<in>:<out>`, dollars per million tokens.
     #[arg(long, default_value = "4:20")]
     pub planner_price: String,
+    /// The most calls the planner may make for one plan.
     #[arg(long, default_value_t = 5)]
     pub planner_calls: u64,
+    /// The most dollars the planner may spend on one plan.
     #[arg(long, default_value = "1.00")]
     pub planner_usd: String,
     /// The model a plan may hold to ask about text, if any.
     #[arg(long)]
     pub model: Option<String>,
+    /// Where the plan's model calls go, where that is not the provider's own endpoint.
     #[arg(long)]
     pub model_endpoint: Option<String>,
+    /// The environment variable that holds the plan's model key.
     #[arg(long, default_value = "ANTHROPIC_API_KEY")]
     pub model_credential: String,
+    /// What the plan's model costs: `<in>:<out>`, dollars per million tokens.
     #[arg(long)]
     pub model_price: Option<String>,
+    /// The most model calls a run may make.
     #[arg(long, default_value_t = 20)]
     pub model_calls: u64,
+    /// The most model tokens a run may use.
     #[arg(long, default_value_t = 40_000)]
     pub model_tokens: u64,
+    /// The most dollars a run may spend on model calls; needs `--model-price`.
     #[arg(long)]
     pub model_usd: Option<String>,
     /// The most acts any warrant allows one capability, whatever a plan proposes.

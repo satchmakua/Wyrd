@@ -16,6 +16,7 @@ use crate::workspace::{Config, Limits, ModelConfig};
 /// What one of the library's capabilities reads and does.
 #[derive(Clone, Copy, Debug)]
 pub struct Tool {
+    /// The capability's name in the library.
     pub name: &'static str,
     /// The repository's text it gives a plan, which anyone may have written; empty if
     /// none.
@@ -96,25 +97,37 @@ pub const DEFAULT_WRITES: u64 = 10;
 /// A capability the plan holds, and what it is held to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Holding {
+    /// The plan's parameter that holds it.
     pub parameter: String,
+    /// The capability.
     pub capability: String,
+    /// The repository it is held to, `owner/name`.
     pub repo: String,
+    /// The labels it may add or remove, for a capability that works by label.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// The most acts it allows, for a capability that acts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uses: Option<u64>,
+    /// Whether it gives the plan text from the repository, which anyone may have written.
     pub reads: bool,
+    /// Whether it changes the repository.
     pub acts: bool,
 }
 
 /// The model a plan holds, and its budgets.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModelScope {
+    /// The plan's parameter that holds it.
     pub parameter: String,
+    /// The model, `provider/id`.
     pub id: String,
+    /// The most calls a run may make.
     pub calls: u64,
+    /// The most tokens a run may use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The most dollars a run may spend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd: Option<String>,
 }
@@ -122,22 +135,34 @@ pub struct ModelScope {
 /// Something a person should see before approving.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Flag {
+    /// What kind of flag it is: `private-data`, `untrusted-input`, `outbound-channel`, or
+    /// `unnamed-scope`.
     pub kind: &'static str,
+    /// What it is about, in a sentence.
     pub detail: String,
 }
 
 /// What a routine may do.
 #[derive(Clone, Debug, Serialize)]
 pub struct Warrant {
+    /// The warrant's schema.
     pub schema: &'static str,
+    /// The plan's name.
     pub plan: String,
+    /// The request the plan was written for.
     pub request: String,
+    /// The repository every capability is held to, `owner/name`.
     pub repo: String,
+    /// `private` or `public`, as the operator states it.
     pub visibility: String,
+    /// Each capability the plan holds, and what it is held to.
     pub holds: Vec<Holding>,
+    /// The model the plan holds, if any, and its budgets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelScope>,
+    /// The effects the routine may perform.
     pub effects: Vec<String>,
+    /// What a person should see before approving.
     pub flags: Vec<Flag>,
     /// Whether approving it takes `--accept-flows`: private data, untrusted input, and
     /// an outbound channel together, or a scope the request does not name.
@@ -146,6 +171,7 @@ pub struct Warrant {
     pub grants: Vec<String>,
     /// The credentials the host attaches, by header, authority, and variable.
     pub credentials: Vec<String>,
+    /// The routine's hash.
     pub routine: String,
     /// A hash over everything above that is authority.
     pub hash: String,

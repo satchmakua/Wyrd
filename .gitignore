@@ -66,6 +66,9 @@ tmp/
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json
 
+# The JavaScript lint's tools (lint/package.json), installed by `npm ci --prefix lint`
+/lint/node_modules/
+
 # Python's byte-code caches (the SDK in sdk/python)
 __pycache__/
 *.pyc

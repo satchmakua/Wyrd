@@ -35,7 +35,9 @@ use crate::{Checked, EffectRow, EffectSource};
 pub struct Held {
     /// The definition it is in: a function, by name.
     pub definition: String,
+    /// Its class.
     pub class: Class,
+    /// Where it is.
     pub span: Span,
     /// What was left, in a sentence.
     pub what: String,
@@ -47,12 +49,20 @@ pub struct Held {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
+    /// Every name resolves.
     Names,
+    /// Every effect performed is in the function's row.
     Effects,
+    /// Every capability used is one the function holds.
     Capabilities,
+    /// Every handler arm resumes at most once, and in tail position.
     Handlers,
+    /// Assignments only to a `var`, `break` and `continue` only in a loop, and no `return` in
+    /// a handler arm.
     Bodies,
+    /// Every stated type is held where the checker sees both sides.
     Types,
+    /// Every `match` covers its cases, and every pattern can match.
     Exhaustiveness,
 }
 
@@ -131,8 +141,11 @@ impl Grade {
 /// One class on one definition: its grade, and the sites it left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Graded {
+    /// The class.
     pub class: Class,
+    /// Its grade on the definition.
     pub grade: Grade,
+    /// The sites it left to the run, in source order.
     pub held: Vec<Held>,
 }
 
@@ -154,7 +167,9 @@ pub struct Contract {
     pub clause: &'static str,
     /// The clause as the canonical form writes it.
     pub text: String,
+    /// What could discharge it.
     pub tier: Tier,
+    /// Where it is.
     pub span: Span,
 }
 
@@ -164,20 +179,33 @@ pub struct Contract {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PropertyTest {
     /// Its `ensures` held, and it gave back, at `cases` inputs its `requires` admitted.
-    Held { cases: u32 },
+    Held {
+        /// How many inputs it was run on.
+        cases: u32,
+    },
     /// It failed: at which input, each parameter as a program writes it, and how.
-    Failed { at: String, how: String },
+    Failed {
+        /// The input, each parameter as a program writes it.
+        at: String,
+        /// How it failed.
+        how: String,
+    },
     /// It was not run, and why.
-    NotRun { why: String },
+    NotRun {
+        /// Why not.
+        why: String,
+    },
 }
 
 /// One definition's obligations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
+    /// The definition's name.
     pub name: String,
     /// `fn` for a function with a body, `hole` for one declared `= ???`, and otherwise
     /// what the item is: `struct`, `enum`, `capability`, `trait`.
     pub kind: &'static str,
+    /// Where it is.
     pub span: Span,
     /// A function's effect row, and whether it was declared or inferred.
     pub row: Option<(EffectRow, EffectSource)>,
@@ -187,6 +215,7 @@ pub struct Definition {
     pub typed: Option<(usize, usize)>,
     /// The handler arms the definition installs.
     pub handler_arms: usize,
+    /// Its `requires` and `ensures` clauses, in source order.
     pub contracts: Vec<Contract>,
     /// What property tests found of its contract, where they were run (M27).
     pub tested: Option<PropertyTest>,
@@ -255,6 +284,7 @@ fn tested_line(tested: Option<&PropertyTest>) -> String {
 /// A module's obligations, definition by definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
+    /// Each definition's obligations, in source order.
     pub definitions: Vec<Definition>,
 }
 
@@ -263,6 +293,7 @@ pub struct Report {
 pub struct Summary {
     /// Functions with a body: the definitions every structural class is held on.
     pub functions: usize,
+    /// Functions declared `= ???`.
     pub holes: usize,
     /// Structs, enums, capabilities, and traits.
     pub declarations: usize,
@@ -273,14 +304,19 @@ pub struct Summary {
     /// `match`es whose cases the checker cannot list, left to run time (M26: until
     /// then, every `match` with no catch-all arm).
     pub unchecked_matches: usize,
+    /// Expressions in function bodies.
     pub expressions: usize,
+    /// Of those, the ones the checker typed.
     pub typed: usize,
     /// Contract clauses, by tier. None is discharged: there is no solver yet.
     pub arithmetic: usize,
+    /// Clauses only property tests or a proof could discharge.
     pub deep: usize,
     /// Functions whose contract property tests held, failed, or did not run (M27).
     pub property_held: usize,
+    /// Functions whose contract failed a property test.
     pub property_failed: usize,
+    /// Functions whose contract property tests did not run.
     pub property_not_run: usize,
     /// The fewest and most cases a held contract was tested at.
     pub held_cases: Option<(u32, u32)>,

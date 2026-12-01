@@ -143,11 +143,15 @@ impl<W: Write> Writer<W> {
 /// A journal, read back with every link checked.
 #[derive(Clone, Debug)]
 pub struct Journal {
+    /// What the run was: the program, and everything it ran under.
     pub header: Header,
+    /// Every external interaction, in order.
     pub events: Vec<Event>,
     /// How the run finished; `None` if it stopped before recording that.
     pub end: Option<End>,
+    /// Every payload, by its hash.
     pub blobs: HashMap<String, Blob>,
+    /// How many records the journal holds.
     pub records: usize,
     /// The last record's link.
     pub head: String,
@@ -190,6 +194,7 @@ impl Journal {
 pub struct Broken {
     /// The record, counted from 1; 0 means the first line, which is not a record.
     pub record: usize,
+    /// Why the record does not fit.
     pub reason: String,
 }
 

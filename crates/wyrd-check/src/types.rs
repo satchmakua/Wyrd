@@ -48,6 +48,7 @@ use crate::Hole;
 /// How much of a function the checker could type.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Typed {
+    /// The function's name.
     pub name: String,
     /// The expressions in its body.
     pub expressions: usize,

@@ -13,11 +13,14 @@ use serde::{Deserialize, Serialize};
 /// only when rendering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Span {
+    /// The first byte's offset.
     pub start: u32,
+    /// The offset just past the last byte.
     pub end: u32,
 }
 
 impl Span {
+    /// A span from byte offsets, held at `u32::MAX` past it.
     #[must_use]
     pub fn new(start: usize, end: usize) -> Self {
         Self {
@@ -26,11 +29,13 @@ impl Span {
         }
     }
 
+    /// Its length in bytes.
     #[must_use]
     pub fn len(self) -> usize {
         (self.end - self.start) as usize
     }
 
+    /// Whether it covers no bytes: an insertion point.
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.start == self.end
@@ -67,18 +72,23 @@ impl Span {
 /// A 1-based line/column position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LineCol {
+    /// The line, from 1.
     pub line: u32,
+    /// The column, from 1.
     pub col: u32,
 }
 
 /// A lexical token: a classified [`TokenKind`] plus where it came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Token {
+    /// What kind of token it is.
     pub kind: TokenKind,
+    /// Where it is in the source.
     pub span: Span,
 }
 
 impl Token {
+    /// A token of `kind` at `span`.
     #[must_use]
     pub fn new(kind: TokenKind, span: Span) -> Self {
         Self { kind, span }
@@ -102,40 +112,73 @@ pub enum TokenKind {
     Str(String),
 
     // --- Keywords ---
+    /// `module`
     Module,
+    /// `use`
     Use,
+    /// `fn`
     Fn,
+    /// `struct`
     Struct,
+    /// `enum`
     Enum,
+    /// `trait`
     Trait,
+    /// `let`
     Let,
+    /// `var`
     Var,
+    /// `mut`
     Mut,
+    /// `pub`
     Pub,
+    /// `match`
     Match,
+    /// `uses`
     Uses,
+    /// `requires`
     Requires,
+    /// `ensures`
     Ensures,
+    /// `invariant`
     Invariant,
+    /// `effect`
     Effect,
+    /// `capability`
     Capability,
+    /// `handle`
     Handle,
+    /// `resume`
     Resume,
+    /// `grant`
     Grant,
+    /// `in`
     In,
     /// `as principal { … }`: the block runs as that principal (§9.5).
     As,
+    /// `durable`
     Durable,
+    /// `policy`
     Policy,
+    /// `return`
     Return,
+    /// `if`
     If,
+    /// `else`
     Else,
+    /// `while`
     While,
+    /// `for`
     For,
+    /// `break`
     Break,
+    /// `continue`
     Continue,
+    /// `unsafe`
     Unsafe,
+    /// `true`
     True,
+    /// `false`
     False,
 
     // --- Punctuation and operators ---
@@ -157,31 +200,57 @@ pub enum TokenKind {
     PlusEq,
     /// `-=` — subtract-assign.
     MinusEq,
+    /// `==`
     EqEq,
+    /// `!=`
     NotEq,
+    /// `<=`
     LtEq,
+    /// `>=`
     GtEq,
+    /// `=`
     Eq,
+    /// `<`
     Lt,
+    /// `>`
     Gt,
+    /// `!`
     Bang,
+    /// `?`
     Question,
+    /// `&`
     Amp,
+    /// `|`
     Pipe,
+    /// `.`
     Dot,
+    /// `,`
     Comma,
+    /// `;`
     Semi,
+    /// `:`
     Colon,
+    /// `+`
     Plus,
+    /// `-`
     Minus,
+    /// `*`
     Star,
+    /// `/`
     Slash,
+    /// `%`
     Percent,
+    /// `(`
     LParen,
+    /// `)`
     RParen,
+    /// `{`
     LBrace,
+    /// `}`
     RBrace,
+    /// `[`
     LBracket,
+    /// `]`
     RBracket,
 
     /// A byte the lexer could not classify. Recovery emitted a diagnostic and kept

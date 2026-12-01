@@ -107,15 +107,20 @@ impl EffectRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffectSource {
+    /// Written by hand in a `uses` row, which is then authoritative.
     Declared,
+    /// Inferred from the body.
     Inferred,
 }
 
 /// A function's name and its effect row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FnEffects {
+    /// The function's name.
     pub name: String,
+    /// Its effect row.
     pub row: EffectRow,
+    /// Whether the row was written or inferred.
     pub source: EffectSource,
 }
 
@@ -123,7 +128,9 @@ pub struct FnEffects {
 /// plus every diagnostic produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
+    /// Each function's effect row, in source order.
     pub functions: Vec<FnEffects>,
+    /// Every diagnostic the check produced.
     pub diagnostics: Vec<Diagnostic>,
     /// How much of each function the checker could type (§11.1): the rest is checked
     /// as it runs.
@@ -143,6 +150,7 @@ pub struct Checked {
 pub struct Hole {
     /// The function it is in.
     pub definition: String,
+    /// Where it is.
     pub span: Span,
     /// The pattern of the arm it is the whole body of, if it is one.
     pub case: Option<String>,

@@ -21,14 +21,23 @@ pub enum Ty {
     Unknown,
     /// A computation that does not come back: `return`, `break`, `continue`, `resume`.
     Never,
+    /// `()`.
     Unit,
+    /// `Int`.
     Int,
+    /// `Float`.
     Float,
+    /// `Bool`.
     Bool,
+    /// `Str`.
     Str,
+    /// `List[T]`.
     List(Box<Ty>),
+    /// `Map[K, V]`.
     Map(Box<Ty>, Box<Ty>),
+    /// `Option[T]`.
     Option(Box<Ty>),
+    /// `Result[T, E]`.
     Result(Box<Ty>, Box<Ty>),
     /// A declared `struct`, or a prelude record, by name.
     Record(String),
@@ -36,27 +45,32 @@ pub enum Ty {
     Enum(String),
     /// A capability, the prelude's or the module's, by name.
     Capability(String),
+    /// A principal: who a run acts as (§9.5).
     Principal,
     /// A function value: its parameters, and what it gives back.
     Fn(Vec<Ty>, Box<Ty>),
 }
 
 impl Ty {
+    /// `List[item]`.
     #[must_use]
     pub fn list(item: Ty) -> Ty {
         Ty::List(Box::new(item))
     }
 
+    /// `Map[key, value]`.
     #[must_use]
     pub fn map(key: Ty, value: Ty) -> Ty {
         Ty::Map(Box::new(key), Box::new(value))
     }
 
+    /// `Option[inner]`.
     #[must_use]
     pub fn option(inner: Ty) -> Ty {
         Ty::Option(Box::new(inner))
     }
 
+    /// `Result[ok, err]`.
     #[must_use]
     pub fn result(ok: Ty, err: Ty) -> Ty {
         Ty::Result(Box::new(ok), Box::new(err))
@@ -163,12 +177,19 @@ impl fmt::Display for Ty {
 /// A type in a prelude signature: a type, or a variable the receiver binds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SigTy {
+    /// `?`: not stated, so not checked.
     Unknown,
+    /// `()`.
     Unit,
+    /// `Int`.
     Int,
+    /// `Float`.
     Float,
+    /// `Bool`.
     Bool,
+    /// `Str`.
     Str,
+    /// `Principal`.
     Principal,
     /// `T`, `K`, `V`, `E`, `U`.
     Var(char),
@@ -177,17 +198,24 @@ pub enum SigTy {
     This,
     /// A record or capability the prelude declares, by name: `Response`.
     Named(String),
+    /// `List[T]`.
     List(Box<SigTy>),
+    /// `Map[K, V]`.
     Map(Box<SigTy>, Box<SigTy>),
+    /// `Option[T]`.
     Option(Box<SigTy>),
+    /// `Result[T, E]`.
     Result(Box<SigTy>, Box<SigTy>),
+    /// `fn(A, B) -> R`: a function value.
     Fn(Vec<SigTy>, Box<SigTy>),
 }
 
 /// A prelude call's parameters and what it gives back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
+    /// The parameters' types; a method's receiver is not one of them.
     pub params: Vec<SigTy>,
+    /// What it gives back.
     pub ret: SigTy,
 }
 

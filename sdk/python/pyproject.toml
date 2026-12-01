@@ -25,3 +25,7 @@ Documentation = "https://github.com/satchmakua/Wyrd/tree/main/sdk/python"
 
 [tool.setuptools]
 packages = ["weft"]
+
+# The SDK carries its types (PEP 561).
+[tool.setuptools.package-data]
+weft = ["py.typed"]

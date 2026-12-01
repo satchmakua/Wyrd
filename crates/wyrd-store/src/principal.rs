@@ -153,11 +153,13 @@ impl Link {
         })
     }
 
+    /// What kind of principal this is.
     #[must_use]
     pub fn kind(&self) -> Kind {
         self.kind
     }
 
+    /// Its name, without the kind before it.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -390,7 +392,9 @@ impl fmt::Display for Principal {
 /// after it was written is caught: its chain, and the id that chain derives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrincipalRecord {
+    /// The principal's chain, as written: the last author, after those it acted for.
     pub chain: String,
+    /// The id the chain derives, which [`Principal::verify`] holds it to.
     pub id: String,
 }
 

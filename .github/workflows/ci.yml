@@ -47,6 +47,29 @@ jobs:
       - name: Lint (warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Docs (warnings are errors)
+        run: cargo doc --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      # The Python here is standard library only, so its tools are all it installs. The
+      # paths are named: the SDK, the packaging and asset scripts, the examples, and the
+      # experiments (pyproject.toml holds their settings).
+      - name: Python docs and types
+        env:
+          PY: sdk/python scripts examples/evidence experiments/golem crates/reeve/results/g3
+        run: |
+          pip install "ruff>=0.17,<0.18" "pydoclint>=0.12,<0.13" "mypy>=2.4,<3"
+          ruff check $PY
+          pydoclint $PY
+          mypy
+
+      # The VS Code client's JSDoc, and the types it states (lint/package.json).
+      - name: JavaScript docs and types
+        run: |
+          npm ci --prefix lint
+          npm run --prefix lint lint
+
       - name: Test
         run: cargo test --all
 

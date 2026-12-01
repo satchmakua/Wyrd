@@ -110,6 +110,12 @@ shows what a function may perform (M28.7, M28.8; ADR-0031, ADR-0032). `editors/v
 is a VS Code extension with no dependencies that connects all of it and highlights
 Wyrd. A release carries it as a `.vsix`.
 
+Everything is documented, and CI holds it so: rustdoc on every public item of every
+crate (`missing_docs`, and `cargo doc` with warnings as errors, so a broken link
+fails), docstrings and full type hints on the Python (ruff, pydoclint, and mypy in
+strict mode), and JSDoc on the VS Code client with the types it states checked by
+TypeScript. The Python SDK ships `py.typed`, so a type checker reads its hints.
+
 ### Reeve
 
 An agent that works in a repository under a warrant a person approves (M18,

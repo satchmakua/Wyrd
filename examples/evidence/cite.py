@@ -1,5 +1,7 @@
-"""Cite another tool's evidence from a Weft session (M31.6): a gatecheck report, and the
-Kinescope bundle that recorded the same run's model calls.
+"""Cite another tool's evidence from a Weft session (M31.6).
+
+The evidence is a gatecheck report, and the Kinescope bundle that recorded the same run's
+model calls.
 
 Run it from the repository's root, with the SDK installed (or ``sdk/python`` on
 ``PYTHONPATH``):

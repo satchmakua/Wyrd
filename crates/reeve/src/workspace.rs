@@ -46,6 +46,7 @@ pub struct ModelConfig {
 /// What the operator says, once, for every plan in the workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
+    /// The settings' schema.
     pub schema: String,
     /// The repository every plan is held to, `owner/name`.
     pub repo: String,
@@ -78,8 +79,10 @@ impl Config {
 /// most acts it should make.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
+    /// The labels a plan may add or remove.
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The most acts it should make, if it says.
     #[serde(default)]
     pub writes: Option<u64>,
 }
@@ -87,11 +90,17 @@ pub struct Limits {
 /// One approval: a routine, by its hash, under a warrant, by its hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
+    /// The plan's name.
     pub plan: String,
+    /// The routine's hash.
     pub routine: String,
+    /// The warrant's hash.
     pub warrant: String,
+    /// Who approved it.
     pub by: String,
+    /// When, in milliseconds since the Unix epoch.
     pub at_ms: u64,
+    /// Whether the approval took `--accept-flows`.
     pub flows_accepted: bool,
 }
 
@@ -104,6 +113,7 @@ struct Approvals {
 /// A workspace on disk.
 #[derive(Clone, Debug)]
 pub struct Workspace {
+    /// The workspace's directory, absolute.
     pub dir: PathBuf,
 }
 

@@ -24,17 +24,25 @@ pub const SCHEMA: &str = "weft.run.v0";
 /// operator gives it to `wyrd run` (§9.4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
+    /// The request's schema: [`SCHEMA`].
     pub schema: String,
+    /// The program's source text.
     pub source: String,
+    /// The function the run starts at.
     pub entry: String,
+    /// The seed the run's randomness is drawn from.
     pub seed: u64,
+    /// The most steps the run may take.
     pub max_steps: u64,
     /// The grants, as the operator wrote them.
     pub grants: Vec<String>,
     /// Each environment variable the program may see, with the value the operator gave
     /// it, or `None` to pass the host's real value through.
     pub env: Vec<(String, Option<String>)>,
+    /// Whether `clock.sleep` waits for real, as `--real-clock` makes it; otherwise it moves
+    /// the virtual clock.
     pub real_clock: bool,
+    /// Where the clock starts, in milliseconds since the Unix epoch.
     pub clock_start_ms: i64,
     /// Who the run acts as (§9.5).
     pub principal: Principal,
@@ -46,8 +54,11 @@ pub struct Request {
 /// journal it recorded, if it recorded one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
+    /// The answer's schema: [`SCHEMA`].
     pub schema: String,
+    /// What the run came to, or why it was not made.
     pub outcome: Result<Outcome, String>,
+    /// The journal the run recorded, if it was recorded.
     pub recorded: Option<RecordSummary>,
 }
 

@@ -89,15 +89,18 @@ pub struct HttpRequest {
     pub url: String,
     /// Header names and values, in order.
     pub headers: Vec<(String, String)>,
+    /// The request's body, if it has one.
     pub body: Option<String>,
 }
 
 /// One HTTP response.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpResponse {
+    /// The status code.
     pub status: u16,
     /// Header names, lower-case, and values, in order.
     pub headers: Vec<(String, String)>,
+    /// The response's body.
     pub body: String,
 }
 
@@ -116,7 +119,9 @@ impl HttpResponse {
 /// output token. A dollar per million tokens is a thousand of these a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Price {
+    /// Nanodollars for each input token.
     pub input: u64,
+    /// Nanodollars for each output token.
     pub output: u64,
 }
 
@@ -150,6 +155,7 @@ pub struct ModelCall {
     pub endpoint: String,
     /// What the model is told before the prompt, if anything.
     pub system: Option<String>,
+    /// The prompt.
     pub prompt: String,
     /// The most output tokens the answer may take.
     pub max_tokens: u64,
@@ -161,8 +167,11 @@ pub struct ModelCall {
 /// A model's answer, and what the service says the call used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelAnswer {
+    /// The answer's text.
     pub text: String,
+    /// Input tokens, as the service counted them.
     pub input_tokens: u64,
+    /// Output tokens, as the service counted them.
     pub output_tokens: u64,
     /// Why the answer ended: `end`, `max_tokens`, `refusal`, or the service's own word
     /// for anything else.

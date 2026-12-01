@@ -126,6 +126,7 @@ fn same_provenance(recorded: &Provenance, now: &Provenance) -> bool {
 }
 
 impl<'j> Replay<'j> {
+    /// Makes a host that answers every call from `journal`, in order.
     #[must_use]
     pub fn new(journal: &'j Journal) -> Self {
         Replay {

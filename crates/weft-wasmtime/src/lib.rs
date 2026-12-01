@@ -59,7 +59,9 @@ impl std::fmt::Debug for Weft {
 /// journal's sink and clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Crossed {
+    /// Calls to the world, through the host interface.
     pub host: u64,
+    /// Calls to the journal's sink and clock.
     pub journal: u64,
 }
 
@@ -69,8 +71,11 @@ pub struct Ran<H, W> {
     /// The component's answer, or why there is none: a trap, or an answer that could
     /// not be read.
     pub answer: Result<Answer, String>,
+    /// The host the run was made with.
     pub host: H,
+    /// The journal's sink, with what the run wrote to it.
     pub journal: W,
+    /// How many times the run crossed out of the component.
     pub crossed: Crossed,
 }
 

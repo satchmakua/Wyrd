@@ -18,7 +18,9 @@ pub struct ModelUse {
     pub calls: u64,
     /// Of those, the ones that got no answer: the service was not reached, or refused.
     pub unanswered: u64,
+    /// Input tokens, as the service counted them.
     pub input_tokens: u64,
+    /// Output tokens, as the service counted them.
     pub output_tokens: u64,
     /// Nanodollars, over the answered calls to models the operator gave a price for.
     pub cost_nanodollars: u64,

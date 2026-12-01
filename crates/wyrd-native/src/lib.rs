@@ -73,7 +73,9 @@ impl Ty {
 /// Whether one function of the module was compiled, and if not, why.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FunctionReport {
+    /// The function's name.
     pub name: String,
+    /// Whether it was compiled.
     pub native: bool,
     /// How many expressions in it compiled code asks the run to evaluate (M20.6).
     #[serde(skip_serializing_if = "is_zero")]
@@ -110,7 +112,9 @@ impl Default for Limits {
 /// What a compiled run gave back: its entry point's value, and the steps it took.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeRun {
+    /// What the entry point returned.
     pub value: Value,
+    /// The steps it took: calls and turns of a loop.
     pub steps: u64,
 }
 

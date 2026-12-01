@@ -261,11 +261,14 @@ pub mod codes {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
+    /// The program is rejected until it is fixed.
     Error,
+    /// Advice: the program is not rejected for it.
     Warning,
 }
 
 impl Severity {
+    /// The severity as JSON and reports write it: `error` or `warning`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -281,8 +284,11 @@ impl Severity {
 /// point". `description` is a human-readable summary of the fix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repair {
+    /// What the edit does, in a line.
     pub description: String,
+    /// The text it replaces.
     pub span: Span,
+    /// The text it puts there.
     pub replacement: String,
 }
 
@@ -291,9 +297,11 @@ pub struct Repair {
 pub struct Diagnostic {
     /// A stable code from a registry (see [`codes`]).
     pub code: &'static str,
+    /// How serious it is.
     pub severity: Severity,
     /// One-line, human-facing summary of the violated rule.
     pub message: String,
+    /// Where it points.
     pub span: Span,
     /// The suggested edit. Per the repair law this should be present whenever a
     /// mechanical fix exists.
@@ -301,6 +309,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
+    /// An error-severity diagnostic with no repair.
     #[must_use]
     pub fn error(code: &'static str, message: impl Into<String>, span: Span) -> Self {
         Self {

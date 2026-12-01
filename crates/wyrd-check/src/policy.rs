@@ -66,16 +66,22 @@ impl Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Known {
+    /// Before a run: from its grants and principal.
     Run,
+    /// At an admission: from its report.
     Admission,
 }
 
 /// A fact a policy can ask about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FactSpec {
+    /// The fact's name, as a policy writes it: `model.usd`.
     pub name: &'static str,
+    /// How it may be compared.
     pub shape: Shape,
+    /// When it is known.
     pub known: Known,
+    /// What it is, in a line.
     pub summary: &'static str,
 }
 
@@ -214,7 +220,9 @@ pub fn effects() -> BTreeSet<&'static str> {
 /// A fact's value, as the caller states it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fact {
+    /// A word.
     Text(String),
+    /// A whole number.
     Count(u64),
     /// A budget, or dollars in billionths: `None` is unbounded.
     Limit(Option<u64>),
@@ -228,52 +236,77 @@ pub type Facts = BTreeMap<&'static str, Fact>;
 /// A name as written, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
+    /// The name.
     pub text: String,
+    /// Where it is written.
     pub span: Span,
 }
 
 /// One policy: its name and its rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
+    /// The policy's name.
     pub name: Named,
+    /// Its rules, in the order written.
     pub rules: Vec<Rule>,
 }
 
 /// One rule, and when it applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
+    /// What the rule does.
     pub what: What,
+    /// When it applies; `None` is always.
     pub when: Option<Condition>,
 }
 
 /// What a rule does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
+    /// `deny effect <effect>`: the run may not perform the effect.
     DenyEffect(Named),
+    /// `require <condition>`: the run's grants and principal meet the condition.
     Require(Condition),
+    /// `deny admit`: an admission is refused.
     DenyAdmit,
 }
 
 /// A condition over facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
+    /// `a && b`: both hold.
     And(Box<Condition>, Box<Condition>),
+    /// `a || b`: either holds.
     Or(Box<Condition>, Box<Condition>),
+    /// `!a`: it does not hold.
     Not(Box<Condition>),
+    /// `<fact> <op> <literal>`: a fact compared with a literal.
     Compare {
+        /// The fact.
         fact: Named,
+        /// The comparison.
         op: Op,
+        /// The literal.
         value: Literal,
+        /// Where the literal is written.
         value_span: Span,
     },
+    /// `<fact> within [...]`: every member of a set fact is in the list.
     Within {
+        /// The fact, a set.
         fact: Named,
+        /// The members allowed.
         list: BTreeSet<String>,
+        /// Where the list is written.
         list_span: Span,
     },
+    /// `<fact> contains <word>`: a set fact holds the word.
     Contains {
+        /// The fact, a set.
         fact: Named,
+        /// The member it must hold.
         value: String,
+        /// Where the member is written.
         value_span: Span,
     },
 }
@@ -281,11 +314,17 @@ pub enum Condition {
 /// A comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
+    /// `==`.
     Eq,
+    /// `!=`.
     Ne,
+    /// `<`.
     Lt,
+    /// `<=`.
     Le,
+    /// `>`.
     Gt,
+    /// `>=`.
     Ge,
 }
 
@@ -305,6 +344,7 @@ impl Op {
 /// A literal a fact is compared with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Literal {
+    /// A word, in quotes.
     Text(String),
     /// A number in billionths: `5` is 5,000,000,000 and `0.25` is 250,000,000.
     Number(u128),
@@ -315,7 +355,9 @@ pub enum Literal {
 /// A policy file, read: its policies, and what is wrong with it.
 #[derive(Debug)]
 pub struct Read {
+    /// The policies, in the order written.
     pub policies: Vec<Policy>,
+    /// What is wrong with the file.
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -1114,7 +1156,9 @@ fn plain_path(path: &str) -> String {
 /// Why a policy refuses: which policy and rule, and what failed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Refusal {
+    /// The policy's name.
     pub policy: String,
+    /// The policy's hash.
     pub hash: String,
     /// The rule, in canonical form.
     pub rule: String,
@@ -1131,9 +1175,19 @@ pub struct Refusal {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Unmet {
     /// The fact may be at most this: billionths for dollars, a whole number otherwise.
-    AtMost { fact: String, value: u128 },
+    AtMost {
+        /// The fact.
+        fact: String,
+        /// The most it may be.
+        value: u128,
+    },
     /// The fact's members must be among these.
-    Within { fact: String, allowed: Vec<String> },
+    Within {
+        /// The fact, a set.
+        fact: String,
+        /// The members allowed.
+        allowed: Vec<String>,
+    },
 }
 
 impl Unmet {
@@ -1190,8 +1244,11 @@ fn fact_of(name: &str) -> Option<&'static FactSpec> {
 /// canonical text, from which it can be read again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
+    /// The policy's name.
     pub name: String,
+    /// Its hash.
     pub hash: String,
+    /// Its canonical text.
     pub text: String,
 }
 
@@ -1252,6 +1309,7 @@ impl Policies {
         Policies::new(policies)
     }
 
+    /// Whether there are no policies.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
@@ -1417,9 +1475,13 @@ impl Policies {
 /// What one rule does to an entry point, as an audit says it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Bearing {
+    /// The policy's name.
     pub policy: String,
+    /// The policy's hash.
     pub hash: String,
+    /// The rule, in canonical form.
     pub rule: String,
+    /// How it bears on the entry point.
     pub bears: Bears,
 }
 

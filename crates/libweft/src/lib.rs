@@ -123,7 +123,9 @@ pub enum CallError {
     /// is outside what it was granted for. `grant` is the flag that would allow it,
     /// where one would.
     Denied {
+        /// What was refused, in words.
         message: String,
+        /// The flag that would allow it, where one would.
         grant: Option<String>,
     },
     /// The world answered with a failure — no such file, a refused connection — which

@@ -66,11 +66,15 @@ impl Default for TestConfig {
 /// What testing one function's contract came to.
 #[derive(Clone, Debug)]
 pub struct Tested {
+    /// The function's name.
     pub function: String,
+    /// Where it is declared.
     pub span: Span,
     /// How many `requires` and `ensures` clauses it states.
     pub requires: usize,
+    /// How many `ensures` clauses it states.
     pub ensures: usize,
+    /// What testing it came to.
     pub outcome: Outcome,
 }
 
@@ -82,7 +86,12 @@ pub enum Outcome {
     NotRun(String),
     /// Every `ensures` held, and the call gave back, at each of `cases` inputs the
     /// `requires` admitted, out of `drawn` generated.
-    Held { cases: u32, drawn: u32 },
+    Held {
+        /// The inputs the `requires` admitted.
+        cases: u32,
+        /// The inputs generated.
+        drawn: u32,
+    },
     /// It failed at an input: the smallest found that still fails.
     Failed(Box<Failed>),
 }
@@ -96,6 +105,7 @@ pub struct Failed {
     pub counterexample: Vec<(String, Value)>,
     /// How many smaller failing inputs were taken on the way to it.
     pub shrinks: u32,
+    /// How it failed.
     pub how: Failing,
 }
 
@@ -104,14 +114,22 @@ pub struct Failed {
 pub enum Failing {
     /// An `ensures` clause gave back `false`: its place among the `ensures`, and what
     /// the call gave back.
-    Broken { clause: usize, result: Value },
+    Broken {
+        /// Its place among the `ensures`.
+        clause: usize,
+        /// What the call gave back.
+        result: Value,
+    },
     /// The call stopped on an input its `requires` admits.
     Stopped(RuntimeError),
     /// A clause stopped, or gave back something other than a `Bool`: an `ensures`, or a
     /// `requires`, by its place among them.
     Clause {
+        /// Whether the clause is an `ensures`, rather than a `requires`.
         ensures: bool,
+        /// Its place among them.
         clause: usize,
+        /// What stopped it.
         error: RuntimeError,
     },
 }

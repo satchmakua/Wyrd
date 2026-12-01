@@ -22,8 +22,11 @@ use crate::value::{EvalError, Value};
 /// has left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeLimits {
+    /// The depth the call runs at, the call itself counted.
     pub depth: u64,
+    /// The run's depth limit.
     pub depth_limit: u64,
+    /// The steps the run has left.
     pub steps: u64,
 }
 
@@ -51,8 +54,11 @@ pub enum NativeOutcome {
 /// last asked the run for something, and every function that ran since then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeCall {
+    /// What the call came to.
     pub outcome: NativeOutcome,
+    /// The steps it took since it was called or last asked the run for something.
     pub steps: u64,
+    /// Every function that ran since then.
     pub ran: Vec<String>,
 }
 

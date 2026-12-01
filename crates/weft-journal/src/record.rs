@@ -46,15 +46,22 @@ pub struct Recording {
     pub recorded_at_ms: i64,
     /// The path the program was run from, as given.
     pub program_path: String,
+    /// The program's source text.
     pub source: String,
+    /// Each definition and its content hash (§6.2), in source order.
     pub definitions: Vec<Definition>,
+    /// The function the run starts at.
     pub entry: String,
+    /// The grants, as the operator wrote them.
     pub grants: Vec<String>,
     /// Each environment variable the program may see, with the value the operator gave
     /// it, or `None` if it passes through from the real environment.
     pub env: Vec<(String, Option<String>)>,
+    /// The seed the run's randomness is drawn from.
     pub seed: u64,
+    /// The most steps the run may take.
     pub max_steps: u64,
+    /// The clock the run sees.
     pub clock: Clock,
     /// The directory relative paths start from.
     pub cwd: String,
@@ -72,6 +79,7 @@ pub struct Recording {
     /// The operator's labels and clearances (M31), as their flags wrote them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// The clearances, as their flags wrote them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clearances: Vec<String>,
 }
@@ -79,7 +87,9 @@ pub struct Recording {
 /// What a finished recording holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordSummary {
+    /// How many records it holds.
     pub records: usize,
+    /// How many of those are events.
     pub events: usize,
     /// The last record's link.
     pub head: String,
@@ -105,6 +115,7 @@ pub trait Stopwatch: Send + std::fmt::Debug {
 pub struct Monotonic(Instant);
 
 impl Monotonic {
+    /// Starts a stopwatch at this moment.
     #[must_use]
     pub fn new() -> Self {
         Monotonic(Instant::now())
@@ -325,7 +336,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
     /// Go on with the journal of a durable run that stopped (M22): what comes next is
     /// written after its last record, and numbered on from its events. Nothing is
     /// written until there is something to write; where the run was resumed is written
-    /// by [`Recorder::resumed`].
+    /// by `Recorder::resumed`.
     ///
     /// # Errors
     ///

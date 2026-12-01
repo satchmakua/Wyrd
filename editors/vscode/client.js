@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 // The Wyrd client for VS Code (M28.8, ADR-0032). It starts `wyrd lsp` and connects it
 // to the editor: the checker's diagnostics as the code is written, each repair offered
@@ -29,8 +30,33 @@ const CAPABILITIES = {
 /** How long a stopping server has to answer `shutdown` and to exit. */
 const STOP_MS = 2000;
 
+/**
+ * The parts of the protocol's messages this client reads and writes.
+ *
+ * @typedef {{ line: number, character: number }} LspPosition
+ * @typedef {{ start: LspPosition, end: LspPosition }} LspRange
+ * @typedef {{ range: LspRange, severity?: number, code?: string | number, source?: string,
+ *   message: string }} LspDiagnostic
+ * @typedef {{ range: LspRange, newText: string }} LspTextEdit
+ * @typedef {{ title: string, isPreferred?: boolean, diagnostics?: LspDiagnostic[],
+ *   edit?: { changes?: Record<string, LspTextEdit[]> } }} LspCodeAction
+ * @typedef {{ name: string, detail?: string, kind: number, range: LspRange,
+ *   selectionRange: LspRange }} LspSymbol
+ * @typedef {{ contents: string | { value: string }, range?: LspRange }} LspHover
+ * @typedef {{ jsonrpc?: string, id?: number, method?: string, params?: unknown,
+ *   result?: unknown, error?: { code: number, message: string } }} LspMessage
+ */
+
 /** One connection to the server, over its standard input and output. */
 class Connection {
+  /**
+   * Read the server's output, and wait to be written to.
+   *
+   * @param {import('child_process').ChildProcessWithoutNullStreams} child - The server's process.
+   * @param {(method: string, params: unknown) => void} notified - Called with each notification
+   *   the server sends.
+   * @param {(line: string) => void} log - Writes a line to the client's output.
+   */
   constructor(child, notified, log) {
     this.child = child;
     this.notified = notified;
@@ -41,7 +67,12 @@ class Connection {
     child.stdout.on('data', (chunk) => this.receive(chunk));
   }
 
-  /** Write one message; false when the server can no longer be written to. */
+  /**
+   * Write one message; false when the server can no longer be written to.
+   *
+   * @param {LspMessage} message - The message.
+   * @returns {boolean} Whether it was written.
+   */
   send(message) {
     const stdin = this.child.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return false;
@@ -50,6 +81,13 @@ class Connection {
     return true;
   }
 
+  /**
+   * Send a request, and wait for its answer.
+   *
+   * @param {string} method - The request's method.
+   * @param {unknown} params - Its parameters.
+   * @returns {Promise<unknown>} The result, or a failure with the server's error.
+   */
   request(method, params) {
     this.nextId += 1;
     const id = this.nextId;
@@ -62,11 +100,21 @@ class Connection {
     });
   }
 
+  /**
+   * Send a notification, which has no answer.
+   *
+   * @param {string} method - The notification's method.
+   * @param {unknown} params - Its parameters.
+   */
   notify(method, params) {
     this.send({ jsonrpc: '2.0', method, params });
   }
 
-  /** Read whole messages out of what has arrived: a header, a blank line, the body. */
+  /**
+   * Read whole messages out of what has arrived: a header, a blank line, the body.
+   *
+   * @param {Buffer} chunk - What arrived.
+   */
   receive(chunk) {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     for (;;) {
@@ -89,6 +137,12 @@ class Connection {
     }
   }
 
+  /**
+   * Hand on one message: an answer to its request, a notification to `notified`; a
+   * request from the server is refused.
+   *
+   * @param {LspMessage} message - The message.
+   */
   dispatch(message) {
     if (message.method === undefined) {
       const waiting = this.waiting.get(message.id);
@@ -111,14 +165,25 @@ class Connection {
     }
   }
 
-  /** The server has gone: every request still waiting fails. */
+  /**
+   * The server has gone: every request still waiting fails.
+   *
+   * @param {Error} reason - What each fails with.
+   */
   close(reason) {
     for (const waiting of this.waiting.values()) waiting.reject(reason);
     this.waiting.clear();
   }
 }
 
-/** `promise`, or a failure once `ms` have passed. */
+/**
+ * `promise`, or a failure once `ms` have passed.
+ *
+ * @template T
+ * @param {Promise<T>} promise - What to wait for.
+ * @param {number} ms - How long to wait, in milliseconds.
+ * @returns {Promise<T>} What `promise` comes to, if it comes in time.
+ */
 function within(promise, ms) {
   let timer;
   const late = new Promise((_, reject) => {
@@ -127,7 +192,14 @@ function within(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-/** The client, made from VS Code's API (`vscode`). */
+/**
+ * The client, made from VS Code's API (`vscode`).
+ *
+ * @param {typeof import('vscode')} vscode - VS Code's API, or a stand-in for it.
+ * @returns {{activate: (context: import('vscode').ExtensionContext) => void,
+ *   deactivate: () => Promise<number | null>}}
+ *   The extension's entry points.
+ */
 module.exports = function connect(vscode) {
   // VS Code's severities count from Error = 0; LSP's count from Error = 1.
   const SEVERITIES = ['Error', 'Warning', 'Information', 'Hint'];
@@ -138,6 +210,12 @@ module.exports = function connect(vscode) {
     end: { line: r.end.line, character: r.end.character },
   });
 
+  /**
+   * A diagnostic as VS Code shows it.
+   *
+   * @param {LspDiagnostic} d - The diagnostic, as the server sent it.
+   * @returns {import('vscode').Diagnostic} VS Code's diagnostic.
+   */
   function toDiagnostic(d) {
     const severity = vscode.DiagnosticSeverity[SEVERITIES[(d.severity || 1) - 1]];
     const shown = new vscode.Diagnostic(toRange(d.range), d.message, severity);
@@ -156,7 +234,12 @@ module.exports = function connect(vscode) {
 
   let running = null;
 
-  /** Start the server and connect it to the editor. */
+  /**
+   * Start the server and connect it to the editor.
+   *
+   * @param {import('vscode').ExtensionContext} context - The extension's context, which
+   *   holds what it subscribes.
+   */
   function activate(context) {
     const command = vscode.workspace.getConfiguration('wyrd').get('path') || 'wyrd';
     const output = vscode.window.createOutputChannel('Wyrd');
@@ -236,6 +319,11 @@ module.exports = function connect(vscode) {
         });
     const identify = (document) => ({ uri: document.uri.toString() });
 
+    /**
+     * Tell the server of a Wyrd document the editor opened, once.
+     *
+     * @param {import('vscode').TextDocument} document - The document.
+     */
     function open(document) {
       const uri = document.uri.toString();
       if (document.languageId !== 'wyrd' || documents.has(uri)) return;
@@ -244,6 +332,11 @@ module.exports = function connect(vscode) {
         textDocument: { uri, languageId: 'wyrd', version: document.version, text: document.getText() },
       });
     }
+    /**
+     * Send a changed document's whole text.
+     *
+     * @param {import('vscode').TextDocumentChangeEvent} event - The change.
+     */
     function change(event) {
       const { document } = event;
       const uri = document.uri.toString();
@@ -254,6 +347,11 @@ module.exports = function connect(vscode) {
         contentChanges: [{ text: document.getText() }],
       });
     }
+    /**
+     * Tell the server a document closed, and clear its diagnostics.
+     *
+     * @param {import('vscode').TextDocument} document - The document.
+     */
     function close(document) {
       const uri = document.uri.toString();
       if (!documents.delete(uri)) return;
@@ -261,6 +359,12 @@ module.exports = function connect(vscode) {
       shown.delete(document.uri);
     }
 
+    /**
+     * A code action as VS Code offers it: a quick fix, with its edits.
+     *
+     * @param {LspCodeAction} a - The action, as the server sent it.
+     * @returns {import('vscode').CodeAction} VS Code's code action.
+     */
     function toCodeAction(a) {
       const action = new vscode.CodeAction(a.title, vscode.CodeActionKind.QuickFix);
       action.isPreferred = Boolean(a.isPreferred);
@@ -276,6 +380,12 @@ module.exports = function connect(vscode) {
     // VS Code counts symbol kinds from File = 0; LSP counts them from File = 1.
     const toSymbol = (s) =>
       new vscode.DocumentSymbol(s.name, s.detail || '', s.kind - 1, toRange(s.range), toRange(s.selectionRange));
+    /**
+     * A hover as VS Code shows it.
+     *
+     * @param {LspHover | null} h - The hover, as the server sent it, or nothing.
+     * @returns {import('vscode').Hover | undefined} VS Code's hover, or `undefined` for none.
+     */
     function toHover(h) {
       if (!h) return undefined;
       const value = typeof h.contents === 'string' ? h.contents : h.contents.value;
@@ -299,7 +409,7 @@ module.exports = function connect(vscode) {
           ask('textDocument/formatting', {
             textDocument: identify(document),
             options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
-          }).then((edits) => (edits || []).map((e) => vscode.TextEdit.replace(toRange(e.range), e.newText))),
+          }).then((/** @type {LspTextEdit[] | null} */ edits) => (edits || []).map((e) => vscode.TextEdit.replace(toRange(e.range), e.newText))),
       }),
       vscode.languages.registerCodeActionsProvider(
         selector,
@@ -309,14 +419,14 @@ module.exports = function connect(vscode) {
               textDocument: identify(document),
               range: fromRange(range),
               context: { diagnostics: ((context && context.diagnostics) || []).map(fromDiagnostic) },
-            }).then((actions) => (actions || []).map(toCodeAction)),
+            }).then((/** @type {LspCodeAction[] | null} */ actions) => (actions || []).map(toCodeAction)),
         },
         { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] },
       ),
       vscode.languages.registerDocumentSymbolProvider(selector, {
         provideDocumentSymbols: (document) =>
-          ask('textDocument/documentSymbol', { textDocument: identify(document) }).then((symbols) =>
-            (symbols || []).map(toSymbol),
+          ask('textDocument/documentSymbol', { textDocument: identify(document) }).then(
+            (/** @type {LspSymbol[] | null} */ symbols) => (symbols || []).map(toSymbol),
           ),
       }),
       vscode.languages.registerHoverProvider(selector, {
@@ -329,7 +439,11 @@ module.exports = function connect(vscode) {
     );
     for (const document of vscode.workspace.textDocuments) open(document);
 
-    /** `shutdown`, then `exit`: the server's exit code, or null if it never ran. */
+    /**
+     * `shutdown`, then `exit`.
+     *
+     * @returns {Promise<number | null>} The server's exit code, or null if it never ran.
+     */
     function stop() {
       stopping = true;
       if (gone) return exited;
@@ -346,6 +460,11 @@ module.exports = function connect(vscode) {
     running = { stop };
   }
 
+  /**
+   * Stop the server, if it is running.
+   *
+   * @returns {Promise<number | null>} Its exit code, or null if it was not running.
+   */
   function deactivate() {
     const stopping = running ? running.stop() : Promise.resolve(null);
     running = null;

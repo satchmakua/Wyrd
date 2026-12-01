@@ -204,7 +204,9 @@ pub struct Run {
 /// interpreter reports in full.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeStats {
+    /// Calls the compiled code finished.
     pub calls: u64,
+    /// Calls it handed back to the interpreter.
     pub handed_back: u64,
     /// How many times compiled code asked the run to evaluate an expression for it
     /// (M20.6).

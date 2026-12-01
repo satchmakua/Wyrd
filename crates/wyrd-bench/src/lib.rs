@@ -136,8 +136,11 @@ pub fn apply_repair(source: &str, repair: &wyrd_syntax::Repair) -> String {
 /// How one task fared.
 #[derive(Clone, Debug, Serialize)]
 pub struct TaskOutcome {
+    /// The task's name.
     pub name: &'static str,
+    /// What kind of defect it holds.
     pub category: Category,
+    /// What a solver has to notice, in one line.
     pub description: &'static str,
     /// Diagnostics before any repair was applied.
     pub initial_diagnostics: usize,
@@ -154,7 +157,9 @@ pub struct TaskOutcome {
 /// The whole benchmark run.
 #[derive(Clone, Debug, Serialize)]
 pub struct BenchReport {
+    /// The report's schema.
     pub schema: &'static str,
+    /// How each task fared, in the task set's order.
     pub tasks: Vec<TaskOutcome>,
     /// Total diagnostics observed across every round of every task.
     pub diagnostics_total: usize,
@@ -169,9 +174,11 @@ pub struct BenchReport {
     pub repair_convergence: f64,
     /// Tasks that converged, over all tasks (controls included).
     pub converged: usize,
+    /// Tasks in the set.
     pub total: usize,
     /// Stated in the artifact itself so a reader cannot mistake it for G1.
     pub measures: &'static str,
+    /// What the run does not measure, stated beside what it does.
     pub does_not_measure: &'static str,
 }
 

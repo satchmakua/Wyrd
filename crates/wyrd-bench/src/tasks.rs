@@ -51,10 +51,13 @@ pub enum Category {
 /// One benchmark task.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Task {
+    /// The task's name.
     pub name: &'static str,
+    /// What kind of defect it holds.
     pub category: Category,
     /// What a solver has to notice, in one line.
     pub description: &'static str,
+    /// The program the harness starts from.
     pub source: &'static str,
     /// What `main` returns once the program is repaired, for a task that can run in a
     /// world that grants nothing: such a task also runs `main` once it checks, and

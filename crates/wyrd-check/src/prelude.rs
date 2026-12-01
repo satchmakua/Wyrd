@@ -13,12 +13,19 @@
 /// What a method can be called on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Receiver {
+    /// Text.
     Str,
+    /// A list.
     List,
+    /// A map.
     Map,
+    /// A whole number.
     Int,
+    /// A floating-point number.
     Float,
+    /// An `Option`.
     Option,
+    /// A `Result`.
     Result,
     /// Who a run acts as (§9.5).
     Principal,
@@ -47,7 +54,9 @@ pub enum Returns {
 /// One built-in method.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Method {
+    /// What it is called on.
     pub receiver: Receiver,
+    /// Its name.
     pub name: &'static str,
     /// The accepted argument counts, excluding the receiver.
     pub arity: &'static [usize],
@@ -58,6 +67,7 @@ pub struct Method {
     pub returns: Returns,
     /// Its type, as [`crate::ty::Signature`] reads it: `(Int) -> Option[T]`.
     pub sig: &'static str,
+    /// What it does, in a line.
     pub summary: &'static str,
 }
 
@@ -65,10 +75,13 @@ pub struct Method {
 /// (`range`).
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Function {
+    /// How it is called: `json.parse`, or a bare name.
     pub path: &'static str,
+    /// The accepted argument counts.
     pub arity: &'static [usize],
     /// Its type: `(Str) -> Result[?, Str]`.
     pub sig: &'static str,
+    /// What it does, in a line.
     pub summary: &'static str,
 }
 
@@ -626,12 +639,14 @@ pub struct Operation {
     pub path: &'static str,
     /// The effect it belongs to, as it appears in a `uses` row.
     pub effect: &'static str,
+    /// How many arguments it takes.
     pub arity: usize,
     /// What it gives back.
     pub returns: Returns,
     /// Its type: `(Int) -> Int`. A handler that answers it resumes with a value of the
     /// type it gives back.
     pub sig: &'static str,
+    /// What it does, in a line.
     pub summary: &'static str,
 }
 
@@ -754,6 +769,7 @@ pub fn operation(path: &str) -> Option<&'static Operation> {
 /// One operation of a prelude capability, called on a value of it: `fs.read(path)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CapabilityOperation {
+    /// Its name: `read`, in `fs.read(path)`.
     pub name: &'static str,
     /// The accepted argument counts, excluding the capability itself.
     pub arity: &'static [usize],
@@ -763,6 +779,7 @@ pub struct CapabilityOperation {
     pub returns: Returns,
     /// Its type: `(Str) -> Result[Str, Str]`.
     pub sig: &'static str,
+    /// What it does, in a line.
     pub summary: &'static str,
 }
 
@@ -773,13 +790,16 @@ pub struct CapabilityOperation {
 /// every one against what was granted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Capability {
+    /// The capability's type name.
     pub name: &'static str,
     /// The grant that supplies it: `--grant <grant>=…`. Also the conventional name of a
     /// parameter holding it.
     pub grant: &'static str,
     /// What `narrow` takes by name on a value of it: `net.narrow(hosts: […])`.
     pub narrow_by: &'static [&'static str],
+    /// Its operations.
     pub operations: &'static [CapabilityOperation],
+    /// What it is authority over, in a line.
     pub summary: &'static str,
 }
 
@@ -929,6 +949,7 @@ pub struct Provider {
     /// Where its calls go, unless the operator says otherwise
     /// (`--grant model.endpoint=<name>=<url>`).
     pub endpoint: &'static str,
+    /// What it is, in a few words.
     pub summary: &'static str,
 }
 
@@ -959,9 +980,11 @@ pub const GOVERNING_METHODS: &[&str] = &["narrow", "metered", "read_only", "revo
 /// A record type the prelude declares, with each field's type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Record {
+    /// The record's type name.
     pub name: &'static str,
     /// Field names and the names of their types, in declaration order.
     pub fields: &'static [(&'static str, &'static str)],
+    /// What it holds, in a line.
     pub summary: &'static str,
 }
 

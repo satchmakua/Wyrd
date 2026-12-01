@@ -1,9 +1,10 @@
-"""Compare two journals of the same run made in different places: the header, every
-interaction with its provenance, and the end, with each run's granted directories read
-as the same names, and times aside.
+r"""Compare two journals of the same run made in different places.
+
+The header, every interaction with its provenance, and the end are compared, with each
+run's granted directories read as the same names, and times aside.
 
 Two runs of one program in two filesystems resolve its grants to different real
-directories (`/data` in the agent, `C:\\...\\data` on a Windows host). Each journal says
+directories (`/data` in the agent, `C:\...\data` on a Windows host). Each journal says
 where its own grants resolved, in its first interactions, so each one's paths are read
 relative to those, and the rest has to match exactly.
 
@@ -11,20 +12,36 @@ Usage: python -I compare.py <a.wyj> <b.wyj>     (exit 0 when they agree)
 """
 import json
 import sys
+from typing import Any
 
 # Times, and where the run was made: different by design between two runs.
 UNTIMED = {"at_us", "recorded_at_ms", "duration_us", "cwd"}
 
 
-def records(path):
+def records(path: str) -> list[dict[str, Any]]:
+    """A journal's records, in order: every line after the magic is `<link> <record>`.
+
+    Args:
+        path: The journal.
+
+    Returns:
+        Its records.
+    """
     with open(path, encoding="utf-8") as journal:
         lines = journal.read().splitlines()
     return [json.loads(line.split(" ", 1)[1]) for line in lines[1:]]
 
 
-def roots(found):
-    """Where each grant resolved: `grant fs.read=data` -> the answer to resolving `data`."""
-    named = {}
+def roots(found: list[dict[str, Any]]) -> dict[str, str]:
+    """Where each grant resolved: `grant fs.read=data` -> the answer to resolving `data`.
+
+    Args:
+        found: A journal's records.
+
+    Returns:
+        Each resolved root, and the name it is read as: ``<data>``.
+    """
+    named: dict[str, str] = {}
     for record in found:
         if record["kind"] != "event":
             continue
@@ -36,8 +53,18 @@ def roots(found):
     return named
 
 
-def portable(value, named):
-    """`value` with each path under a granted root written relative to the root's name."""
+def portable(value: Any, named: dict[str, str]) -> Any:
+    """`value` with each path under a granted root written relative to the root's name.
+
+    Times, and where the run was made, are left out.
+
+    Args:
+        value: A record, or a value in one.
+        named: Each resolved root, and its name.
+
+    Returns:
+        The value, portable between the two places.
+    """
     if isinstance(value, dict):
         return {key: portable(inner, named) for key, inner in value.items() if key not in UNTIMED}
     if isinstance(value, list):
@@ -49,7 +76,8 @@ def portable(value, named):
     return value
 
 
-def main():
+def main() -> None:
+    """Print whether the two journals agree, and exit 1, with the first difference, if not."""
     a, b = records(sys.argv[1]), records(sys.argv[2])
     pa = [portable(record, roots(a)) for record in a]
     pb = [portable(record, roots(b)) for record in b]

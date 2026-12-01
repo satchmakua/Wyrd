@@ -44,6 +44,7 @@ impl Labels {
         }
     }
 
+    /// Whether it carries no label.
     #[must_use]
     #[inline]
     pub fn is_empty(&self) -> bool {
@@ -55,6 +56,7 @@ impl Labels {
         self.0.iter().flat_map(|set| set.iter().map(|name| &**name))
     }
 
+    /// Whether it carries the label `name`.
     #[must_use]
     pub fn contains(&self, name: &str) -> bool {
         self.0.as_ref().is_some_and(|set| set.contains(name))
@@ -324,7 +326,10 @@ pub enum Treats {
     /// It moves values, or reads only a container's shape. Its result keeps the labels
     /// of what it moved and adds the receiver's own labels and its arguments'. The
     /// argument at `kept`, if there is one, is moved as it is and adds nothing.
-    Moves { kept: Option<usize> },
+    Moves {
+        /// The argument moved as it is, if there is one.
+        kept: Option<usize>,
+    },
 }
 
 /// The prelude methods that move values or read only a shape, by the kind of value they
@@ -442,7 +447,9 @@ impl Place {
 /// One `--label` or `--clear` flag: a label, and a place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rule {
+    /// The label.
     pub label: Arc<str>,
+    /// The place it labels, or is cleared for.
     pub place: Place,
 }
 
@@ -524,6 +531,7 @@ impl Rules {
         Ok(rules)
     }
 
+    /// Whether there are no rules: no `--label` and no `--clear`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sources.is_empty() && self.clearances.is_empty()
@@ -562,9 +570,13 @@ impl Rules {
 /// Where an operation reads or sends: a real path, a host, a model, or a variable.
 #[derive(Clone, Copy, Debug)]
 pub enum Here<'p> {
+    /// A real path.
     Fs(&'p Path),
+    /// A host.
     Net(&'p str),
+    /// A model, as `provider/id`.
     Model(&'p str),
+    /// An environment variable.
     Env(&'p str),
 }
 

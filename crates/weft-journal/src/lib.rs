@@ -101,14 +101,17 @@ use wyrd_eval::Provenance;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Record {
+    /// A payload, kept once by its hash.
     Blob(Blob),
     /// Boxed: the header is far larger than the records that follow it.
     Run(Box<Header>),
+    /// One external interaction.
     Event(Event),
     /// In a durable journal: an act about to be made.
     Intent(Intent),
     /// In a durable journal: where a run that had stopped was resumed.
     Resumed(Resumed),
+    /// How the run finished.
     End(End),
 }
 
@@ -119,6 +122,7 @@ pub enum Record {
 pub struct Intent {
     /// The event it will be.
     pub index: usize,
+    /// The operation it will be, as an event names it.
     pub op: String,
     /// Its arguments, payloads by hash: what the event's arguments will be.
     pub args: serde_json::Value,
@@ -144,10 +148,12 @@ pub struct Resumed {
 /// A payload, by the BLAKE3 hash of its text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blob {
+    /// The BLAKE3 hash of `text`.
     pub hash: String,
     /// Kept for replay, never shown (see the crate docs).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secret: bool,
+    /// The payload.
     pub text: String,
 }
 
@@ -158,14 +164,19 @@ pub struct Header {
     pub wyrd: String,
     /// When, in milliseconds since the Unix epoch.
     pub recorded_at_ms: i64,
+    /// The program the run ran.
     pub program: Program,
+    /// The function the run started at.
     pub entry: String,
     /// The grants, as the operator wrote them.
     pub grants: Vec<String>,
     /// The environment the program could see, by name.
     pub env: Vec<EnvVar>,
+    /// The seed the run's randomness was drawn from.
     pub seed: u64,
+    /// The most steps the run could take.
     pub max_steps: u64,
+    /// The clock the run saw.
     pub clock: Clock,
     /// The directory relative paths started from.
     pub cwd: String,
@@ -238,7 +249,9 @@ pub struct ProcessNote {
 /// One row of a ceiling: a guarantee, and the granularity it holds at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ceiling {
+    /// What is guaranteed.
     pub guarantee: String,
+    /// The granularity it holds at.
     pub granularity: String,
 }
 
@@ -257,8 +270,11 @@ pub struct Redaction {
 /// requests to which authority, read from which environment variable. Never its value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialNote {
+    /// The authority the header is attached for: requests to it, and to no other.
     pub authority: String,
+    /// The header's name.
     pub header: String,
+    /// The environment variable its value is read from.
     pub env: String,
 }
 
@@ -279,14 +295,18 @@ pub struct Program {
 /// A definition and the hash of its name-erased canonical form.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Definition {
+    /// What kind of definition it is.
     pub kind: String,
+    /// Its name.
     pub name: String,
+    /// The hash of its name-erased canonical form.
     pub hash: String,
 }
 
 /// An environment variable the operator let the program see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvVar {
+    /// The variable's name.
     pub name: String,
     /// The blob holding the value the operator gave it, or `None` if it was passed
     /// through from the real environment — in which case each reading of it is an
@@ -316,6 +336,7 @@ pub struct Event {
     pub op: String,
     /// The program operation it served, and the authority behind it.
     pub provenance: Provenance,
+    /// What it was asked, payloads by hash.
     pub args: serde_json::Value,
     /// `{"ok": …}` or `{"err": "…"}`.
     pub result: serde_json::Value,

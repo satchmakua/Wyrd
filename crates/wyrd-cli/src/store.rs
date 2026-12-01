@@ -50,7 +50,9 @@ fn verification() -> Verification {
 /// What `wyrd admit` decided, and what the command has to write.
 #[derive(Debug)]
 pub struct Admitted {
+    /// The report to print.
     pub report: String,
+    /// Whether the admission was refused.
     pub failed: bool,
     /// The module's new text, when a patch changed it.
     pub module: Option<String>,
@@ -72,15 +74,19 @@ impl Admitted {
 /// The inputs of one admission.
 #[derive(Debug)]
 pub struct Admit<'a> {
+    /// The module's path, as the operator named it.
     pub module_path: &'a str,
+    /// The module's text as it stands.
     pub module: &'a str,
     /// The patch's path and text, if one is being admitted.
     pub patch: Option<(&'a str, &'a str)>,
+    /// Who wrote the code being admitted.
     pub author: &'a Principal,
     /// The instruction's path and text, if the code was written against one.
     pub instruction: Option<(&'a str, &'a str)>,
     /// The store's log as it stands, if there is one yet.
     pub store: Option<&'a str>,
+    /// When, in milliseconds since the Unix epoch.
     pub at_ms: i64,
     /// The policies the admission is held to (M29): a `deny admit` that holds refuses
     /// it, and nothing is written.

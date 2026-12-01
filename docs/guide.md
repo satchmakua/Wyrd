@@ -102,7 +102,10 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
 | `cargo test --all` | Run the tests (796 passing) |
-| `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
+| `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
+| `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
+| `npm ci --prefix lint && npm run --prefix lint lint` | The VS Code client's JSDoc and its types |
 | `cargo build --release` | Optimized build |
 
 ### In an editor

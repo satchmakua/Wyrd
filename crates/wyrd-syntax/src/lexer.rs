@@ -12,7 +12,9 @@ use crate::token::{Span, Token, TokenKind};
 /// diagnostics gathered along the way.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lexed {
+    /// The tokens, ending in [`TokenKind::Eof`].
     pub tokens: Vec<Token>,
+    /// What went wrong, in source order.
     pub diagnostics: Vec<Diagnostic>,
 }
 

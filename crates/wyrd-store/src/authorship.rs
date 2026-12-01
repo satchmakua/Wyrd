@@ -35,7 +35,12 @@ pub const MAGIC: &str = "wyrd.store.v0";
 #[serde(tag = "entry", rename_all = "snake_case")]
 pub enum Entry {
     /// Text kept by its hash.
-    Text { hash: String, text: String },
+    Text {
+        /// The text's content hash.
+        hash: String,
+        /// The text.
+        text: String,
+    },
     /// A definition admitted to the codebase.
     Admitted(Box<Admission>),
 }
@@ -47,6 +52,7 @@ pub struct Admission {
     pub definition: String,
     /// What the definition is called where it was admitted, and what it is.
     pub name: String,
+    /// What kind of definition it is: a function, a type, a constant.
     pub kind: String,
     /// The module it was admitted to.
     pub module: String,
@@ -77,7 +83,9 @@ pub struct Admission {
 /// summed into one verdict, so nothing reads as proved that was not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verification {
+    /// The classes admission checked.
     pub checked: Vec<String>,
+    /// The classes it did not check.
     pub not_checked: Vec<String>,
 }
 
@@ -87,7 +95,9 @@ pub struct Verification {
 pub struct Broken {
     /// The first entry that does not fit, counting from 1; 0 for the first line.
     pub entry: usize,
+    /// The line the entry is on, counting from 1.
     pub line: usize,
+    /// Why it does not fit.
     pub reason: String,
 }
 

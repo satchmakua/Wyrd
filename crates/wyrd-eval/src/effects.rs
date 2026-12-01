@@ -36,6 +36,7 @@ pub struct SplitMix64 {
 }
 
 impl SplitMix64 {
+    /// A generator that starts from `seed`.
     #[must_use]
     pub fn new(seed: u64) -> Self {
         Self { state: seed }

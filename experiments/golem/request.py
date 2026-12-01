@@ -1,21 +1,31 @@
-"""A `weft.run.v0` request for the agent, made from a journal's header: the run the journal
-recorded, asked for again with the same program, grants, environment, seed, budget,
-clock, and principal, from the agent's own root directory.
+"""A `weft.run.v0` request for the agent, made from a journal's header.
+
+It is the run the journal recorded, asked for again with the same program, grants,
+environment, seed, budget, clock, and principal, from the agent's own root directory.
 
 Usage: python -I request.py <journal.wyj> > request.json
 """
 import json
 import sys
+from typing import Any
 
 
-def records(path):
-    """A journal's records, in order: every line after the magic is `<link> <record>`."""
+def records(path: str) -> list[dict[str, Any]]:
+    """A journal's records, in order: every line after the magic is `<link> <record>`.
+
+    Args:
+        path: The journal.
+
+    Returns:
+        Its records.
+    """
     with open(path, encoding="utf-8") as journal:
         lines = journal.read().splitlines()
     return [json.loads(line.split(" ", 1)[1]) for line in lines[1:]]
 
 
-def main():
+def main() -> None:
+    """Print the request for the journal the arguments name."""
     found = records(sys.argv[1])
     blobs = {record["hash"]: record["text"] for record in found if record["kind"] == "blob"}
     header = next(record for record in found if record["kind"] == "run")

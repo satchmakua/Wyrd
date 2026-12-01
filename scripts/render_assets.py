@@ -78,12 +78,31 @@ TOP = 46
 
 
 def transcript_lines() -> list[str]:
+    """The flagship transcript, line by line.
+
+    Returns:
+        Its lines.
+    """
     return TRANSCRIPT.read_text(encoding="utf-8").splitlines()
 
 
 def find(lines: list[str], start: str, after: int) -> int:
-    """The first line at or after `after` that starts with `start`: the beats are in
-    the transcript's order, so each line is looked for after the one before it."""
+    """The first line at or after `after` that starts with `start`.
+
+    The beats are in the transcript's order, so each line is looked for after the one before
+    it.
+
+    Args:
+        lines: The transcript's lines.
+        start: What the line starts with.
+        after: The first line to look at.
+
+    Returns:
+        The line's index.
+
+    Raises:
+        SystemExit: If no line from `after` on starts with `start`.
+    """
     for index in range(after, len(lines)):
         if lines[index].startswith(start):
             return index
@@ -91,8 +110,17 @@ def find(lines: list[str], start: str, after: int) -> int:
 
 
 def fit(line: str) -> list[str]:
-    """A transcript line as the card shows it: placeholders elided, wide columns
-    narrowed, a long command continued on a second line, a long line cut."""
+    """A transcript line as the card shows it.
+
+    Placeholders are elided, wide columns narrowed, a long command continued on a second
+    line, and a long line cut.
+
+    Args:
+        line: The transcript's line.
+
+    Returns:
+        The lines the card shows for it: one, or two for a continued command.
+    """
     line = re.sub(r"<(journal|store|dir)>", "…", line)
     # The rows of `why`'s code table are set in narrower columns, alike, so they still
     # line up; the instruction a patch was written against is left out.
@@ -112,7 +140,14 @@ def fit(line: str) -> list[str]:
 
 
 def spans(line: str) -> str:
-    """One line, coloured by what it is."""
+    """One line, coloured by what it is.
+
+    Args:
+        line: The line, as the card shows it.
+
+    Returns:
+        The line as SVG text, escaped, in coloured spans.
+    """
     text = escape(line)
     if line.startswith("$ "):
         return f'<tspan class="prompt">$</tspan><tspan class="cmd">{text[1:]}</tspan>'
@@ -135,6 +170,13 @@ def spans(line: str) -> str:
 
 
 def flagship_svg() -> str:
+    """The flagship card: each beat's caption, then its lines from the transcript.
+
+    A line the card shows that is no longer in the transcript stops the script.
+
+    Returns:
+        The SVG.
+    """
     lines = transcript_lines()
     rows: list[tuple[str, str]] = []
     cursor = 0
@@ -171,7 +213,7 @@ def flagship_svg() -> str:
         f'<text class="title" x="{width / 2}" y="20" text-anchor="middle">'
         "the flagship, end to end · abridged from examples/flagship/transcript.txt</text>",
     ]
-    y = TOP + 14
+    y: float = TOP + 14
     for kind, text in rows:
         if kind == "gap":
             y += 10
@@ -201,6 +243,11 @@ BOXES = [
 
 
 def how_svg() -> str:
+    """The path every interaction takes, in light and dark.
+
+    Returns:
+        The SVG.
+    """
     width, height = 980, 312
     box_w, box_h, gap, x0, y0 = 134, 70, 31, 14, 116
     out = [
@@ -230,7 +277,7 @@ def how_svg() -> str:
         '<marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="granthead" d="M0 0 L10 5 L0 10 z"/></marker>',
         "</defs>",
     ]
-    centers = []
+    centers: list[float] = []
     for i, (title, sub) in enumerate(BOXES):
         x = x0 + i * (box_w + gap)
         cls = "world" if title == "the world" else "box"
@@ -291,6 +338,16 @@ def how_svg() -> str:
 
 
 def social_png(path: Path) -> bool:
+    """Write the image GitHub shows for a link to the repository, if Pillow is installed.
+
+    A font it needs that is missing stops the script.
+
+    Args:
+        path: Where to write it.
+
+    Returns:
+        Whether it was written.
+    """
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
@@ -303,7 +360,19 @@ def social_png(path: Path) -> bool:
         "mono": [fonts / "consola.ttf", Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")],
     }
 
-    def font(kind: str, size: int):
+    def font(kind: str, size: int) -> ImageFont.FreeTypeFont:
+        """The first font of a kind that is installed, at a size.
+
+        Args:
+            kind: ``bold``, ``sans``, or ``mono``.
+            size: The size, in pixels.
+
+        Returns:
+            The font.
+
+        Raises:
+            SystemExit: If no font of the kind is installed.
+        """
         for candidate in candidates[kind]:
             if candidate.exists():
                 return ImageFont.truetype(str(candidate), size)
@@ -336,6 +405,7 @@ def social_png(path: Path) -> bool:
 
 
 def main() -> None:
+    """Write every image under docs/assets/."""
     ASSETS.mkdir(parents=True, exist_ok=True)
     for name, text in (("flagship.svg", flagship_svg()), ("how-a-run-works.svg", how_svg())):
         (ASSETS / name).write_bytes(text.encode("utf-8"))

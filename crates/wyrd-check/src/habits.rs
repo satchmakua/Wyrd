@@ -11,7 +11,9 @@ use crate::prelude::{self, Receiver};
 /// A name another language uses, and the Wyrd name for the same thing.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Alias {
+    /// The other language's name.
     pub foreign: &'static str,
+    /// The Wyrd name for the same thing.
     pub wyrd: &'static str,
 }
 

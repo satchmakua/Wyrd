@@ -59,15 +59,20 @@ pub enum NetGrant {
 pub struct FsGrant {
     /// The path as the operator wrote it.
     pub path: String,
+    /// Whether it may be read.
     pub read: bool,
+    /// Whether it may be written.
     pub write: bool,
 }
 
 /// Budgets the operator set on a granted `Model`: whichever were given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ModelBudget {
+    /// The most calls.
     pub calls: Option<u64>,
+    /// The most tokens.
     pub tokens: Option<u64>,
+    /// The most money, in nanodollars.
     pub nanodollars: Option<u64>,
 }
 
@@ -447,6 +452,7 @@ pub struct Ungranted {
     pub capability: &'static str,
     /// The kind of grant that supplies it: `fs`, `net`, or `model`.
     pub grant: &'static str,
+    /// Where the parameter is declared.
     pub span: Span,
 }
 
