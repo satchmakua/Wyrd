@@ -169,6 +169,32 @@ pub struct ModelAnswer {
     pub stop: String,
 }
 
+/// A file cited as evidence (M31.6, ADR-0038): something another tool made, such as a
+/// Kinescope bundle or a gatecheck report, which a run says it had, by hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Citation {
+    /// The path as the process wrote it: what `wyrd journal verify --evidence` looks
+    /// for again, under the directory it is given.
+    pub path: String,
+    /// Where the file really is, once the broker has admitted it as a read.
+    pub real: PathBuf,
+    /// What kind of evidence it is: a name such as `kinescope.bundle`.
+    pub kind: String,
+}
+
+/// What a cited file held when it was cited: its size and two hashes of its bytes,
+/// never the bytes. SHA-256 is there beside BLAKE3 so that a tool with only a standard
+/// library can check a citation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// How many bytes the file held.
+    pub size: u64,
+    /// The BLAKE3 hash of its bytes, in lower-case hexadecimal.
+    pub blake3: String,
+    /// The SHA-256 hash of its bytes, in lower-case hexadecimal.
+    pub sha256: String,
+}
+
 /// The world outside a run.
 ///
 /// Every method is one external interaction. Failures the program can handle come back
@@ -268,6 +294,19 @@ pub trait Host {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String>;
 
+    /// Cite a file as evidence: read it, and give back its size and hashes, never its
+    /// bytes (M31.6). The broker has admitted `citation.real` as a read. A live host
+    /// hashes the file; a recording host writes the citation down; a replaying host
+    /// answers from the record and reads nothing. There is no default: every host
+    /// decides what a citation is. A Wyrd run never calls this: a session does, for a
+    /// process citing what another tool made.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if there is no such file, it is a directory, or it cannot be
+    /// read.
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String>;
+
     /// The provenance of the interactions that follow, until the next call to this. A
     /// host that keeps no record ignores it.
     fn provenance(&mut self, _provenance: &Provenance) {}
@@ -333,6 +372,10 @@ impl<H: Host + ?Sized> Host for &mut H {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String> {
         (**self).tool(name, args, run)
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        (**self).cite(citation)
     }
 
     fn provenance(&mut self, provenance: &Provenance) {
@@ -401,5 +444,9 @@ impl Host for NoWorld {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String> {
         run()
+    }
+
+    fn cite(&mut self, _citation: &Citation) -> Result<Evidence, String> {
+        Err(NO_WORLD.to_string())
     }
 }

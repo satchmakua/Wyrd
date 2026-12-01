@@ -1,0 +1,5 @@
+default_provider: ollama
+default_models:
+  - ollama:qwen2.5:1.5b-instruct
+model_options:
+  temperature: 0.0

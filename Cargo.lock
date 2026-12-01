@@ -781,6 +781,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 name = "libweft"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "serde_json",
  "weft-host",
  "weft-journal",
@@ -1621,7 +1622,9 @@ dependencies = [
 name = "weft-host"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "serde_json",
+ "sha2",
  "ureq",
  "wyrd-eval",
 ]
@@ -1866,6 +1869,7 @@ name = "wyrd-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "blake3",
  "clap",
  "libweft",
  "serde",

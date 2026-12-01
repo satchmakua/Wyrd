@@ -32,7 +32,19 @@ pub use model::DEFAULT_MODEL_TIMEOUT;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use wyrd_eval::{Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall};
+use wyrd_eval::{Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall};
+
+/// The size and the BLAKE3 and SHA-256 hashes of the file at `path` (M31.6): what a
+/// citation records, and what `wyrd journal verify --evidence` computes again to check
+/// one. The file is read in pieces, never whole.
+///
+/// # Errors
+///
+/// Returns why the file cannot be hashed, in the fixed words the host uses for any
+/// file (`not found`, `is a directory`).
+pub fn digest(path: &Path) -> Result<Evidence, String> {
+    fs::digest(path)
+}
 
 /// The real world: this machine's filesystem, the network, the process environment,
 /// and the system clock.
@@ -155,5 +167,10 @@ impl Host for RealHost {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String> {
         run()
+    }
+
+    /// The file is read and hashed where the broker admitted it.
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        fs::digest(&citation.real)
     }
 }

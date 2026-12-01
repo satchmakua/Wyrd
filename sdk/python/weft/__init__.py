@@ -34,7 +34,7 @@ import subprocess
 import sys
 from importlib import metadata
 
-__all__ = ["Session", "Response", "WeftError", "Failed", "Denied", "Stopped", "SDK"]
+__all__ = ["Session", "Response", "Evidence", "WeftError", "Failed", "Denied", "Stopped", "SDK"]
 
 __version__ = "0.1.0"
 
@@ -91,6 +91,27 @@ class Response:
         return f"Response(status={self.status}, body={len(self.body)} chars)"
 
 
+class Evidence:
+    """A file cited as evidence, as the session's journal records it: its kind, its path as
+    written, its size, and its BLAKE3 and SHA-256 hashes (lower-case hex), never its bytes.
+    SHA-256 is there so that a tool with only the standard library can check it:
+    ``hashlib.sha256(data).hexdigest() == evidence.sha256``."""
+
+    def __init__(self, path, kind, size, blake3, sha256):
+        self.path = path
+        self.kind = kind
+        self.size = size
+        self.blake3 = blake3
+        self.sha256 = sha256
+
+    def __eq__(self, other):
+        return isinstance(other, Evidence) and vars(self) == vars(other)
+
+    def __repr__(self):
+        return (f"Evidence(kind={self.kind!r}, path={self.path!r}, size={self.size}, "
+                f"sha256={self.sha256[:16]}...)")
+
+
 def _main_file():
     main = sys.modules.get("__main__")
     path = getattr(main, "__file__", None)
@@ -137,13 +158,19 @@ class Session:
     handed to Python), ``principal``, and ``net_requests``. Replayed, all of it comes from
     the journal, and none may be given.
 
+    ``record=`` names a journal: every call, hash-chained, replayable. ``ledger=`` names a T0
+    ledger, beside a journal or alone: every call by the hash of what passed, never the
+    payload, which answers ``wyrd why`` and does not replay.
+
     The ``wyrd`` it runs is ``wyrd=``, else the ``WYRD`` environment variable, else the one
     this SDK's wheel installed, else ``wyrd`` on ``PATH``. ``session.wyrd`` says which.
     """
 
     def __init__(self, *, grants=(), env=(), credentials=(), principal=None, record=None,
-                 replay=None, net_requests=None, net_timeout=None, program=None, wyrd=None):
-        if replay and (grants or env or credentials or principal or record or net_requests):
+                 replay=None, net_requests=None, net_timeout=None, program=None, wyrd=None,
+                 ledger=None):
+        if replay and (grants or env or credentials or principal or record or net_requests
+                       or ledger):
             raise WeftError("a replayed session runs under its journal's grants; give only replay=")
         #: The ``wyrd`` binary the session runs.
         self.wyrd = _find_wyrd(wyrd)
@@ -168,6 +195,8 @@ class Session:
                 command += ["--net-timeout", str(net_timeout)]
             if record:
                 command += ["--record", os.fspath(record)]
+            if ledger:
+                command += ["--ledger", os.fspath(ledger)]
         try:
             self._process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -212,6 +241,17 @@ class Session:
     def exists(self, path):
         """Whether a file or directory is there."""
         return self._call("fs.exists", path=path)
+
+    def cite(self, path, kind):
+        """Cite a file another tool made as evidence, such as a Kinescope bundle
+        (``kinescope.bundle``) or a gatecheck report (``gatecheck.report``), and return its
+        ``Evidence``. It is read as ``read`` reads, under the same grants, and refused where a
+        read would be. The journal keeps its kind, its path as written, its size, and its
+        BLAKE3 and SHA-256 hashes, never its bytes; on replay the record answers and nothing
+        is read. ``wyrd journal verify <journal> --evidence <dir>`` hashes it again later.
+        A kind is a name of letters, digits, ``.``, ``-``, and ``_``."""
+        held = self._call("cite", path=os.fspath(path), kind=kind)
+        return Evidence(os.fspath(path), kind, held["size"], held["blake3"], held["sha256"])
 
     # --- The network -----------------------------------------------------------------
 

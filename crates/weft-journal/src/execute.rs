@@ -15,7 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
+    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
+    RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -188,6 +189,11 @@ impl<H: Host> Host for Execute<'_, H> {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String> {
         self.replay.tool(name, args, run)
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        // An observation: what the preview cited is what this run cited.
+        self.replay.cite(citation)
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

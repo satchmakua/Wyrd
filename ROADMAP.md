@@ -2745,21 +2745,24 @@ These come before M32. Phase 4's own order is unchanged.
   - A Linux wheel runs where its tag says and nowhere older.
   - The package is not published yet.
 
-- [ ] **M31.6 — Evidence cited by hash.** A run can cite a file another tool made, such as
-  a Kinescope bundle, a gatecheck report, or a Manifold trace, as evidence.
+- [x] **M31.6 — Evidence cited by hash** (2026-11-30). A run can cite a file another tool
+  made, such as a Kinescope bundle, a gatecheck report, or a Manifold trace, as evidence.
   - A citation is an observation made through the broker, so the file must be readable
-    under the run's grants. Weft reads it. The journal records the evidence's kind (any
-    name, such as `kinescope.bundle`), its path as written, its size, and its BLAKE3 and
-    SHA-256 hashes, but not its bytes. SHA-256 is there so a Python tool can check a
-    citation with the standard library.
-  - The SDK gains `Session.cite(path, kind)`, and `wyrd.session.v0` gains `cite`. A Wyrd
-    program doesn't get it yet.
-  - `wyrd journal show` lists a journal's evidence, and `wyrd why` names what the run
-    behind an output cited.
+    under the run's grants. Weft reads it, in pieces, whatever its size or bytes. The
+    journal records the evidence's kind (a name, such as `kinescope.bundle`), its path as
+    written, its size, and its BLAKE3 and SHA-256 hashes, but not its bytes. SHA-256 is
+    there so a Python tool can check a citation with the standard library.
+  - The SDK gains `Session.cite(path, kind)`, which returns an `Evidence`, and
+    `wyrd.session.v0` gains `cite`. A Wyrd program doesn't get it yet.
+  - `wyrd journal show` lists a journal's evidence, each hash in full, and `wyrd why`
+    names what the run behind an output cited.
   - `wyrd journal verify --evidence <dir>` hashes each cited file again under `<dir>` and
     says which match, which changed, and which are missing. A changed file fails the check.
+    A missing one is reported without failing it, since it contradicts nothing.
   - Replay answers a citation from the record, so a run replays where its evidence is gone.
-    A journal that cites nothing keeps its bytes.
+    A journal that cites nothing keeps its bytes: the header gains no field.
+  - A session can write a T0 ledger, beside its journal or alone (`wyrd session --ledger`,
+    the SDK's `ledger=`), so a record of hashes alone holds its citations too.
 
   **Test:** a session cites a Kinescope bundle and a gatecheck report, both made by live
   runs of those tools and kept as fixtures, and `verify --evidence` passes. It fails,
@@ -2767,6 +2770,69 @@ These come before M32. Phase 4's own order is unchanged.
   as missing. A citation outside the grants is refused as a read would be. The record
   replays with the files gone, and the ledger holds the citation's hashes. Every journal
   from before still verifies and replays.
+  - The fixtures (`examples/evidence/`) come from one live run, made for this milestone.
+    gatecheck 0.3.0 ran a three-task triage suite, graded by code, against
+    `qwen2.5:1.5b-instruct` on a local Ollama, with `--record`, so Kinescope 0.0.4 recorded
+    its three model calls. It took 8 s and cost nothing. Two tasks passed, and the third
+    answered "Fourteen" where 42 was wanted. The report is 3,140 bytes and the bundle 4,020.
+    gatecheck replays the run from the bundle offline with 0 divergences and the same three
+    answers.
+  - `crates/wyrd-cli/tests/evidence.rs` (4 tests) drives `wyrd session`. Both citations
+    answer the size, the SHA-256 Python's `hashlib` computed apart from Weft, and the
+    BLAKE3 of the whole file. The journal holds kind, path, and hashes with no text of the
+    report. `verify --evidence .` says "2 citations — 2 match, 0 changed, 0 missing".
+    `show` and `why` name both. With one byte of the bundle flipped, `verify` exits 1 and
+    names `changed  kinescope.bundle  evidence/kinescope-run.zip`, its JSON `"ok": false`
+    with `"broken": null`. With the report deleted, it says `missing … not found` and exits
+    0. A citation of a file outside `fs.read=evidence` gets exactly the denial a read of
+    it gets, and the session stops. A missing file and a kind that is not a name are
+    failures the process handles. The recording replays with `evidence/` deleted and
+    gives the same answers, and a replay that cites something else stops. The ledger holds
+    the same two `cite` results, and no blob.
+  - `crates/libweft/tests/session.rs::a_citation_is_held_as_a_read_is`: through the API, a
+    citation as written and as it resolves is refused with the same `CallError` a read
+    gets, and with no filesystem granted it names `--grant fs.read=<path>`.
+  - The SDK's tests (11, on Python 3.11) gain one. A recorded session cites both files. Each
+    `Evidence`, and each `cite` event read from the journal as JSON lines, matches
+    `hashlib.sha256` of the file. The replay runs with the files deleted, and
+    `wyrd journal verify --evidence` passes against the repository's copy.
+  - By hand: `examples/evidence/cite.py` records a session that cites both, reads the
+    report, and writes a summary; `verify --evidence .` matches both, and `why --output
+    out/evidence.txt` lists both citations before the write.
+  - Every journal from before: the 54 journals and ledgers on this machine verify with the
+    same verdict under the toolchain from before M31.6 (the M31.5 release) and this one.
+    Of the 38 Wyrd runs among them, both toolchains replay the same 28 whole: the sixth G1
+    run's journal and its published copy (622 interactions each), the ten planner journals
+    and their published copies, and six of Reeve's own. The other ten, the first five G1
+    runs' journals and their copies, stop where they stopped before: each replays only
+    with the toolchain that recorded it.
+  - `cargo test --all`: 796 passed, 0 failed, 7 ignored; clippy clean (host and wasm32);
+    fmt clean. No diagnostic changed, so no G1 measurement was owed.
+
+  **How it is built** ([ADR-0038](docs/adr/0038-evidence-cited-by-hash.md)):
+  - `crates/wyrd-eval/src/host.rs`: `Citation`, `Evidence`, `Host::cite` (no default),
+    with every host answering it: `RealHost` hashes (`crates/weft-host/src/fs.rs::digest`,
+    and `weft_host::digest` for `verify`), the recorder, replay, preview, execution,
+    resumption, the spending counter, and the component's host.
+  - `crates/weft-journal/src/encode.rs`: `Call::Cite`, `Answer::Evidence`, `evidence_of`,
+    and how a citation is described.
+  - `crates/libweft/src/lib.rs`: `Session::cite`, `kind_problem`, `MAX_KIND`;
+    `protocol.rs`: the `cite` request.
+  - `crates/wyrd-cli/src/evidence.rs`: `cited`, `check`, `Found`, and the report lines;
+    `journal.rs` (`verify_report`'s evidence, `show`'s list), `why.rs` (`cite` is an
+    observation), `session.rs` (`--ledger`, `serve_on`, `Served`).
+  - `sdk/python/weft/__init__.py`: `Session.cite`, `Evidence`, `ledger=`.
+  - `examples/evidence/` (the fixtures, their suite and config, `cite.py`), and
+    `.gitattributes` keeping their bytes exact.
+
+  **What it is not:**
+  - Weft checks bytes, never meaning. Whether a bundle replays, or a report's grades are
+    right, is the other tool's to say.
+  - Only a session cites. A Wyrd program has no `cite`.
+  - The hashes are unkeyed and the record is unsigned, as for every journal.
+  - The fixtures hold a Kinescope bundle and a gatecheck report. No Manifold trace is cited
+    here yet.
+  - A session's ledger is written only when asked for.
 
 - [ ] **M31.7 — WyrdBench through gatecheck.** WyrdBench's twelve authoring tasks become a
   gatecheck suite, so the toolkit's regression gate measures whether models other than one

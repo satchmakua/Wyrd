@@ -1,7 +1,8 @@
 //! `wyrd session`: Weft for a process in any language (§15.4). It serves one
 //! [`libweft::Session`] over JSON lines on standard input and output
 //! ([`libweft::protocol`], `wyrd.session.v0`) — live, recorded to a journal, or replayed
-//! from one — under the grants the operator gives it, as `wyrd run` gives a program.
+//! from one, with a T0 ledger beside it if the operator asks — under the grants the
+//! operator gives it, as `wyrd run` gives a program.
 
 use std::io::{BufRead, BufWriter, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,7 +12,7 @@ use libweft::protocol::{self, Ending, SCHEMA};
 use libweft::{process_note, Session, SessionConfig};
 use serde_json::{json, Value};
 use weft_journal::{run_config, Clock, Recorder, Recording, Replay};
-use wyrd_eval::{EvalError, Run, RuntimeError};
+use wyrd_eval::{EvalError, Host, Run, RuntimeError};
 use wyrd_syntax::Span;
 
 use crate::{credentials, RunOptions, VERSION};
@@ -43,6 +44,11 @@ pub struct SessionArgs {
     /// Record the session to a journal: every call, hash-chained, replayable.
     #[arg(long, value_name = "JOURNAL", conflicts_with = "replay")]
     pub record: Option<String>,
+    /// Write a T0 ledger of the session to this file, beside a journal or alone: every
+    /// call by what it touched and the hash of what passed, never the payload. It
+    /// answers `wyrd why`, and does not replay (M28, M31.6).
+    #[arg(long, value_name = "LEDGER", conflicts_with = "replay")]
+    pub ledger: Option<String>,
     /// Replay a recorded session: every call is answered from the journal, under the
     /// grants, environment, and principal it was recorded with, and nothing reaches the
     /// world.
@@ -91,24 +97,131 @@ pub fn session_command<R: BufRead, W: Write>(
         principal: options.principal.clone(),
         net_requests: args.net_requests,
     };
-    let Some(path) = &args.record else {
+    let recording = if args.record.is_some() || args.ledger.is_some() {
+        Some(recording(args, &options, notes)?)
+    } else {
+        None
+    };
+    // The ledger is beneath the journal, as a run's is: it writes down what reached the
+    // world.
+    let Some(ledger_path) = &args.ledger else {
+        return match serve_on(args, host, config, recording, input, output)? {
+            Ok(served) => close(output, &served.ending, &served.summary(None), true),
+            Err(code) => Ok(code),
+        };
+    };
+    let file =
+        std::fs::File::create(ledger_path).with_context(|| format!("creating {ledger_path}"))?;
+    let header = recording.clone().context("the ledger's header")?;
+    let mut ledger = Recorder::ledger(host, BufWriter::new(file), header)
+        .with_context(|| format!("writing {ledger_path}"))?;
+    let served = match serve_on(args, &mut ledger, config, recording, input, output)? {
+        Ok(served) => served,
+        Err(code) => return Ok(code),
+    };
+    let (_, written) = ledger
+        .finish(&outcome_of(&served.ending, served.calls))
+        .with_context(|| format!("finishing {ledger_path}"))?;
+    let ledger = json!({
+        "path": ledger_path,
+        "records": written.records,
+        "events": written.events,
+        "head": written.head,
+    });
+    close(output, &served.ending, &served.summary(Some(ledger)), true)
+}
+
+/// What serving a session came to: how the process ended it, what it did, and the
+/// journal it was recorded to, if it was.
+struct Served {
+    mode: &'static str,
+    ending: Ending,
+    calls: u64,
+    stopped: Option<String>,
+    journal: Option<Value>,
+}
+
+impl Served {
+    /// The summary `close` is answered with: the journal and the ledger only when the
+    /// session wrote them.
+    fn summary(&self, ledger: Option<Value>) -> Value {
+        let mut summary = json!({
+            "schema": SCHEMA,
+            "mode": self.mode,
+            "calls": self.calls,
+            "stopped": self.stopped,
+        });
+        if let Some(journal) = &self.journal {
+            summary["journal"] = journal.clone();
+        }
+        if let Some(ledger) = ledger {
+            summary["ledger"] = ledger;
+        }
+        summary
+    }
+}
+
+/// Serve a session live on `host`, recording it to a journal if the operator asked:
+/// what it came to, or the exit code of a session that could not start.
+fn serve_on<H: Host, R: BufRead, W: Write>(
+    args: &SessionArgs,
+    host: H,
+    config: SessionConfig,
+    recording: Option<Recording>,
+    input: &mut R,
+    output: &mut W,
+) -> Result<std::result::Result<Served, i32>> {
+    let (Some(path), Some(recording)) = (&args.record, recording) else {
         let mut session = match Session::new(host, config) {
             Ok(session) => session,
-            Err(why) => return refuse(output, &why),
+            Err(why) => return refuse(output, &why).map(Err),
         };
         let ending = protocol::serve(&mut session, "live", &args.sdk, input, output)?;
-        let summary = json!({
-            "schema": SCHEMA,
-            "mode": "live",
-            "calls": session.calls(),
-            "stopped": session.stopped(),
-        });
-        return close(output, &ending, &summary, true);
+        return Ok(Ok(Served {
+            mode: "live",
+            ending,
+            calls: session.calls(),
+            stopped: session.stopped().map(str::to_string),
+            journal: None,
+        }));
     };
-
-    let (program_path, source) = program(args)?;
     let file = std::fs::File::create(path).with_context(|| format!("creating {path}"))?;
-    let recording = Recording {
+    let recorder = Recorder::start(host, BufWriter::new(file), recording)
+        .with_context(|| format!("writing {path}"))?;
+    let mut session = match Session::new(recorder, config) {
+        Ok(session) => session,
+        Err(why) => return refuse(output, &why).map(Err),
+    };
+    let ending = protocol::serve(&mut session, "record", &args.sdk, input, output)?;
+    let (calls, stopped) = (session.calls(), session.stopped().map(str::to_string));
+    let outcome = outcome_of(&ending, calls);
+    let (_, summary) = session
+        .into_host()
+        .finish(&outcome)
+        .with_context(|| format!("finishing {path}"))?;
+    Ok(Ok(Served {
+        mode: "record",
+        ending,
+        calls,
+        stopped,
+        journal: Some(json!({
+            "path": path,
+            "records": summary.records,
+            "events": summary.events,
+            "head": summary.head,
+        })),
+    }))
+}
+
+/// The header of what a session records, journal or ledger: the process's main file,
+/// its grants, environment, principal, and credentials by name, and its ceiling.
+fn recording(
+    args: &SessionArgs,
+    options: &RunOptions,
+    notes: Vec<weft_journal::CredentialNote>,
+) -> Result<Recording> {
+    let (program_path, source) = program(args)?;
+    Ok(Recording {
         policies: Vec::new(),
         labels: Vec::new(),
         clearances: Vec::new(),
@@ -140,33 +253,7 @@ pub fn session_command<R: BufRead, W: Write>(
         principal: options.principal.clone(),
         credentials: notes,
         process: Some(process_note(&args.sdk, args.net_requests)),
-    };
-    let recorder = Recorder::start(host, BufWriter::new(file), recording)
-        .with_context(|| format!("writing {path}"))?;
-    let mut session = match Session::new(recorder, config) {
-        Ok(session) => session,
-        Err(why) => return refuse(output, &why),
-    };
-    let ending = protocol::serve(&mut session, "record", &args.sdk, input, output)?;
-    let (calls, stopped) = (session.calls(), session.stopped().map(str::to_string));
-    let outcome = outcome_of(&ending, calls);
-    let (_, summary) = session
-        .into_host()
-        .finish(&outcome)
-        .with_context(|| format!("finishing {path}"))?;
-    let summary = json!({
-        "schema": SCHEMA,
-        "mode": "record",
-        "calls": calls,
-        "stopped": stopped,
-        "journal": {
-            "path": path,
-            "records": summary.records,
-            "events": summary.events,
-            "head": summary.head,
-        },
-    });
-    close(output, &ending, &summary, true)
+    })
 }
 
 /// Replay a recorded session: under the journal's grants, environment, principal, and

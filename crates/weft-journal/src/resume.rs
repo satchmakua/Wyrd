@@ -14,7 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
+    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
+    RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -241,6 +242,16 @@ impl<H: Host, W: Write> Host for Resume<'_, H, W> {
             return Err(DIVERGED.to_string());
         }
         self.recorder.tool(name, args, run)
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        if !self.live() {
+            return self.replay.cite(citation);
+        }
+        if !self.going(&Call::Cite(citation)) {
+            return Err(DIVERGED.to_string());
+        }
+        self.recorder.cite(citation)
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

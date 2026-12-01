@@ -284,6 +284,14 @@ mod component {
             // A Wyrd run never calls a tool: tools are a process's, through a session.
             Err(format!("a run inside the component has no tool `{name}`"))
         }
+
+        fn cite(&mut self, citation: &wyrd_eval::Citation) -> Result<wyrd_eval::Evidence, String> {
+            // Nor cites evidence: a process does, through a session (M31.6).
+            Err(format!(
+                "a run inside the component cites nothing, not `{}`",
+                citation.path
+            ))
+        }
     }
 
     /// The journal's bytes, handed to the host as they are written.

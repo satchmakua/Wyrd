@@ -83,11 +83,11 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- run <file> --component <wasm>` | Make the run inside Weft's WebAssembly component, under Wasmtime: every interaction crosses out to this host, the report says which component ran (by hash), what it imports, and how often the run crossed out. Build the component first (`W6001` says how) |
 | `cargo run --bin wyrd -- durable resume <journal>` | Go on with a durable run that stopped: what its journal holds is answered from it, on the code the journal pins, and the rest is made live in the same journal (`--again` sends again a request that was in flight; `--compiled`) |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
-| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one |
+| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one. `--evidence <dir>` also hashes each file the run cited again, and exits 1 if one changed |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
 | `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
-| `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay` |
+| `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay`, with a T0 ledger if `--ledger <file>` names one. A process can cite another tool's file as evidence, by hash |
 | `cargo run --bin wyrd -- lsp` | Serve an editor over the Language Server Protocol: `check`'s diagnostics as the code changes, each repair as a quick fix, formatting, an outline, and hover ([editors](../editors/README.md)) |
 | `cargo run --bin wyrd -- admit <file> --author <principal>` | Admit a change on the record (`--patch`, `--instruction`, `--store`); exits 1 if it does not check |
 | `cargo run --bin wyrd -- authors <file>` | Who wrote each definition an entry point reaches (`--by`, `--entry`, `--store`) |
@@ -101,7 +101,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (791 passing) |
+| `cargo test --all` | Run the tests (796 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors) |
 | `cargo build --release` | Optimized build |
 
@@ -953,6 +953,52 @@ answered from the record, `label` not run, nothing read or written.
 
 [ADR-0008](../docs/adr/0008-weft-for-processes.md) has the design;
 [`sdk/python/README.md`](../sdk/python/README.md) the API.
+
+#### Citing another tool's evidence
+
+A session can cite a file another tool made: a Kinescope bundle, a gatecheck report, a
+Manifold trace. The citation is a read under the session's grants, refused where a read
+would be, and the journal keeps the file's kind, its path as written, its size, and its
+BLAKE3 and SHA-256 hashes, never its bytes
+([ADR-0038](../docs/adr/0038-evidence-cited-by-hash.md)):
+
+```python
+with weft.Session(grants=["fs.read=examples/evidence", "fs.write=out"],
+                  record="out/evidence.wyj") as session:
+    report = session.cite("examples/evidence/gatecheck-run.json", "gatecheck.report")
+    bundle = session.cite("examples/evidence/kinescope-run.zip", "kinescope.bundle")
+    print(bundle.size, bundle.sha256)       # 4020 0fee2d27…
+```
+
+`examples/evidence/` holds both files, from one live run of gatecheck recorded by Kinescope,
+and `cite.py` beside them is this program. Later, anywhere the files are:
+
+```
+wyrd journal show out/evidence.wyj                 # an "evidence" list, each hash in full
+wyrd journal verify out/evidence.wyj --evidence .  # hash each cited file again
+#   evidence under .: 2 citations — 2 match, 0 changed, 0 missing
+#     matches  gatecheck.report  examples/evidence/gatecheck-run.json (event 3): 3140 bytes, blake3 23643b14657d536f
+#     matches  kinescope.bundle  examples/evidence/kinescope-run.zip (event 5): 4020 bytes, blake3 dc0242c787569b68
+wyrd why out/evidence.wyj --output out/evidence.txt
+#   evidence cited: gatecheck.report `examples/evidence/gatecheck-run.json` (blake3 …), …
+```
+
+- **`--evidence <dir>`** stands where the run's directory stood: a path the process wrote
+  relative is looked for under it, and one it wrote absolute where it names. A file that is
+  there and is not what was cited fails the check (exit 1), named by its kind and path. A
+  file that is not there is reported missing and does not fail it: it contradicts nothing,
+  and a gate that wants every file present reads `missing` from `--json`.
+- **Replay needs none of it.** The record answers each citation and nothing is read, so a
+  session replays where its evidence is gone.
+- **A kind is a name**: letters, digits, `.`, `-`, and `_`. What it means is for the tools
+  that read the citation. Weft checks bytes, not what they say.
+- **SHA-256 is there for the standard library.** A Python tool checks a citation with
+  `hashlib.sha256(data).hexdigest()` against the journal's `cite` event, read as JSON
+  lines.
+- **A ledger too.** `wyrd session --ledger <file>` (the SDK's `ledger=`) writes a T0 ledger
+  beside the journal, or alone: every call by the hash of what passed, the citations
+  included, and no payload.
+- Only a session cites. A Wyrd program has no `cite` yet.
 
 ### Before it runs: the audit
 

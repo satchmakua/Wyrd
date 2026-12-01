@@ -194,17 +194,30 @@ fn broken_json(broken: &Broken) -> Value {
 // --- wyrd journal verify -------------------------------------------------------------
 
 /// Check every link of a journal's chain, every blob against its hash, and every
-/// reference against what the journal holds.
+/// reference against what the journal holds. Given `evidence`, a directory, also hash
+/// each file the run cited again under it (M31.6): a file there that is not what was
+/// cited fails the check, and one that is not there is reported missing.
 #[must_use]
-pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
+pub fn verify_report(
+    path: &str,
+    bytes: &[u8],
+    evidence: Option<&Path>,
+    json: bool,
+) -> (String, bool) {
     match open(bytes) {
         Ok(journal) => {
             let complete = journal.end.is_some();
+            let citations = crate::evidence::cited(&journal.events).len();
+            let checked = evidence.map(|dir| crate::evidence::check(&journal, dir));
+            let contradicted = checked
+                .as_deref()
+                .is_some_and(crate::evidence::contradicted);
+            let shown_dir = evidence.map(|dir| dir.display().to_string());
             if json {
                 let value = json!({
                     "schema": "wyrd.journal.verify.v0",
                     "journal": path,
-                    "ok": true,
+                    "ok": !contradicted,
                     "complete": complete,
                     "records": journal.records,
                     "events": journal.events.len(),
@@ -214,9 +227,12 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
                     "ledger": journal.header.ledger,
                     "in_doubt": journal.in_doubt.as_ref().map(|intent| intent.index),
                     "resumptions": journal.resumptions.len(),
+                    "citations": citations,
+                    "evidence": checked.as_deref().zip(shown_dir.as_deref())
+                        .map(|(checked, dir)| crate::evidence::check_json(dir, checked)),
                     "broken": null,
                 });
-                return (value.to_string(), false);
+                return (value.to_string(), contradicted);
             }
             let finished = match (complete, &journal.in_doubt) {
                 (true, _) => "the run finished".to_string(),
@@ -243,7 +259,22 @@ pub fn verify_report(path: &str, bytes: &[u8], json: bool) -> (String, bool) {
             if journal.header.ledger {
                 out.push_str(LEDGER_LINE);
             }
-            (out, false)
+            match (&checked, &shown_dir) {
+                (Some(checked), Some(dir)) => {
+                    out.push_str(&crate::evidence::check_lines(dir, checked));
+                }
+                _ if citations > 0 => {
+                    let _ = writeln!(
+                        out,
+                        "it cites {} as evidence: `wyrd journal verify {path} --evidence <dir>` \
+                         hashes {} again",
+                        plural(citations, "file"),
+                        if citations == 1 { "it" } else { "them" }
+                    );
+                }
+                _ => {}
+            }
+            (out, contradicted)
         }
         Err(broken) => {
             if json {
@@ -460,6 +491,10 @@ fn show_json(path: &str, journal: &Journal) -> Value {
         },
         "in_doubt": journal.in_doubt,
         "resumptions": journal.resumptions,
+        "evidence": crate::evidence::cited(&journal.events)
+            .iter()
+            .map(crate::evidence::cited_json)
+            .collect::<Vec<_>>(),
         "events": journal.events.iter().map(|event| shown(event, journal)).collect::<Vec<_>>(),
         "end": end,
     })
@@ -581,6 +616,7 @@ fn show_text(path: &str, journal: &Journal) -> String {
             .collect();
         let _ = writeln!(out, "env      {}", env.join(", "));
     }
+    out.push_str(&crate::evidence::show_lines(journal));
     show_interactions(&mut out, journal);
     out
 }

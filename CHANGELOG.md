@@ -7,9 +7,9 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M31.5 of the
+built with them. It is everything through milestone M31.6 of the
 [roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first milestone of
-Phase 4, and the first of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
+Phase 4, and the first two of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -78,6 +78,14 @@ is in an [ADR](docs/adr).
   `wyrd-weft` for x86-64 Windows or Linux carries `wyrd`, and a session runs it with
   nothing named. Windows builds link the C runtime statically, so they run with no Visual
   C++ redistributable installed (M31.5, ADR-0037).
+- **Evidence cited by hash.** A session cites a file another tool made, such as a
+  Kinescope bundle or a gatecheck report: read under its grants, refused where a read
+  would be, and journaled by kind, path, size, BLAKE3, and SHA-256, never its bytes.
+  `wyrd journal verify --evidence <dir>` hashes each file again and fails on one that
+  changed; `journal show` lists the evidence, `why` names it, and a replay needs none of
+  it. A session can write a T0 ledger too (`--ledger`). In the SDK: `Session.cite(path,
+  kind)` and `ledger=`. `wyrd.session.v0` gains `cite`; the verify, show, and why schemas
+  gain fields (M31.6, ADR-0038).
 
 ### The toolchain
 

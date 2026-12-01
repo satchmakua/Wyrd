@@ -86,7 +86,7 @@ mod replay;
 mod resume;
 
 pub use chain::{blob_hash, read, read_tail, Broken, Journal, Writer, MAGIC, NO_HEADER};
-pub use encode::{describe, describe_provenance, is_act, shown};
+pub use encode::{describe, describe_provenance, evidence_of, is_act, shown};
 pub use execute::{Execute, Executed};
 pub use preview::{Preview, ASSUMED_STATUS};
 pub use record::{Monotonic, RecordSummary, Recorder, Recording, Stopwatch, SECRET};
@@ -310,8 +310,9 @@ pub struct Event {
     pub index: usize,
     /// When it happened, in microseconds after the run started.
     pub at_us: u64,
-    /// `fs.resolve`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `http`, `env`, or
-    /// `clock`.
+    /// `fs.resolve`, `fs.read`, `fs.write`, `fs.list`, `fs.exists`, `http`, `model`,
+    /// `env`, `clock`, `sleep`, `tool` (a process's own tool), or `cite` (a file cited as
+    /// evidence, by hash, M31.6).
     pub op: String,
     /// The program operation it served, and the authority behind it.
     pub provenance: Provenance,

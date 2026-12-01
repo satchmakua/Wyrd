@@ -41,7 +41,7 @@ Three host methods are not interactions. `fs_locate` computes where a path point
 written* from its text alone and asks the filesystem nothing
 (`crates/wyrd-eval/src/host.rs::locate`). `provenance` and `halted` tell the host what
 the next interactions are for and ask whether to stop; a journal uses them. A Wyrd run
-never calls `tool`, which belongs to sessions (section 6).
+never calls `tool` or `cite`, which belong to sessions (section 6).
 
 What a run *returns* and what it prints are its result, handed to whoever ran it. They
 are not interactions, and the theorem says nothing about them.
@@ -672,6 +672,10 @@ authority came from anywhere but arguments.
   It holds the kinds of request the operator granted, and refuses a narrowing by
   argument, having no declared capability to narrow
   (`crates/libweft/tests/session.rs::a_session_holds_the_kinds_of_request_the_operator_granted`).
+  A citation of evidence (M31.6) is a read: it is checked as written and as it resolves,
+  in the order a read is, before the host opens the file, and a citation the grant does
+  not cover is refused with the same denial a read gets
+  (`crates/libweft/tests/session.rs::a_citation_is_held_as_a_read_is`).
 - **Compiled code.** This is the interpreter's theorem. Code generation is Phase 2, and
   will have to earn it again.
 

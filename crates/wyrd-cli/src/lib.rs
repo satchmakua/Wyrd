@@ -40,6 +40,7 @@
 mod audit;
 mod component;
 mod durable;
+mod evidence;
 mod journal;
 mod ledger;
 mod lsp;
@@ -82,7 +83,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5); next: evidence cited by hash (M31.6)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6); next: WyrdBench through gatecheck (M31.7)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -890,9 +891,9 @@ fn admit_command(
 
 /// `wyrd journal verify|show|redact`.
 fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> {
-    let (journal, verify) = match action {
-        JournalAction::Verify { journal } => (journal, true),
-        JournalAction::Show { journal } => (journal, false),
+    let (journal, verify, evidence) = match action {
+        JournalAction::Verify { journal, evidence } => (journal, true, evidence.as_deref()),
+        JournalAction::Show { journal } => (journal, false, None),
         JournalAction::Redact {
             journal,
             drop_response_header,
@@ -901,7 +902,7 @@ fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> 
     };
     let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
     let (report, failed) = if verify {
-        verify_report(journal, &bytes, json)
+        verify_report(journal, &bytes, evidence.map(std::path::Path::new), json)
     } else {
         show_report(journal, &bytes, json)
     };
@@ -986,6 +987,11 @@ pub enum JournalAction {
     Verify {
         /// Path to a journal.
         journal: String,
+        /// Hash each file the run cited as evidence again, looking for it under this
+        /// directory as the run looked under its own: a file that is not what was cited
+        /// fails the check, and one that is not there is reported missing.
+        #[arg(long, value_name = "DIR")]
+        evidence: Option<String>,
     },
     /// Show what a recorded run was and did: its program, grants, interactions,
     /// and how it ended. Secret values are never shown.

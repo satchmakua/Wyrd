@@ -96,6 +96,10 @@ impl Host for Memory {
     ) -> Result<String, String> {
         run()
     }
+
+    fn cite(&mut self, _citation: &wyrd_eval::Citation) -> Result<wyrd_eval::Evidence, String> {
+        Err("this test's world has no file to cite".to_string())
+    }
 }
 
 struct Workload {

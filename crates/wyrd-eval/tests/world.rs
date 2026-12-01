@@ -197,6 +197,10 @@ impl Host for FakeWorld {
     ) -> Result<String, String> {
         run()
     }
+
+    fn cite(&mut self, _citation: &wyrd_eval::Citation) -> Result<wyrd_eval::Evidence, String> {
+        Err("this test's world has no file to cite".to_string())
+    }
 }
 
 /// Check and run `src` in `world` under `grants`, as `wyrd run` does: the entry

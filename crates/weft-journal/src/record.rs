@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use wyrd_eval::{
-    Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
+    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
+    RuntimeError,
 };
 
 use crate::chain::{blob_hash, Journal, Writer};
@@ -655,6 +656,14 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     ) -> Result<String, String> {
         let answer = self.inner.tool(name, args, run);
         self.note(&Call::Tool { name, args }, &Answer::Tool(&answer));
+        answer
+    }
+
+    /// A citation is written down by what was cited and what it held, by hash: a journal
+    /// and a ledger hold the same, and neither holds the file's bytes.
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        let answer = self.inner.cite(citation);
+        self.note(&Call::Cite(citation), &Answer::Evidence(&answer));
         answer
     }
 

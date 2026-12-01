@@ -167,9 +167,10 @@ obligation report, exhaustiveness, property tests, the ledger on every run, poli
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
 values carry labels, held where data leaves a run (M31).
 [Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) has begun: the
-Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). Next come other
-verification tools' evidence cited by hash, WyrdBench through gatecheck, and the journal
-format written down (M31.6 to M31.8). Built in Rust: a Cargo
+Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). A session cites other
+tools' evidence, such as a Kinescope bundle or a gatecheck report, by hash, and `wyrd
+journal verify --evidence` checks it again (M31.6). Next come WyrdBench through gatecheck
+and the journal format written down (M31.7, M31.8). Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.
 

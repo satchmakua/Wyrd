@@ -67,7 +67,8 @@ pub use compiled::{
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
 pub use host::{
-    dollars, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, NoWorld, Price, Provenance,
+    dollars, Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, NoWorld,
+    Price, Provenance,
 };
 pub use outcome::{Failure, Finished, NarrowsNothing, Outcome};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};

@@ -20,7 +20,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RuntimeError,
+    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
+    RuntimeError,
 };
 
 use crate::encode::{Answer, Call};
@@ -163,6 +164,20 @@ impl<H: Host, W: Write> Host for Preview<H, W> {
         run: &mut dyn FnMut() -> Result<String, String>,
     ) -> Result<String, String> {
         self.recorder.tool(name, args, run)
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        // A citation observes, and is made. A file this preview "wrote" was never
+        // written, so there is no file to cite: its text is not what is on disk.
+        if self.written.contains_key(&citation.real) {
+            let answer = Err("the preview wrote this file, and wrote nothing to disk: \
+                              there is no file to cite"
+                .to_string());
+            self.recorder
+                .note_as(&Call::Cite(citation), &Answer::Evidence(&answer), true);
+            return answer;
+        }
+        self.recorder.cite(citation)
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

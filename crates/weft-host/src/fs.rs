@@ -9,8 +9,12 @@
 //! operating system's, so a program sees the same message on every platform.
 
 use std::ffi::OsString;
-use std::io::ErrorKind;
+use std::fmt::Write as _;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use wyrd_eval::Evidence;
 
 /// The largest file `read` returns: the same bound the interpreter puts on any string.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -111,6 +115,41 @@ pub(crate) fn list(real: &Path) -> Result<Vec<String>, String> {
 /// Whether something is at `real`.
 pub(crate) fn exists(real: &Path) -> bool {
     std::fs::symlink_metadata(real).is_ok()
+}
+
+/// The size and hashes of the file at `real`, read in pieces so that a large file is
+/// never held whole (M31.6). Its bytes are hashed as they are: a citation is of any
+/// file, text or not, and of any size.
+pub(crate) fn digest(real: &Path) -> Result<Evidence, String> {
+    let metadata = std::fs::metadata(real).map_err(|e| describe(&e))?;
+    if metadata.is_dir() {
+        return Err("is a directory".to_string());
+    }
+    let mut file = std::fs::File::open(real).map_err(|e| describe(&e))?;
+    let mut blake = blake3::Hasher::new();
+    let mut sha = Sha256::new();
+    let mut size: u64 = 0;
+    let mut piece = vec![0_u8; 64 * 1024];
+    loop {
+        let taken = match file.read(&mut piece) {
+            Ok(0) => break,
+            Ok(taken) => taken,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(describe(&e)),
+        };
+        blake.update(&piece[..taken]);
+        sha.update(&piece[..taken]);
+        size += taken as u64;
+    }
+    let mut sha256 = String::with_capacity(64);
+    for byte in sha.finalize() {
+        let _ = write!(sha256, "{byte:02x}");
+    }
+    Ok(Evidence {
+        size,
+        blake3: blake.finalize().to_hex().to_string(),
+        sha256,
+    })
 }
 
 /// An I/O failure in fixed words.

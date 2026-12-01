@@ -154,6 +154,54 @@ fn every_call_is_held_to_the_grants() {
 }
 
 #[test]
+fn a_citation_is_held_as_a_read_is() {
+    let dir = sandbox("libweft-cite");
+    // Within the grant: the file's size and hashes, and never its bytes.
+    let mut session = Session::new(RealHost::in_dir(&dir), config(&["fs.read=data"])).unwrap();
+    let evidence = session.cite("data/in.txt", "test.note").unwrap();
+    assert_eq!(evidence.size, 5);
+    assert_eq!(evidence.blake3, blake3::hash(b"hello").to_hex().as_str());
+    // SHA-256 of "hello", as any standard library computes it.
+    assert_eq!(
+        evidence.sha256,
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
+    // A kind is a name; a file that is not there is the world's answer. Neither ends
+    // the session.
+    assert!(matches!(
+        session.cite("data/in.txt", "two words"),
+        Err(CallError::Failed(_))
+    ));
+    assert!(matches!(
+        session.cite("data/missing.txt", "test.note"),
+        Err(CallError::Failed(_))
+    ));
+    assert_eq!(session.calls(), 2, "the bad kind reached nothing");
+
+    // Outside the grant, as written or as it resolves: refused exactly as a read is,
+    // before the file is opened, and the session ends.
+    for path in ["secret.txt", "data/../secret.txt"] {
+        let mut read = Session::new(RealHost::in_dir(&dir), config(&["fs.read=data"])).unwrap();
+        let mut cite = Session::new(RealHost::in_dir(&dir), config(&["fs.read=data"])).unwrap();
+        let refused = read.read(path).unwrap_err();
+        assert!(matches!(refused, CallError::Denied { .. }), "{refused}");
+        assert_eq!(cite.cite(path, "test.note").unwrap_err(), refused);
+        assert!(matches!(
+            cite.cite("data/in.txt", "test.note"),
+            Err(CallError::Stopped(_))
+        ));
+    }
+    // And with no filesystem granted at all, it names the flag a read names.
+    let mut session = Session::new(RealHost::in_dir(&dir), config(&[])).unwrap();
+    match session.cite("data/in.txt", "test.note").unwrap_err() {
+        CallError::Denied { grant, .. } => {
+            assert_eq!(grant.as_deref(), Some("--grant fs.read=<path>"));
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
 fn a_session_refuses_a_grant_it_could_not_hold_anything_to() {
     // A process calls its model itself. A session that accepted `model=` would be
     // promising a limit on calls it never sees.

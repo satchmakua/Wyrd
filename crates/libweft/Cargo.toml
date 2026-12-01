@@ -15,6 +15,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 weft-host.workspace = true
+blake3.workspace = true
 
 [lints]
 workspace = true

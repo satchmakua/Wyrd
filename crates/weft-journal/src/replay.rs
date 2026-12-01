@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 use wyrd_eval::{
-    Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run, RunConfig,
-    RuntimeError,
+    Citation, Evidence, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    Provenance, Run, RunConfig, RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -364,6 +364,13 @@ impl Host for Replay<'_> {
         // answered then, and runs nothing.
         self.answer(&Call::Tool { name, args }, encode::tool)
             .unwrap_or_else(|| Err("the replay has parted from its record".to_string()))
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        // The file was hashed when the run was recorded: a replay answers with what it
+        // held then and reads nothing, so a run replays where its evidence is gone.
+        self.answer(&Call::Cite(citation), encode::evidence)
+            .unwrap_or_else(|| Err(DIVERGED.to_string()))
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

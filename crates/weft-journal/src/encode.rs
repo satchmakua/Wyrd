@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use wyrd_eval::{dollars, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance};
+use wyrd_eval::{
+    dollars, Citation, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance,
+};
 
 use crate::chain::{blob_hash, short};
 use crate::{Event, Journal};
@@ -25,7 +27,13 @@ pub(crate) enum Call<'a> {
     Env(&'a str),
     Clock,
     Sleep(u64),
-    Tool { name: &'a str, args: &'a str },
+    Tool {
+        name: &'a str,
+        args: &'a str,
+    },
+    /// A file cited as evidence (M31.6): recorded by its kind, its path as written, and
+    /// where it really was; what it held is the answer, by size and hash.
+    Cite(&'a Citation),
 }
 
 /// Where a call's payloads go: a recording stores them, a replay needs only their
@@ -64,6 +72,7 @@ impl Call<'_> {
             Call::Clock => "clock",
             Call::Sleep(_) => "sleep",
             Call::Tool { .. } => "tool",
+            Call::Cite(_) => "cite",
         }
     }
 
@@ -104,6 +113,12 @@ impl Call<'_> {
             Call::Tool { name, args } => {
                 json!({ "name": name, "args": payloads.put(args, false) })
             }
+            // No payload: the file's bytes are never written down, only its hashes.
+            Call::Cite(citation) => json!({
+                "kind": citation.kind,
+                "path": citation.path,
+                "real": path_text(&citation.real),
+            }),
         }
     }
 
@@ -143,6 +158,9 @@ impl Call<'_> {
             Call::Tool { name, args } => {
                 format!("call the tool `{name}` with {} bytes", args.len())
             }
+            Call::Cite(citation) => {
+                format!("cite {} as {}", citation.path, citation.kind)
+            }
         }
     }
 }
@@ -162,6 +180,8 @@ pub(crate) enum Answer<'a> {
     Clock(i64),
     Slept,
     Tool(&'a Result<String, String>),
+    /// What a cited file held: its size and hashes, which are not payloads.
+    Evidence(&'a Result<Evidence, String>),
 }
 
 /// `{"ok": …}` or `{"err": "…"}`.
@@ -204,6 +224,13 @@ impl Answer<'_> {
             Answer::Clock(now) => json!({ "ok": now }),
             Answer::Slept => json!({ "ok": null }),
             Answer::Tool(result) => either(result, |text| json!(payloads.put(text, false))),
+            Answer::Evidence(result) => either(result, |evidence| {
+                json!({
+                    "size": evidence.size,
+                    "blake3": evidence.blake3,
+                    "sha256": evidence.sha256,
+                })
+            }),
         }
     }
 }
@@ -293,6 +320,20 @@ pub(crate) fn tool(result: &Value, journal: &Journal) -> Option<Result<String, S
 
 pub(crate) fn slept(result: &Value, _journal: &Journal) -> Option<()> {
     result.get("ok")?.is_null().then_some(())
+}
+
+pub(crate) fn evidence(result: &Value, _journal: &Journal) -> Option<Result<Evidence, String>> {
+    decode(result, evidence_of)
+}
+
+/// A citation's recorded answer, `{"size", "blake3", "sha256"}`, as evidence.
+#[must_use]
+pub fn evidence_of(ok: &Value) -> Option<Evidence> {
+    Some(Evidence {
+        size: ok.get("size")?.as_u64()?,
+        blake3: ok.get("blake3")?.as_str()?.to_string(),
+        sha256: ok.get("sha256")?.as_str()?.to_string(),
+    })
 }
 
 /// The blobs an event refers to.
@@ -388,6 +429,19 @@ pub fn describe(event: &Event, journal: &Journal) -> String {
     }
 }
 
+/// What a cited file held, in words: its size and the start of each hash.
+fn held(ok: &Value) -> String {
+    match evidence_of(ok) {
+        Some(evidence) => format!(
+            "{} bytes, blake3 {}, sha256 {}",
+            evidence.size,
+            short(&evidence.blake3),
+            short(&evidence.sha256)
+        ),
+        None => "an answer this toolchain cannot read".to_string(),
+    }
+}
+
 /// An event in words, as an interaction that was made.
 fn described(event: &Event, journal: &Journal) -> String {
     let arg = |key: &str| plain(event.args.get(key).and_then(Value::as_str).unwrap_or("?"));
@@ -441,6 +495,7 @@ fn described(event: &Event, journal: &Journal) -> String {
             },
             "clock" => format!("{} ms", ok.as_i64().unwrap_or(0)),
             "sleep" => "waited".to_string(),
+            "cite" => held(ok),
             _ => "done".to_string(),
         },
         None => "an answer this toolchain cannot read".to_string(),
@@ -481,6 +536,7 @@ fn described(event: &Event, journal: &Journal) -> String {
             arg("name"),
             blob_size(journal, arg("args"))
         ),
+        "cite" => format!("cite {} as {}", arg("path"), arg("kind")),
         other => other.to_string(),
     };
     format!("{what} → {answer}")

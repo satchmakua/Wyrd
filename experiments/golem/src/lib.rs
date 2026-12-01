@@ -152,4 +152,11 @@ impl Host for Wasi {
     ) -> Result<String, String> {
         Err(format!("a run in this agent has no tool `{name}`"))
     }
+
+    fn cite(
+        &mut self,
+        citation: &wyrd_eval::Citation,
+    ) -> Result<wyrd_eval::Evidence, String> {
+        Err(format!("a run in this agent cites nothing, not `{}`", citation.path))
+    }
 }

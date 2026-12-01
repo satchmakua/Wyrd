@@ -190,6 +190,8 @@ examples/
                  and narrowed to one repository
   actors.wy      a supervised pool: a reader, two workers, a tally, and a
                  worker restarted after it fails
+  evidence/      a gatecheck report and a Kinescope bundle from one live run,
+                 and cite.py, which cites both from a session (ADR-0038)
 docs/            the foundational design suite + ADRs
 sdk/python/      the Python SDK (`wyrd-weft`), standard library only; its wheels
                  carry `wyrd` (scripts/package.py wheel, ADR-0037)       → §5.3, §15.4

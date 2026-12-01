@@ -11,7 +11,8 @@
 //! Requests: `fs.read` / `fs.list` / `fs.exists` `{path}`, `fs.write` `{path, text}`,
 //! `net.get` `{url, headers?}`, `net.post` `{url, body, headers?}` (headers an object of
 //! names to values), `env.get` `{name}`, `clock.now`, `clock.sleep` `{ms}`, `tool`
-//! `{name, args}`, and `close` `{status, value?, error?}`.
+//! `{name, args}`, `cite` `{path, kind}` (answered `{size, blake3, sha256}`, M31.6), and
+//! `close` `{status, value?, error?}`.
 //!
 //! Answers: `{"id", "ok": …}`; `{"id", "err": "…"}` for a failure the world answered,
 //! which the process may handle; `{"id", "denied": {"message", "grant"}}` for a call the
@@ -210,11 +211,25 @@ fn call<H: Host>(session: &mut Session<H>, op: &str, request: &Value) -> Answer 
             Some(ms) => session.sleep(ms).map(|()| Value::Null).into(),
             None => Answer::Invalid("`clock.sleep` needs `ms`, a whole number".to_string()),
         },
+        "cite" => match (text("path"), text("kind")) {
+            (Some(path), Some(kind)) => session
+                .cite(path, kind)
+                .map(|evidence| {
+                    json!({
+                        "size": evidence.size,
+                        "blake3": evidence.blake3,
+                        "sha256": evidence.sha256,
+                    })
+                })
+                .into(),
+            (None, _) => needs("path"),
+            (_, None) => needs("kind"),
+        },
         "" => Answer::Invalid("a request needs an `op`".to_string()),
         other => Answer::Invalid(format!(
             "`{other}` is not an operation a session answers; it answers fs.read, fs.write, \
              fs.list, fs.exists, net.get, net.post, env.get, clock.now, clock.sleep, tool, \
-             and close"
+             cite, and close"
         )),
     }
 }

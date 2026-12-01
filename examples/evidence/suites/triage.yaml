@@ -1,0 +1,28 @@
+name: triage
+description: >
+  Three issue-triage questions, graded by code: the evidence a Weft session cites.
+models:
+  - ollama:qwen2.5:1.5b-instruct
+tasks:
+  - id: label-crash
+    system: "Label the issue as one of: bug, question, feature. Answer with ONE word."
+    prompt: "The app crashes with a stack trace when I open a file larger than 2 GB."
+    graders:
+      - type: contains
+        any_of: ["bug"]
+        ignorecase: true
+
+  - id: label-question
+    system: "Label the issue as one of: bug, question, feature. Answer with ONE word."
+    prompt: "How do I change the default output folder?"
+    graders:
+      - type: contains
+        any_of: ["question"]
+        ignorecase: true
+
+  - id: count-days
+    system: "Answer with the number only."
+    prompt: "A release ships every 14 days. How many days are three release cycles?"
+    graders:
+      - type: contains
+        any_of: ["42"]

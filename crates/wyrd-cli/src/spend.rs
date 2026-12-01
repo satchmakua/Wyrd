@@ -166,6 +166,10 @@ impl<H: Host> Host for Counted<H> {
         self.host.tool(name, args, run)
     }
 
+    fn cite(&mut self, citation: &wyrd_eval::Citation) -> Result<wyrd_eval::Evidence, String> {
+        self.host.cite(citation)
+    }
+
     fn provenance(&mut self, provenance: &Provenance) {
         self.host.provenance(provenance);
     }

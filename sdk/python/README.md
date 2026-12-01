@@ -45,9 +45,16 @@ the session is. A tool's inside is your code, and Weft does not see it.
 
 ## The API
 
-- `Session(grants=…, env=…, credentials=…, principal=…, record=…, net_requests=…)`, or
-  `Session(replay=…)` — the replay runs under the journal's own grants.
+- `Session(grants=…, env=…, credentials=…, principal=…, record=…, ledger=…,
+  net_requests=…)`, or `Session(replay=…)` — the replay runs under the journal's own
+  grants. `ledger=` writes a T0 ledger, every call by the hash of what passed.
 - Files: `read(path)`, `write(path, text)`, `list(path)`, `exists(path)`.
+- Evidence: `cite(path, kind)` → `Evidence` (`path`, `kind`, `size`, `blake3`, `sha256`).
+  It cites a file another tool made, such as a Kinescope bundle (`kinescope.bundle`) or a
+  gatecheck report (`gatecheck.report`), read under the grants as `read` is. The journal
+  keeps its hashes, never its bytes, and `wyrd journal verify <journal> --evidence <dir>`
+  hashes it again later. `hashlib.sha256(data).hexdigest() == evidence.sha256` checks one
+  with the standard library.
 - HTTP: `get(url, headers=None)`, `post(url, body, headers=None)` → `Response`
   (`status`, `headers`, `body`, `header(name)`). A redirect is answered as it came.
 - `env(name)`, `now()`, `sleep(ms)`.

@@ -31,7 +31,8 @@ pub enum Asked<'a> {
     Result,
 }
 
-/// The interactions that observe the world, rather than act on it or find their way.
+/// The interactions that observe the world, rather than act on it or find their way. A
+/// citation is one: the run had a file, by hash (M31.6).
 const OBSERVATIONS: &[&str] = &[
     "fs.read",
     "fs.list",
@@ -41,6 +42,7 @@ const OBSERVATIONS: &[&str] = &[
     "env",
     "clock",
     "tool",
+    "cite",
 ];
 
 /// What the report says of its own reach (§11.1): stated in every answer.
@@ -528,6 +530,10 @@ impl<'j> Answer<'j> {
             },
             "observations": self.observations.iter().map(|each| shown(each, self.journal)).collect::<Vec<_>>(),
             "models": self.models().iter().map(ModelCalled::json).collect::<Vec<_>>(),
+            "evidence": crate::evidence::cited(self.observations.iter().copied())
+                .iter()
+                .map(crate::evidence::cited_json)
+                .collect::<Vec<_>>(),
             "pinned": {
                 "program": header.program.path,
                 "source": header.program.source,
@@ -720,6 +726,12 @@ impl<'j> Answer<'j> {
                 .map(|(model, calls)| format!("{model} ({})", plural(*calls, "call")))
                 .collect();
             let _ = writeln!(out, "  models asked: {}", named.join(", "));
+        }
+        // The evidence it cited, named: another tool's output, which the run had by hash
+        // and checked no more than a file it read (M31.6).
+        let cited = crate::evidence::cited(self.observations.iter().copied());
+        if let Some(line) = crate::evidence::why_line(&cited) {
+            let _ = writeln!(out, "  {line}");
         }
     }
 

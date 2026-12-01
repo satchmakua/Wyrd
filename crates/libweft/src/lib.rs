@@ -22,7 +22,8 @@ use weft_journal::{Ceiling, ProcessNote};
 use wyrd_eval::broker::{Access, Limit, Root};
 use wyrd_eval::url::Url;
 use wyrd_eval::{
-    Broker, CapId, Denial, Grants, Host, HttpRequest, HttpResponse, NetGrant, Principal, Provenance,
+    Broker, CapId, Citation, Denial, Evidence, Grants, Host, HttpRequest, HttpResponse, NetGrant,
+    Principal, Provenance,
 };
 
 /// What a session's journal vouches for, and how finely: the rows of §5.2's ladder a
@@ -70,6 +71,34 @@ pub fn process_note(sdk: &str, net_requests: Option<u64>) -> ProcessNote {
 
 /// The longest one wait may be: ten minutes, as for `clock.sleep`.
 pub const MAX_SLEEP_MS: u64 = 600_000;
+
+/// The longest a kind of evidence may be.
+pub const MAX_KIND: usize = 64;
+
+/// Why `kind` cannot name a kind of evidence, if it cannot (M31.6). A kind is a name of
+/// letters, digits, `.`, `-`, and `_`, at most [`MAX_KIND`] characters long, such as
+/// `kinescope.bundle` or `gatecheck.report`. Nothing else is held to it: what a kind
+/// means is for the tools that read the citation.
+#[must_use]
+pub fn kind_problem(kind: &str) -> Option<String> {
+    if kind.is_empty() {
+        return Some(
+            "a citation needs a kind, the name of what the file is, such as `kinescope.bundle`"
+                .to_string(),
+        );
+    }
+    if kind.len() > MAX_KIND {
+        return Some(format!(
+            "a kind is at most {MAX_KIND} characters; this one has {}",
+            kind.len()
+        ));
+    }
+    let named = kind
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    (!named)
+        .then(|| format!("`{kind}` is not a kind: a kind is letters, digits, `.`, `-`, and `_`"))
+}
 
 /// What the operator grants a session.
 #[derive(Clone, Debug)]
@@ -514,6 +543,33 @@ impl<H: Host> Session<H> {
         }
         self.tell("tool", name, None);
         let answer = self.host.tool(name, args, run);
+        self.answered(answer)
+    }
+
+    // --- Evidence --------------------------------------------------------------------
+
+    /// Cite a file another tool made as evidence, such as a Kinescope bundle or a
+    /// gatecheck report (M31.6). It is reached as [`Session::read`] reaches a file, under
+    /// the same grants and checks, and a citation outside them is refused as a read is.
+    /// The journal records its kind, its path as written, its size, and its BLAKE3 and
+    /// SHA-256 hashes, never its bytes. Replayed, the record answers and nothing is
+    /// read, so a session replays where its evidence is gone.
+    ///
+    /// # Errors
+    ///
+    /// A kind that is not a name ([`kind_problem`]), or a file that is not there, as
+    /// [`CallError::Failed`]; otherwise see [`CallError`].
+    pub fn cite(&mut self, path: &str, kind: &str) -> Result<Evidence, CallError> {
+        self.live()?;
+        if let Some(problem) = kind_problem(kind) {
+            return Err(CallError::Failed(problem));
+        }
+        let real = self.reach_path("Fs.cite", path, false)?;
+        let answer = self.host.cite(&Citation {
+            path: path.to_string(),
+            real,
+            kind: kind.to_string(),
+        });
         self.answered(answer)
     }
 

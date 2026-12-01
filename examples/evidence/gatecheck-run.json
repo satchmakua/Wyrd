@@ -1,0 +1,116 @@
+{
+  "summary": [
+    {
+      "suite": "triage",
+      "model": "ollama:qwen2.5:1.5b-instruct",
+      "tasks": 3,
+      "passed": 2,
+      "pass_rate": 0.6667,
+      "pass_rate_lo": 0.2077,
+      "pass_rate_hi": 0.9385,
+      "mean_judge": null,
+      "prompt_tokens": 125,
+      "completion_tokens": 7,
+      "cost_usd": 0.0,
+      "judge_cost_usd": 0,
+      "p50_latency_s": 0.148,
+      "p95_latency_s": 4.761,
+      "forecasts": null,
+      "brier": null,
+      "brier_lo": null,
+      "brier_hi": null,
+      "log_score": null,
+      "log_lo": null,
+      "log_hi": null,
+      "ref_forecasts": null,
+      "ref_brier": null,
+      "ref_log": null,
+      "brier_vs_ref": null,
+      "brier_vs_ref_lo": null,
+      "brier_vs_ref_hi": null
+    }
+  ],
+  "results": [
+    {
+      "suite": "triage",
+      "task_id": "label-crash",
+      "model": "ollama:qwen2.5:1.5b-instruct",
+      "system": "Label the issue as one of: bug, question, feature. Answer with ONE word.",
+      "prompt": "The app crashes with a stack trace when I open a file larger than 2 GB.",
+      "output": "bug",
+      "prompt_tokens": 49,
+      "completion_tokens": 2,
+      "cost_usd": 0.0,
+      "judge_cost_usd": 0,
+      "latency_s": 5.274,
+      "grades": [
+        {
+          "grader": "contains",
+          "passed": true,
+          "score": null,
+          "detail": "matched ['bug'] of ['bug']",
+          "metrics": {}
+        }
+      ],
+      "error": null,
+      "samples": 1,
+      "pass_fraction": null,
+      "cached": false,
+      "tags": []
+    },
+    {
+      "suite": "triage",
+      "task_id": "label-question",
+      "model": "ollama:qwen2.5:1.5b-instruct",
+      "system": "Label the issue as one of: bug, question, feature. Answer with ONE word.",
+      "prompt": "How do I change the default output folder?",
+      "output": "Question",
+      "prompt_tokens": 40,
+      "completion_tokens": 2,
+      "cost_usd": 0.0,
+      "judge_cost_usd": 0,
+      "latency_s": 0.142,
+      "grades": [
+        {
+          "grader": "contains",
+          "passed": true,
+          "score": null,
+          "detail": "matched ['question'] of ['question']",
+          "metrics": {}
+        }
+      ],
+      "error": null,
+      "samples": 1,
+      "pass_fraction": null,
+      "cached": false,
+      "tags": []
+    },
+    {
+      "suite": "triage",
+      "task_id": "count-days",
+      "model": "ollama:qwen2.5:1.5b-instruct",
+      "system": "Answer with the number only.",
+      "prompt": "A release ships every 14 days. How many days are three release cycles?",
+      "output": "Fourteen",
+      "prompt_tokens": 36,
+      "completion_tokens": 3,
+      "cost_usd": 0.0,
+      "judge_cost_usd": 0,
+      "latency_s": 0.148,
+      "grades": [
+        {
+          "grader": "contains",
+          "passed": false,
+          "score": null,
+          "detail": "matched [] of ['42']",
+          "metrics": {}
+        }
+      ],
+      "error": null,
+      "samples": 1,
+      "pass_fraction": null,
+      "cached": false,
+      "tags": []
+    }
+  ]
+}
