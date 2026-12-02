@@ -7,9 +7,9 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M31.6 of the
+built with them. It is everything through milestone M31.7 of the
 [roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first milestone of
-Phase 4, and the first two of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
+Phase 4, and the first three of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -136,6 +136,11 @@ it is planned again.
   87 WyrdBench repair tasks converged in the first round, and 11 of 12 authoring tasks
   reached the right answer within five rounds. Each published journal replays offline,
   with the toolchain that recorded it ([results](bench/results/README.md)).
+- **Learnability across models, through gatecheck** (M31.7, ADR-0039): the 12 authoring
+  tasks as a gatecheck suite, judged by G1's own code. Within five rounds, cold: Claude
+  Opus 5.5 12/12, GPT-6.2 Sol 11/12, Gemini 3.8 Flash 10/12; with the card, all three
+  12/12; a local 1.5B model, none. One run, $1.42, recorded with Kinescope; it replays
+  offline with no key ([results](bench/gatecheck/README.md)).
 - **Diagnostics with a repair (G9):** 88 of 88 across WyrdBench, gated in CI.
 - **Native code:** 246 to 358 times the interpreter's speed on the integer core.
 - **A durable step (G4):** 1.7 to 2.4 ms on one machine's disk.

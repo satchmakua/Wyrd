@@ -192,6 +192,11 @@ examples/
                  worker restarted after it fails
   evidence/      a gatecheck report and a Kinescope bundle from one live run,
                  and cite.py, which cites both from a session (ADR-0038)
+bench/           G1: learnability.wy measures it, with its suite and card; results/
+                 holds the six published runs                             → §7.1, §18
+  gatecheck/     WyrdBench's authoring tasks as a gatecheck suite on several
+                 models, judged by G1's own code, recorded with Kinescope
+                 (ADR-0039)
 docs/            the foundational design suite + ADRs
 sdk/python/      the Python SDK (`wyrd-weft`), standard library only; its wheels
                  carry `wyrd` (scripts/package.py wheel, ADR-0037)       → §5.3, §15.4

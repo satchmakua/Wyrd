@@ -1,6 +1,8 @@
 # Tool settings for the Python in this repository: the SDK (sdk/python, which has its own
 # package metadata), the packaging and asset scripts, the examples and the experiments.
-# Everything here is standard library only. CI runs ruff, pydoclint and mypy over it.
+# Everything here is standard library only, except the WyrdBench target in bench/gatecheck,
+# which runs under gatecheck and reaches models through it. CI runs ruff, pydoclint and
+# mypy over all of it.
 
 [tool.ruff]
 target-version = "py311"
@@ -35,9 +37,19 @@ files = [
     "examples/evidence",
     "experiments/golem",
     "crates/reeve/results/g3",
+    "bench/gatecheck/wyrdbench.py",
+    "bench/gatecheck/grade.py",
+    "bench/gatecheck/make_suites.py",
+    "bench/gatecheck/tally.py",
+    "bench/gatecheck/redact_bundle.py",
 ]
 
 # Pillow is optional: render_assets.py uses it only for the PNG, and skips that without it.
 [[tool.mypy.overrides]]
 module = ["PIL", "PIL.*"]
+ignore_missing_imports = true
+
+# Kinescope ships no type information; gatecheck imports it to record and replay.
+[[tool.mypy.overrides]]
+module = ["kinescope", "kinescope.*"]
 ignore_missing_imports = true

@@ -2834,9 +2834,9 @@ These come before M32. Phase 4's own order is unchanged.
     here yet.
   - A session's ledger is written only when asked for.
 
-- [ ] **M31.7 — WyrdBench through gatecheck.** WyrdBench's twelve authoring tasks become a
-  gatecheck suite, so the toolkit's regression gate measures whether models other than one
-  can write Wyrd.
+- [x] **M31.7 — WyrdBench through gatecheck** (2026-12-01). WyrdBench's twelve authoring
+  tasks become a gatecheck suite, so the toolkit's regression gate measures whether models
+  other than one can write Wyrd.
   - A `python:` target in `bench/gatecheck/` gives a model the task, runs `wyrd check` and
     `wyrd run` on its program, and hands the diagnostics back for up to five rounds, as the
     G1 harness does.
@@ -2853,6 +2853,55 @@ These come before M32. Phase 4's own order is unchanged.
   **Test:** one live run, whose cost is stated before it starts (under $3), and whose
   recording replays offline to the same results. The target's own tests run on that
   recording, with no key. The README's learnability table has a row for each model.
+  - The live run, on 2026-12-01, had four models: Claude Opus 5.5 (Anthropic), Gemini 3.8
+    Flash (Google), GPT-6.2 Sol (OpenAI), and Qwen 2.5 1.5B on a local Ollama. Calibrating
+    first on two tasks cost $0.081. The cost was stated before the run started: about $1.60
+    expected, at most $4.50 by each model's budget and `--max-cost`. It ran 96 trials in
+    36 minutes for $1.42, with no error and no budget stop.
+  - Learnability, cold and with the card ([bench/gatecheck](bench/gatecheck/README.md)):
+    - Claude Opus 5.5: cold 4/12 in round 1, 12/12 within three; with the card, 12/12 in
+      round 1. $0.541.
+    - Gemini 3.8 Flash: cold 1/12, 9/12, 10/12 within five; with the card, 12/12 in round 1.
+      $0.753, mostly thinking.
+    - GPT-6.2 Sol: cold 3/12, 11/12 within three and five; with the card, 10/12 in round 1
+      and 12/12 within two. $0.128.
+    - Qwen 2.5 1.5B: 0/24. No program it wrote parsed.
+  - The recording, without the response headers that name the paying accounts, replays
+    offline with every key unset: 0 divergences, the same 96 trials, in 23 seconds. The
+    target's own tests do that replay (15 tests, on Python 3.11), and the README's table is
+    held to the report by a test.
+  - The judge holds to G1: `crates/wyrd-cli/tests/gatecheck.rs` checks that `judge.wy`'s five
+    functions and two strings are byte for byte G1's, and runs the target's tests against
+    this build. Every reference program converges through the judge, and every task's source
+    is refused with its holes.
+  - Rehearsed free first, on the local model through gatecheck's own command line, recorded
+    and replayed with 0 divergences. Calibration found a Gemini key on the free tier (20
+    requests a day per model), and that OpenAI's current models refuse `max_tokens`.
+  - Found, for the next change to diagnostics: `var counts = [:]` (Swift's empty
+    dictionary) gets W0101, and its repair would make it a list. `.prepend(x)` gets W0208
+    with no repair, though a list has `insert(0, x)`.
+  - `cargo test --all`: 799 passed, 0 failed, 7 ignored. clippy (host and wasm32), fmt,
+    and `cargo doc` with warnings as errors are clean; ruff and mypy strict (15 files) are
+    clean, and pydoclint runs in CI. No diagnostic changed.
+  - Spend: $1.50 in all, calibration and the run.
+
+  **How it is built** ([ADR-0039](docs/adr/0039-wyrdbench-through-gatecheck.md)):
+  - `bench/gatecheck/wyrdbench.py`: `MODELS`, a target per row (`__getattr__`),
+    `run_trial`, the `Meter` (an httpx response hook on gatecheck's client, reading every
+    response's own usage), `usage_of`, `ReasoningOpenAI` (`max_completion_tokens`).
+  - `judge.wy`, G1's judging functions in Wyrd; `grade.py`, the `command` grader;
+    `make_suites.py` and `suites/`; `tally.py`; `redact_bundle.py`.
+  - `runs/wyrdbench-1.zip` and `results/wyrdbench-1.*`; the recording as made stays local
+    (`*.original.zip`, ignored).
+  - CI installs gatecheck at 2800edab (its `command` grader is not in a release yet) and
+    Kinescope 0.0.4. `bench/gatecheck` is in the Python checks' paths and mypy's files.
+
+  **What it is not:**
+  - G1. The six published G1 runs remain the gate.
+  - More than one run of each model, at its provider's default effort.
+  - A comparison of providers' best: one model each.
+  - Free of the toolchain's diagnostics: a change to them makes the recording stop
+    replaying, and goes with a new one, as with a new G1 measurement.
 
 - [ ] **M31.8 — The journal format, written down.** `docs/spec/journal.md` specifies a
   journal and a ledger as Weft writes them. It is a draft: the design makes it normative at

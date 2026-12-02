@@ -1,0 +1,187 @@
+// judge: G1's judgment of a program a model wrote, for the gatecheck suite that asks
+// models other than one to write Wyrd (bench/gatecheck/, M31.7). The functions from
+// `system_prompt` on are G1's own (bench/learnability.wy), copied unchanged, and a test
+// holds them to it: a model is told here, word for word, what G1 tells it.
+//
+//     wyrd run bench/gatecheck/judge.wy --grant fs.read=. --no-ledger --json
+//
+// run in a directory holding `asked.json`, one of:
+//
+// - `{"what": "start", "task", "condition", "card"}`: the system prompt and the first
+//   prompt G1 gives a model for the task.
+// - `{"what": "answer", "task", "reply", "cut_off"}`: the program in the reply, what is
+//   still wrong with it (nothing, once it converges), and the next prompt.
+// - `{"what": "grade", "task", "program"}`: what is still wrong with a program.
+//
+// The answer is `main`'s value, a JSON object. The judge reads `asked.json` and nothing
+// else, and checks each program with `wyrd.check` and runs it with `wyrd.run`, which grant
+// it nothing.
+
+module bench.judge
+
+fn main(fs: Fs) -> Str uses { io.fs.read } {
+    match judge(fs) {
+        Ok(answer) -> json.stringify(answer),
+        Err(why) -> json.stringify(Map.from([["error", why]])),
+    }
+}
+
+fn judge(fs: Fs) -> Result uses { io.fs.read } {
+    let asked = json.parse(fs.read("asked.json")?)?
+    let task = asked.get_or("task", Map.new())
+    let original = wyrd.check(task.get_or("source", ""))
+    let what = asked.get_or("what", "")
+    if what == "start" {
+        return Ok(Map.from([
+            ["system", system_prompt(asked.get_or("card", ""), asked.get_or("condition", "cold"))],
+            ["prompt", first_prompt(task, original)],
+        ]))
+    }
+    if what == "grade" {
+        return Ok(Map.from([["feedback", problems(task, original, asked.get_or("program", ""))]]))
+    }
+    if what != "answer" {
+        return Err("`what` is `start`, `answer`, or `grade`, not `" ++ what ++ "`")
+    }
+    let found = code_in(asked.get_or("reply", ""))
+    let feedback = match found {
+        None -> unanswered(asked.get_or("cut_off", false)),
+        Some(candidate) -> problems(task, original, candidate),
+    }
+    let program = match found {
+        Some(candidate) -> candidate,
+        None -> "",
+    }
+    Ok(Map.from([
+        ["found", found.is_some()],
+        ["program", program],
+        ["feedback", feedback],
+        ["follow_up", follow_up(feedback)],
+    ]))
+}
+
+// What G1 hands back for a reply with no program in it (`run_trial`).
+fn unanswered(cut_off: Bool) -> List {
+    if cut_off {
+        ["Your reply reached the output limit before its program was complete. Reply with only the complete program, in a single fenced code block beginning with ```wyrd."]
+    } else {
+        ["Your reply had no fenced code block beginning with ```wyrd."]
+    }
+}
+
+// The next prompt, as G1 writes it from what is still wrong (`run_trial`).
+fn follow_up(feedback: List) -> Str {
+    "That does not do what was asked yet.\n\n" ++ feedback.join("\n\n") ++ "\n\nReply with the complete corrected program."
+}
+
+// --- G1's own, from bench/learnability.wy ----------------------------------------------
+
+fn system_prompt(card: Str, condition: Str) -> Str {
+    let base = "You are writing programs in Wyrd, a programming language you have not seen before. Its compiler reports structured diagnostics, each with a suggested repair. Reply with the complete program in a single fenced code block that begins with ```wyrd."
+    if condition == "card" {
+        base ++ "\n\nA short reference to Wyrd:\n\n" ++ card
+    } else {
+        base
+    }
+}
+
+fn first_prompt(task: Map, original: Map) -> Str {
+    let source = task.get_or("source", "").trim()
+    if task.get_or("kind", "repair") == "author" {
+        "Fill in every hole (`= ???`) in this Wyrd module so that " ++ task.get_or("spec", "") ++ " Keep every signature as it is.\n\n```wyrd\n" ++ source ++ "\n```"
+    } else if task.contains("expected") {
+        // The task says what `main` returns once the program is right. Where the fault
+        // shows only when the program runs — it checks, and `main` stops — the
+        // runtime's diagnostic is given too.
+        let ran = if original.get_or("diagnostics", []).len() > 0 {
+            ""
+        } else {
+            match wyrd.run(source, "main") {
+                Err(failure) -> "\n\nIt checks, but running `main` fails. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```",
+                Ok(_) -> "",
+            }
+        }
+        "Make this Wyrd program pass the compiler's checks and run, keeping every definition it has and what each one does. Once it is right, `main` returns `" ++ task.get_or("expected", "") ++ "`.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```" ++ ran
+    } else {
+        "Make this Wyrd program pass the compiler's checks, keeping every definition it has and what each one does.\n\n```wyrd\n" ++ source ++ "\n```\n\nThe compiler's diagnostics for it (an empty list means it passes already):\n```json\n" ++ json.pretty(original.get_or("diagnostics", [])) ++ "\n```"
+    }
+}
+
+fn problems(task: Map, original: Map, candidate: Str) -> List {
+    let checked = wyrd.check(candidate)
+    var found = []
+    let diagnostics = checked.get_or("diagnostics", [])
+    if diagnostics.len() > 0 {
+        found.push("The compiler's diagnostics:\n```json\n" ++ json.pretty(diagnostics) ++ "\n```")
+    }
+    let kind = task.get_or("kind", "repair")
+    let holes = checked.get_or("holes", 0)
+    if kind == "author" && holes > 0 {
+        found.push("It still has " ++ holes ++ " hole(s) (`???`) to fill.")
+    }
+    if kind != "author" {
+        let had = original.get_or("definitions", [])
+        // What the task itself left unwritten: a hole, or a signature with no body.
+        let open = original.get_or("unwritten", [])
+        var emptied = []
+        for name in checked.get_or("hole_names", []) {
+            if had.contains(name) && !open.contains(name) {
+                emptied.push(name)
+            }
+        }
+        if emptied.len() > 0 {
+            found.push("These definitions were made holes (`= ???`): " ++ emptied.join(", ") ++ ". Keep what each one does.")
+        }
+    }
+    var missing = []
+    let defined = checked.get_or("definitions", [])
+    for name in original.get_or("definitions", []) {
+        if !defined.contains(name) {
+            missing.push(name)
+        }
+    }
+    if missing.len() > 0 {
+        found.push("These definitions are missing: " ++ missing.join(", ") ++ ".")
+    }
+    if found.len() == 0 && (kind == "author" || task.contains("expected")) {
+        match wyrd.run(candidate, "main") {
+            Err(failure) -> found.push("Running `main` failed. The runtime's diagnostic:\n```json\n" ++ json.pretty([failure]) ++ "\n```"),
+            Ok(ran) -> {
+                if ran.get_or("value", "") != task.get_or("expected", "") {
+                    if kind == "author" {
+                        found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, which is not what the specification asks for.")
+                    } else {
+                        found.push("Running `main` returned `" ++ ran.get_or("value", "") ++ "`, where it returns `" ++ task.get_or("expected", "") ++ "` once the program is right.")
+                    }
+                }
+                if task.contains("expected_output") && ran.get_or("output", []) != task.get_or("expected_output", []) {
+                    found.push("Running `main` printed " ++ json.stringify(ran.get_or("output", [])) ++ ", which is not what the specification asks for.")
+                }
+            },
+        }
+    }
+    found
+}
+
+fn code_in(reply: Str) -> Option {
+    let parts = reply.split("```")
+    if parts.len() < 3 {
+        return None
+    }
+    var index = 1
+    while index < parts.len() - 1 {
+        let block = parts.get(index).unwrap()
+        if block.starts_with("wyrd") {
+            return Some(without_tag(block))
+        }
+        index += 2
+    }
+    Some(without_tag(parts.get(1).unwrap()))
+}
+
+fn without_tag(block: Str) -> Str {
+    match block.find("\n") {
+        Some(at) -> block.slice(at + 1),
+        None -> block,
+    }
+}

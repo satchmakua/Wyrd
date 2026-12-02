@@ -1,0 +1,88 @@
+# Written by make_suites.py from bench/learnability-tasks.json; a test holds it to that.
+name: wyrd-cold
+description: "WyrdBench's twelve authoring tasks, cold: the model is told only that Wyrd is a language it has not seen, given the task, and handed the compiler's diagnostics for up to five rounds, as in G1 (bench/learnability.wy)."
+tasks:
+  - id: sum-of-squares
+    input: {task: sum-of-squares, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task sum-of-squares {file}"
+        suffix: .json
+        timeout: 120
+  - id: word-counts
+    input: {task: word-counts, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task word-counts {file}"
+        suffix: .json
+        timeout: 120
+  - id: safe-divide
+    input: {task: safe-divide, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task safe-divide {file}"
+        suffix: .json
+        timeout: 120
+  - id: first-negative
+    input: {task: first-negative, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task first-negative {file}"
+        suffix: .json
+        timeout: 120
+  - id: countdown
+    input: {task: countdown, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task countdown {file}"
+        suffix: .json
+        timeout: 120
+  - id: fixed-dice
+    input: {task: fixed-dice, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task fixed-dice {file}"
+        suffix: .json
+        timeout: 120
+  - id: freezing-sites
+    input: {task: freezing-sites, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task freezing-sites {file}"
+        suffix: .json
+        timeout: 120
+  - id: inventory
+    input: {task: inventory, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task inventory {file}"
+        suffix: .json
+        timeout: 120
+  - id: farthest-point
+    input: {task: farthest-point, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task farthest-point {file}"
+        suffix: .json
+        timeout: 120
+  - id: shape-areas
+    input: {task: shape-areas, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task shape-areas {file}"
+        suffix: .json
+        timeout: 120
+  - id: collatz
+    input: {task: collatz, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task collatz {file}"
+        suffix: .json
+        timeout: 120
+  - id: fizzbuzz
+    input: {task: fizzbuzz, condition: cold}
+    graders:
+      - type: command
+        command: "python -I grade.py --task fizzbuzz {file}"
+        suffix: .json
+        timeout: 120

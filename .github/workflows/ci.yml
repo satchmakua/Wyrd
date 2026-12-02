@@ -52,12 +52,20 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-      # The Python here is standard library only, so its tools are all it installs. The
-      # paths are named: the SDK, the packaging and asset scripts, the examples, and the
-      # experiments (pyproject.toml holds their settings).
+      # WyrdBench through gatecheck (bench/gatecheck, M31.7): its target runs under gatecheck,
+      # and its tests replay the recorded run with Kinescope. gatecheck is pinned to the
+      # commit the run was recorded with (its `command` grader is not in a release yet);
+      # Kinescope to the release. The types below are checked against both.
+      - name: Install gatecheck and Kinescope for WyrdBench
+        run: pip install "kinescope==0.0.4" "gatecheck[record] @ git+https://github.com/satchmakua/gatecheck@2800edabaaf12406207881187aec81ad7ae5e61f"
+
+      # The Python here is standard library only, except the WyrdBench target, so its
+      # tools are all it installs. The paths are named: the SDK, the packaging and asset
+      # scripts, the examples, the experiments, and the WyrdBench target (pyproject.toml
+      # holds their settings).
       - name: Python docs and types
         env:
-          PY: sdk/python scripts examples/evidence experiments/golem crates/reeve/results/g3
+          PY: sdk/python scripts examples/evidence experiments/golem crates/reeve/results/g3 bench/gatecheck
         run: |
           pip install "ruff>=0.17,<0.18" "pydoclint>=0.12,<0.13" "mypy>=2.4,<3"
           ruff check $PY

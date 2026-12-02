@@ -1,0 +1,9 @@
+suite,model,tasks,passed,pass_rate,pass_rate_lo,pass_rate_hi,mean_judge,prompt_tokens,completion_tokens,cost_usd,judge_cost_usd,p50_latency_s,p95_latency_s,forecasts,brier,brier_lo,brier_hi,log_score,log_lo,log_hi,ref_forecasts,ref_brier,ref_log,brier_vs_ref,brier_vs_ref_lo,brier_vs_ref_hi
+wyrd-card,python:wyrdbench:claude_opus_5_5,12,12,1.0,0.7575,1.0,,21712,4456,0.175968,0,4.046,5.541,,,,,,,,,,,,,
+wyrd-card,python:wyrdbench:gemini_3_8_flash,12,12,1.0,0.7575,1.0,,15894,19992,0.086891,0,11.213,25.104,,,,,,,,,,,,,
+wyrd-card,python:wyrdbench:gpt_6_2_sol,12,12,1.0,0.7575,1.0,,18196,1947,0.055862,0,2.897,21.389,,,,,,,,,,,,,
+wyrd-card,python:wyrdbench:qwen2_5_1_5b,12,0,0.0,0.0,0.2425,,189406,6865,0.0,0,4.329,12.543,,,,,,,,,,,,,
+wyrd-cold,python:wyrdbench:claude_opus_5_5,12,12,1.0,0.7575,1.0,,17333,14775,0.364832,0,10.889,21.574,,,,,,,,,,,,,
+wyrd-cold,python:wyrdbench:gemini_3_8_flash,12,10,0.8333,0.552,0.953,,23156,173085,0.666437,0,86.463,265.539,,,,,,,,,,,,,
+wyrd-cold,python:wyrdbench:gpt_6_2_sol,12,11,0.9167,0.6461,0.9851,,13743,4502,0.072506,0,6.652,18.157,,,,,,,,,,,,,
+wyrd-cold,python:wyrdbench:qwen2_5_1_5b,12,0,0.0,0.0,0.2425,,137992,8155,0.0,0,3.503,8.193,,,,,,,,,,,,,

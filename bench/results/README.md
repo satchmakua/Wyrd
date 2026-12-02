@@ -11,6 +11,11 @@ after M18.5 made `=>` an arrow and repaired what the fourth found, and after M26
 every `match` cover every case, let a `let` declare its type, and repaired what the fifth
 found. **G1 is met in all six.**
 
+Other models, through the toolkit's regression gate: [`bench/gatecheck`](../gatecheck/README.md)
+asks the twelve authoring tasks of Claude Opus 5.5, Gemini 3.8 Flash, GPT-6.2 Sol, and a
+local model, judged by G1's own code (M31.7). It stands beside G1, and this page stays the
+gate's record.
+
 | condition · tasks | first round | within 3 | within 5 |
 |---|---|---|---|
 | **sixth (M26)** · cold · WyrdBench (87) | 87 | 87 | **87** |

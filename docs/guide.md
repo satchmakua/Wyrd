@@ -101,7 +101,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (796 passing) |
+| `cargo test --all` | Run the tests (799 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
 | `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
@@ -1199,6 +1199,33 @@ then 23, then 26.
 not show, an audit of every converged repair, what is still found, and the journals:
 `wyrd replay bench/results/learnability-6.public.wyj` replays the sixth with this
 toolchain, which recorded it.
+
+#### Beside it: other models, through gatecheck
+
+[`bench/gatecheck`](../bench/gatecheck) asks the same question of other models with the
+toolkit's own regression gate ([ADR-0039](../docs/adr/0039-wyrdbench-through-gatecheck.md)).
+WyrdBench's twelve authoring tasks are a gatecheck suite, cold and with the card. A
+`python:` target holds G1's conversation, judged by [`judge.wy`](../bench/gatecheck/judge.wy),
+a Wyrd program holding G1's own judging functions byte for byte. Each model has a row in
+the target's table, and its costs come from each response's own usage. One live run, on
+2026-12-01, cost $1.42:
+
+| Model | Cold: round 1 | Cold: within 5 | Card: round 1 |
+|---|---|---|---|
+| Claude Opus 5.5 (Anthropic) | 4/12 | 12/12 | 12/12 |
+| GPT-6.2 Sol (OpenAI) | 3/12 | 11/12 | 10/12 |
+| Gemini 3.8 Flash (Google) | 1/12 | 10/12 | 12/12 |
+| Qwen 2.5 1.5B (local) | 0/12 | 0/12 | 0/12 |
+
+It is recorded with Kinescope and replays offline, with no key, to the same results:
+
+```
+cd bench/gatecheck
+gatecheck run --suites suites --config gatecheck.config.yaml --replay runs/wyrdbench-1.zip --out /tmp/replayed
+```
+
+The suite stands beside G1 and makes no claim for it. [Its README](../bench/gatecheck/README.md)
+has the full table, what the run found, and how to record a new one.
 
 ### A taste of the language
 

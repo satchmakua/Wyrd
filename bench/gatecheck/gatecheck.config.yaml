@@ -1,0 +1,10 @@
+# WyrdBench through gatecheck (M31.7). Every model is a function of wyrdbench.py, so a run
+# needs no provider of its own here; the functions reach the models.
+default_provider: python
+
+# Each row of MODELS in wyrdbench.py: three providers, and one model that runs locally.
+default_models:
+  - python:wyrdbench:claude_opus_5_5
+  - python:wyrdbench:gemini_3_8_flash
+  - python:wyrdbench:gpt_6_2_sol
+  - python:wyrdbench:qwen2_5_1_5b

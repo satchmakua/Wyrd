@@ -66,6 +66,11 @@ tmp/
 # The learnability harness's progress file, superseded by the report it finishes with
 bench/results/*.partial.json
 
+# WyrdBench through gatecheck (bench/gatecheck): a Kinescope recording as it was made names
+# the accounts that paid for its calls in their response headers. Only the copy
+# redact_bundle.py writes without them is committed.
+bench/gatecheck/runs/*.original.zip
+
 # The JavaScript lint's tools (lint/package.json), installed by `npm ci --prefix lint`
 /lint/node_modules/
 
