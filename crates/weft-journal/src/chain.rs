@@ -189,11 +189,130 @@ impl Journal {
     }
 }
 
+/// A rule of the format that a broken journal breaks (`docs/spec/journal.md`, M31.8).
+/// A reader reports the first rule broken, and the record that breaks it, so two readers
+/// can be held to the same verdict. The names are a compatibility surface, as diagnostic
+/// codes are: a rule is never removed, renamed, or given another meaning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Rule {
+    /// The file is not UTF-8 text.
+    Utf8,
+    /// The first line is not `wyrd.journal.v0`.
+    Format,
+    /// A line is not a link, one space, and a record.
+    Line,
+    /// A link is not 64 hexadecimal digits.
+    LinkForm,
+    /// A link is not the hash of the link before it and the record's bytes.
+    Link,
+    /// A record is not a JSON object of a kind the format names, with the fields that
+    /// kind requires, each of its type.
+    Record,
+    /// A record comes after the end of the run.
+    AfterEnd,
+    /// A record other than a blob comes before the header.
+    BeforeHeader,
+    /// A second header.
+    SecondHeader,
+    /// A ledger holds a blob.
+    LedgerBlob,
+    /// A blob's text does not hash to the name it is kept under.
+    BlobHash,
+    /// A record refers to a blob that no record before it holds.
+    MissingBlob,
+    /// An event is not numbered next.
+    EventIndex,
+    /// The event after an intent is not the act intended.
+    IntentMismatch,
+    /// A durable run made an act with no intent written before it.
+    NoIntent,
+    /// An intent or a resumption in a journal whose header does not say it is durable.
+    NotDurable,
+    /// An intent while an act intended before it was never made.
+    IntentPending,
+    /// An intent is not for the next event.
+    IntentIndex,
+    /// A resumption is not at the next event.
+    ResumedIndex,
+    /// The end counts a different number of events than the journal holds.
+    EndCount,
+    /// The end comes while an act intended was never made.
+    EndInDoubt,
+    /// The journal ends before its header.
+    NoHeader,
+}
+
+impl Rule {
+    /// Every rule, in the order the specification lists them.
+    pub const ALL: [Rule; 22] = [
+        Rule::Utf8,
+        Rule::Format,
+        Rule::Line,
+        Rule::LinkForm,
+        Rule::Link,
+        Rule::Record,
+        Rule::AfterEnd,
+        Rule::BeforeHeader,
+        Rule::SecondHeader,
+        Rule::LedgerBlob,
+        Rule::BlobHash,
+        Rule::MissingBlob,
+        Rule::EventIndex,
+        Rule::IntentMismatch,
+        Rule::NoIntent,
+        Rule::NotDurable,
+        Rule::IntentPending,
+        Rule::IntentIndex,
+        Rule::ResumedIndex,
+        Rule::EndCount,
+        Rule::EndInDoubt,
+        Rule::NoHeader,
+    ];
+
+    /// The rule's name, as a verdict reports it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Rule::Utf8 => "utf8",
+            Rule::Format => "format",
+            Rule::Line => "line",
+            Rule::LinkForm => "link-form",
+            Rule::Link => "link",
+            Rule::Record => "record",
+            Rule::AfterEnd => "after-end",
+            Rule::BeforeHeader => "before-header",
+            Rule::SecondHeader => "second-header",
+            Rule::LedgerBlob => "ledger-blob",
+            Rule::BlobHash => "blob-hash",
+            Rule::MissingBlob => "missing-blob",
+            Rule::EventIndex => "event-index",
+            Rule::IntentMismatch => "intent-mismatch",
+            Rule::NoIntent => "no-intent",
+            Rule::NotDurable => "not-durable",
+            Rule::IntentPending => "intent-pending",
+            Rule::IntentIndex => "intent-index",
+            Rule::ResumedIndex => "resumed-index",
+            Rule::EndCount => "end-count",
+            Rule::EndInDoubt => "end-in-doubt",
+            Rule::NoHeader => "no-header",
+        }
+    }
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// Where a journal is broken, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Broken {
     /// The record, counted from 1; 0 means the first line, which is not a record.
     pub record: usize,
+    /// The rule it breaks: the first one a reader meets, checking in the specification's
+    /// order.
+    pub rule: Rule,
     /// Why the record does not fit.
     pub reason: String,
 }
@@ -238,6 +357,27 @@ pub fn read_tail(text: &str) -> Result<(Journal, usize), Broken> {
     read(kept).map(|journal| (journal, kept.len()))
 }
 
+/// Read a journal from the bytes of its file: [`read`], once they are known to be UTF-8.
+///
+/// # Errors
+///
+/// Returns the first place the journal is broken: where the bytes stop being UTF-8, if
+/// they do.
+pub fn read_bytes(bytes: &[u8]) -> Result<Journal, Broken> {
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        // Everything before the first bad byte is text; the lines it ends are the records
+        // before the broken one.
+        let ended = std::str::from_utf8(&bytes[..error.valid_up_to()])
+            .map_or(0, |text| text.matches('\n').count());
+        Broken {
+            record: ended,
+            rule: Rule::Utf8,
+            reason: "is not UTF-8 text".to_string(),
+        }
+    })?;
+    read(text)
+}
+
 /// Read a journal, checking every link, every blob against its hash, and that every
 /// reference to a blob is to one already recorded.
 ///
@@ -254,7 +394,11 @@ pub fn read(text: &str) -> Result<Journal, Broken> {
         } else {
             format!("this is not a wyrd journal: the first line should be `{MAGIC}`")
         };
-        return Err(Broken { record: 0, reason });
+        return Err(Broken {
+            record: 0,
+            rule: Rule::Format,
+            reason,
+        });
     }
     let lines: Vec<&str> = lines.collect();
     let mut prev = genesis();
@@ -266,25 +410,31 @@ pub fn read(text: &str) -> Result<Journal, Broken> {
         if line.is_empty() && i + 1 == lines.len() {
             break; // the newline that ends the last record
         }
-        let broken = |reason: &str| Broken {
+        let broken = |rule: Rule, reason: &str| Broken {
             record,
+            rule,
             reason: reason.to_string(),
         };
         let Some((stored, payload)) = line.split_once(' ') else {
-            return Err(broken("is not a link followed by a record"));
+            return Err(broken(Rule::Line, "is not a link followed by a record"));
         };
         if stored.len() != 64 || !stored.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(broken("does not begin with a 64-character link"));
+            return Err(broken(
+                Rule::LinkForm,
+                "does not begin with a 64-character link",
+            ));
         }
         let computed = link(&prev, payload);
         if computed.to_hex().as_str() != stored {
             return Err(broken(
+                Rule::Link,
                 "does not match its link: the record, or the link it begins with, was changed",
             ));
         }
         prev = computed;
         let parsed: Record = serde_json::from_str(payload).map_err(|e| Broken {
             record,
+            rule: Rule::Record,
             reason: format!("is not a record this toolchain reads: {e}"),
         })?;
         journal.add(record, parsed)?;
@@ -307,29 +457,41 @@ struct Builder {
 
 impl Builder {
     fn add(&mut self, record: usize, parsed: Record) -> Result<(), Broken> {
-        let broken = |reason: String| Broken { record, reason };
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
         if self.end.is_some() {
-            return Err(broken("comes after the end of the run".to_string()));
+            return Err(broken(
+                Rule::AfterEnd,
+                "comes after the end of the run".to_string(),
+            ));
         }
         match parsed {
             Record::Blob(blob) => {
                 if self.ledger() {
                     return Err(broken(
+                        Rule::LedgerBlob,
                         "is a blob, and a ledger keeps no payload, only its hash".to_string(),
                     ));
                 }
                 if blob_hash(&blob.text) != blob.hash {
                     let hash = short(&blob.hash);
-                    return Err(broken(format!("blob {hash} does not match its text")));
+                    return Err(broken(
+                        Rule::BlobHash,
+                        format!("blob {hash} does not match its text"),
+                    ));
                 }
                 self.blobs.insert(blob.hash.clone(), blob);
             }
             Record::Run(header) => {
                 if self.header.is_some() {
-                    return Err(broken("is a second header".to_string()));
+                    return Err(broken(Rule::SecondHeader, "is a second header".to_string()));
                 }
                 if header.ledger && !self.blobs.is_empty() {
                     return Err(broken(
+                        Rule::LedgerBlob,
                         "begins a ledger after blobs, and a ledger keeps no payload".to_string(),
                     ));
                 }
@@ -343,17 +505,24 @@ impl Builder {
             Record::Resumed(resumed) => self.resumed(record, resumed)?,
             Record::End(end) => {
                 if self.header.is_none() {
-                    return Err(broken("is the end of a run with no header".to_string()));
+                    return Err(broken(
+                        Rule::BeforeHeader,
+                        "is the end of a run with no header".to_string(),
+                    ));
                 }
                 if end.events != self.events.len() {
-                    return Err(broken(format!(
-                        "counts {} events, and the journal holds {}",
-                        end.events,
-                        self.events.len()
-                    )));
+                    return Err(broken(
+                        Rule::EndCount,
+                        format!(
+                            "counts {} events, and the journal holds {}",
+                            end.events,
+                            self.events.len()
+                        ),
+                    ));
                 }
                 if self.pending.is_some() {
                     return Err(broken(
+                        Rule::EndInDoubt,
                         "ends the run while an act it intended was never made".to_string(),
                     ));
                 }
@@ -377,28 +546,42 @@ impl Builder {
     }
 
     fn event(&mut self, record: usize, event: Event) -> Result<(), Broken> {
-        let broken = |reason: String| Broken { record, reason };
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
         if self.header.is_none() {
-            return Err(broken("is an event before the header".to_string()));
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is an event before the header".to_string(),
+            ));
         }
         if event.index != self.events.len() {
-            return Err(broken(format!(
-                "is event {}, where event {} belongs",
-                event.index,
-                self.events.len()
-            )));
+            return Err(broken(
+                Rule::EventIndex,
+                format!(
+                    "is event {}, where event {} belongs",
+                    event.index,
+                    self.events.len()
+                ),
+            ));
         }
         self.refers(record, &event_blobs(&event))?;
         let durable = self.durable();
         match self.pending.take() {
             Some(intent) if intent.op != event.op || intent.args != event.args => {
-                return Err(broken(format!(
-                    "is not the act intended before it: `{}` was intended",
-                    intent.op
-                )));
+                return Err(broken(
+                    Rule::IntentMismatch,
+                    format!(
+                        "is not the act intended before it: `{}` was intended",
+                        intent.op
+                    ),
+                ));
             }
             None if durable && is_act(&event) => {
                 return Err(broken(
+                    Rule::NoIntent,
                     "is an act a durable run made with no intent written before it".to_string(),
                 ));
             }
@@ -410,23 +593,38 @@ impl Builder {
 
     /// An act a durable run is about to make (M22).
     fn intent(&mut self, record: usize, intent: Intent) -> Result<(), Broken> {
-        let broken = |reason: String| Broken { record, reason };
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.header.is_none() {
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is an intent before the header".to_string(),
+            ));
+        }
         if !self.durable() {
             return Err(broken(
+                Rule::NotDurable,
                 "is an intent, which only a durable run's journal holds".to_string(),
             ));
         }
         if self.pending.is_some() {
             return Err(broken(
+                Rule::IntentPending,
                 "intends an act before the one intended before it was made".to_string(),
             ));
         }
         if intent.index != self.events.len() {
-            return Err(broken(format!(
-                "intends event {}, where event {} is next",
-                intent.index,
-                self.events.len()
-            )));
+            return Err(broken(
+                Rule::IntentIndex,
+                format!(
+                    "intends event {}, where event {} is next",
+                    intent.index,
+                    self.events.len()
+                ),
+            ));
         }
         self.pending = Some(intent);
         Ok(())
@@ -434,18 +632,32 @@ impl Builder {
 
     /// Where a durable run was resumed (M22).
     fn resumed(&mut self, record: usize, resumed: Resumed) -> Result<(), Broken> {
-        let broken = |reason: String| Broken { record, reason };
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.header.is_none() {
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is a resumption before the header".to_string(),
+            ));
+        }
         if !self.durable() {
             return Err(broken(
+                Rule::NotDurable,
                 "resumes a run whose journal is not a durable run's".to_string(),
             ));
         }
         if resumed.at_event != self.events.len() {
-            return Err(broken(format!(
-                "resumes at event {}, where event {} is next",
-                resumed.at_event,
-                self.events.len()
-            )));
+            return Err(broken(
+                Rule::ResumedIndex,
+                format!(
+                    "resumes at event {}, where event {} is next",
+                    resumed.at_event,
+                    self.events.len()
+                ),
+            ));
         }
         // What was in doubt is settled by what the resumed run went on to do.
         self.pending = None;
@@ -460,6 +672,7 @@ impl Builder {
         match hashes.iter().find(|hash| !self.blobs.contains_key(*hash)) {
             Some(missing) => Err(Broken {
                 record,
+                rule: Rule::MissingBlob,
                 reason: format!(
                     "refers to blob {}, which no record before it holds",
                     short(missing)
@@ -473,6 +686,7 @@ impl Builder {
         let Some(header) = self.header else {
             return Err(Broken {
                 record: self.records + 1,
+                rule: Rule::NoHeader,
                 reason: NO_HEADER.to_string(),
             });
         };

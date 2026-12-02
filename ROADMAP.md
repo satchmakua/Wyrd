@@ -2903,9 +2903,9 @@ These come before M32. Phase 4's own order is unchanged.
   - Free of the toolchain's diagnostics: a change to them makes the recording stop
     replaying, and goes with a new one, as with a new G1 measurement.
 
-- [ ] **M31.8 — The journal format, written down.** `docs/spec/journal.md` specifies a
-  journal and a ledger as Weft writes them. It is a draft: the design makes it normative at
-  1.0.
+- [x] **M31.8 — The journal format, written down** (2026-12-01).
+  [`docs/spec/journal.md`](docs/spec/journal.md) specifies a journal and a ledger as Weft
+  writes them. It is a draft: the design makes it normative at 1.0.
   - It covers the lines, the header and every field it may hold (and when one is left
     out), each kind of record, the chain and what it hashes, blobs, secrets kept by size,
     redaction, versions, and the compatibility rules: a field is skipped when it's empty
@@ -2920,6 +2920,55 @@ These come before M32. Phase 4's own order is unchanged.
   **Test:** `wyrd journal verify` and the SDK's verifier give every verdict in the corpus,
   and they agree. A test fails when the code writes a field or a record the specification
   doesn't name. The published G1 and planner journals verify under both.
+  - The corpus holds 48 files: 16 valid journals and ledgers written by Weft's own writers
+    from a scripted world, and 32 broken ones, which between them break all 22 rules. Its
+    `verdicts.json` gives each one's verdict: for a broken file the record and the rule,
+    for an intact one its records, events, head, and the rest of what it holds.
+    `wyrd journal verify --json` gives all 48 (`crates/wyrd-cli/tests/conformance.rs`), and
+    so does `python -m weft.journal` (the SDK's tests, 16 now, on Python 3.11). The
+    Python verifier was written from the specification, and agreed with Weft on every case
+    the first time it ran.
+  - Both agree on every journal this repository publishes, the same verdict and the same
+    head from each. That is the six G1 runs (the sixth: 1,467 records, 622 interactions,
+    head `13d60fe2…`), the ten planner runs, and the Golem run. Every `cargo test` checks the
+    planner, Golem, and first G1 journals, and the five larger G1 journals, 50 MB, are
+    checked on demand: the Python verifier takes 56 seconds over them, and Weft's reader 1.
+  - A differential test, run by hand and kept out of the tree, mutated the corpus's
+    journals 4,600 times at the JSON level and linked each again, so the chain held and
+    only the rules could catch it. Missing and repeated fields, numbers at every edge of
+    64 bits, `-0`, `1e400`, `NaN`, lone surrogates, nesting 125 to 129 deep, and reordered
+    records each got the same verdict from both readers.
+  - `crates/weft-journal/tests/conformance.rs` makes every case again and holds the files
+    to it byte for byte (`WYRD_BLESS=1` makes them anew). It fails when Weft writes a
+    record kind, field, or operation that the specification's tables do not name, and when
+    the corpus does not hold something a table names. `encode.rs`'s tests hold every kind
+    of host call to the `ops` table, and an event's blob references to the `references`
+    table. The SDK's tests hold the Python verifier's tables, and BLAKE3 at 25 known
+    answers, to the same.
+  - `cargo test --all`: 806 passed, 0 failed, 8 ignored. clippy (host and wasm32), fmt,
+    and `cargo doc` with warnings as errors are clean; ruff, pydoclint, and mypy strict are
+    clean. The SDK's tests pass on Python 3.11, 3.12, 3.13, and 3.14. The sixth G1 journal
+    replays: the same 622 interactions, output, and result. No diagnostic changed, so no
+    G1 measurement was owed.
+
+  **How it is built** ([ADR-0040](docs/adr/0040-the-journal-format-written-down.md)):
+  - `crates/weft-journal/src/chain.rs`: `Rule` (22 names, `ALL` in the specification's
+    order), `Broken.rule`, and `read_bytes`, which holds the `utf8` rule. An intent or a
+    resumption before the header now breaks `before-header`, as an event and an end do.
+  - `crates/wyrd-cli/src/journal.rs`: `broken.rule` in `wyrd.journal.verify.v0`, and in
+    `wyrd.journal.redact.v0`'s refusal.
+  - `sdk/python/weft/journal.py` (`verify`, `verify_file`, `Verdict`, `RULES`, `FIELDS`,
+    `OPS`, `REFERENCES`, and `python -m weft.journal verify`) and `sdk/python/weft/blake3.py`.
+  - `conformance/journal/`: the files, `verdicts.json`, `blake3.json`, and a README.
+
+  **What it is not:**
+  - Normative. The specification is a draft until 1.0, and Weft's reader is its reference.
+  - A guarantee of trust. A journal is unsigned, and a rewrite that computes every link
+    again verifies, with another head: the corpus holds one. Signing is M36.
+  - A replay, or a check of meaning. Neither verifier replays the run, holds a principal's
+    chain to its id, or hashes cited evidence again (`--evidence` does that, in Weft).
+  - Fast in Python: about 2 MB a second, by choice, so it can be read against the BLAKE3
+    specification.
 
 **What waits for a host that needs it:** a TypeScript SDK (§5.3 names one, and none of the
 toolkit's tools is written in TypeScript), OpenTelemetry export (§15.5), macOS builds, and

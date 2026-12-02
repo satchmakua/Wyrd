@@ -168,27 +168,20 @@ pub(crate) fn plural(n: usize, noun: &str) -> String {
     }
 }
 
-/// A journal's bytes as text, or where they stop being text.
-fn as_text(bytes: &[u8]) -> Result<&str, Broken> {
-    std::str::from_utf8(bytes).map_err(|error| {
-        // Everything before the first bad byte is text; the lines it ends are the
-        // records before the broken one.
-        let line = std::str::from_utf8(&bytes[..error.valid_up_to()])
-            .map_or(0, |text| text.matches('\n').count());
-        Broken {
-            record: line,
-            reason: "is not UTF-8 text".to_string(),
-        }
-    })
-}
-
 /// Read a journal, checking it whole.
 pub(crate) fn open(bytes: &[u8]) -> Result<Journal, Broken> {
-    weft_journal::read(as_text(bytes)?)
+    weft_journal::read_bytes(bytes)
 }
 
+/// Where a journal is broken, as `--json` faces give it: the record, its line, the rule it
+/// breaks (`docs/spec/journal.md`), and why.
 fn broken_json(broken: &Broken) -> Value {
-    json!({ "record": broken.record, "line": broken.line(), "reason": broken.reason })
+    json!({
+        "record": broken.record,
+        "line": broken.line(),
+        "rule": broken.rule.name(),
+        "reason": broken.reason,
+    })
 }
 
 // --- wyrd journal verify -------------------------------------------------------------

@@ -1,0 +1,3 @@
+wyrd.journal.v0
+ab9250ba6886aeee3aa1ffe2c2c1afaf502c717da1c0f0e4b8817a45a48b4831 {"kind":"blob","hash":"7d49679322c9bb7036a901c163d402ece3670f4a7f061c5b52df6410078c284f","text":"module triage\n\nfn main(fs: Fs, net: Net) -> Str uses { io.fs.read, io.fs.write, io.net } {\n    report(fs)\n}\n"}
+5cf443c119d00f4c6769ddf12e30a166230a314c20c67cced0d5c1c88d624649 {"kind":"blob","hash":"eec444c07769b2189e3b8065b34bf8589ba0cf33e59dd2bb9cddd5b20e144a4a","secret":true,"text":"satchmakua/Wyrd"}

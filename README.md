@@ -157,7 +157,8 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 | [CHANGELOG.md](CHANGELOG.md) | What changed, release by release. |
 | [Decisions](docs/adr) | One record for each decision, with the alternatives considered. |
 | [Reeve](docs/reeve.md) | The agent that works in a repository under a warrant. |
-| [Python SDK](sdk/python/README.md) | Weft for a Python process: brokered, journaled, replayable calls. |
+| [Python SDK](sdk/python/README.md) | Weft for a Python process: brokered, journaled, replayable calls, and a journal checked with nothing but Python. |
+| [The journal format](docs/spec/journal.md) | Every record and field of a journal and a ledger, the chain, and the rules a reader checks; a draft until 1.0, with its [conformance corpus](conformance/journal/README.md). |
 
 ## Status
 
@@ -166,13 +167,16 @@ from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
 obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
 values carry labels, held where data leaves a run (M31).
-[Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) has begun: the
+[Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) is done: the
 Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). A session cites other
 tools' evidence, such as a Kinescope bundle or a gatecheck report, by hash, and `wyrd
 journal verify --evidence` checks it again (M31.6). WyrdBench's authoring tasks run as a
 gatecheck suite on models from three providers and one local model, judged by G1's own
 code and recorded so they replay offline (M31.7; [the results](bench/gatecheck/README.md)).
-Next comes the journal format, written down (M31.8). Built in Rust: a Cargo
+The journal format is written down ([docs/spec/journal.md](docs/spec/journal.md)), with a
+conformance corpus and a second verifier in the Python SDK, in the standard library alone,
+that checks a journal without trusting Weft (M31.8). Next is declassification (M32).
+Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.
 

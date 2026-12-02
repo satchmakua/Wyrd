@@ -39,3 +39,8 @@ examples/flagship/** text eol=lf
 # kept exactly on every checkout.
 examples/evidence/*.zip binary
 examples/evidence/*.json -text
+
+# The journal format's conformance corpus (M31.8): its tests hold every file to what Weft
+# writes, byte for byte, and a CRLF line end, a missing last LF, and a byte that is not
+# UTF-8 are each a case.
+conformance/** -text

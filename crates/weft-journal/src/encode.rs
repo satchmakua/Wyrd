@@ -647,3 +647,217 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
     }
     shown
 }
+
+#[cfg(test)]
+mod tests {
+    //! The encoding held to the format's specification (`docs/spec/journal.md`, M31.8):
+    //! every kind of call is an operation its `ops` table names, with the arguments it
+    //! names, and an event's blob references are where its `references` table puts them.
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use serde_json::{json, Value};
+    use wyrd_eval::{Citation, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall};
+
+    use super::{event_blobs, Answer, Call, HashOnly};
+    use crate::Event;
+
+    /// The specification, built into the test: this crate reaches no file, even in a test
+    /// (`wyrd-eval/tests/authority_safety.rs` holds it to that).
+    const SPEC: &str = include_str!("../../../docs/spec/journal.md");
+
+    /// The specification's table `name`, row by row, as cells.
+    fn table(name: &str) -> Vec<Vec<String>> {
+        let marker = format!("<!-- table: {name} -->");
+        let rows: Vec<Vec<String>> = SPEC
+            .lines()
+            .skip_while(|line| line.trim() != marker)
+            .skip(1)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| {
+                line.trim()
+                    .trim_matches('|')
+                    .split('|')
+                    .map(|cell| cell.trim().to_string())
+                    .collect()
+            })
+            .collect();
+        rows[2..].to_vec()
+    }
+
+    /// The names in backticks in a cell.
+    fn ticked(cell: &str) -> Vec<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn leak<T>(value: T) -> &'static T {
+        Box::leak(Box::new(value))
+    }
+
+    /// One call of every kind, each with the answer the world gives it.
+    fn every_call() -> Vec<(Call<'static>, Answer<'static>)> {
+        let real = Path::new("/work/data/a.txt");
+        let request = leak(HttpRequest {
+            method: "POST",
+            url: "https://api.example.com/v1".to_string(),
+            headers: vec![("accept".to_string(), "text/plain".to_string())],
+            body: Some("sent".to_string()),
+        });
+        let model = leak(ModelCall {
+            provider: "anthropic".to_string(),
+            model: "claude-opus-5-5".to_string(),
+            endpoint: "https://api.anthropic.com/v1/messages".to_string(),
+            system: Some("system".to_string()),
+            prompt: "prompt".to_string(),
+            max_tokens: 1,
+            price: None,
+        });
+        let citation = leak(Citation {
+            path: "a.txt".to_string(),
+            real: real.to_path_buf(),
+            kind: "a.kind".to_string(),
+        });
+        let calls = vec![
+            (
+                Call::Resolve("data"),
+                Answer::Path(leak(Ok(real.to_path_buf()))),
+            ),
+            (Call::Read(real), Answer::Text(leak(Ok("read".to_string())))),
+            (Call::Write(real, "written"), Answer::Done(leak(Ok(())))),
+            (
+                Call::List(real),
+                Answer::Names(leak(Ok(vec!["a".to_string()]))),
+            ),
+            (Call::Exists(real), Answer::Bool(true)),
+            (
+                Call::Http(request),
+                Answer::Response(leak(Ok(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: "answered".to_string(),
+                }))),
+            ),
+            (
+                Call::Model(model),
+                Answer::Model(
+                    leak(Ok(ModelAnswer {
+                        text: "answer".to_string(),
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        stop: "end".to_string(),
+                    })),
+                    Some(1),
+                ),
+            ),
+            (
+                Call::Env("NAME"),
+                Answer::Env(leak(Some("value".to_string()))),
+            ),
+            (Call::Clock, Answer::Clock(1)),
+            (Call::Sleep(1), Answer::Slept),
+            (
+                Call::Tool {
+                    name: "tool",
+                    args: "given",
+                },
+                Answer::Tool(leak(Ok("taken".to_string()))),
+            ),
+            (
+                Call::Cite(citation),
+                Answer::Evidence(leak(Ok(Evidence {
+                    size: 1,
+                    blake3: "b".to_string(),
+                    sha256: "s".to_string(),
+                }))),
+            ),
+        ];
+        for (call, _) in &calls {
+            // No `_` arm: a new kind of call stops this compiling until it is made above.
+            match call {
+                Call::Resolve(_)
+                | Call::Read(_)
+                | Call::Write(..)
+                | Call::List(_)
+                | Call::Exists(_)
+                | Call::Http(_)
+                | Call::Model(_)
+                | Call::Env(_)
+                | Call::Clock
+                | Call::Sleep(_)
+                | Call::Tool { .. }
+                | Call::Cite(_) => {}
+            }
+        }
+        calls
+    }
+
+    #[test]
+    fn every_call_is_an_operation_the_specification_names_with_its_arguments() {
+        let named: BTreeMap<String, BTreeSet<String>> = table("ops")
+            .iter()
+            .map(|row| {
+                let args = ticked(&row[1]).into_iter().collect();
+                (ticked(&row[0])[0].clone(), args)
+            })
+            .collect();
+        let mut made = BTreeSet::new();
+        for (call, _) in every_call() {
+            let op = call.op();
+            let Some(args) = named.get(op) else {
+                panic!("the specification names no operation `{op}`");
+            };
+            let given: BTreeSet<String> = match call.args(&mut HashOnly) {
+                Value::Object(map) => map.keys().cloned().collect(),
+                other => panic!("`{op}`'s arguments are not an object: {other}"),
+            };
+            assert_eq!(&given, args, "`{op}`'s arguments");
+            made.insert(op.to_string());
+        }
+        let named: BTreeSet<String> = named.keys().cloned().collect();
+        assert_eq!(
+            made, named,
+            "the operations calls make, and those the table names"
+        );
+    }
+
+    #[test]
+    fn an_event_refers_to_blobs_where_the_specification_says() {
+        let places: BTreeMap<String, Vec<String>> = table("references")
+            .iter()
+            .map(|row| (ticked(&row[0])[0].clone(), ticked(&row[1])))
+            .collect();
+        for (call, answer) in every_call() {
+            let event = Event {
+                index: 0,
+                at_us: 0,
+                op: call.op().to_string(),
+                provenance: wyrd_eval::Provenance::default(),
+                args: call.args(&mut HashOnly),
+                result: answer.to_json(&mut HashOnly),
+                previewed: false,
+            };
+            let ok = event.result.get("ok").cloned().unwrap_or(json!(null));
+            let mut wanted: Vec<String> = places
+                .get(&event.op)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|place| {
+                    let (root, name) = place.split_once('.').unwrap_or((place, ""));
+                    let at = if root == "args" { &event.args } else { &ok };
+                    let at = if name.is_empty() { at } else { at.get(name)? };
+                    at.as_str().map(str::to_string)
+                })
+                .collect();
+            let mut found = event_blobs(&event);
+            wanted.sort();
+            found.sort();
+            assert_eq!(found, wanted, "`{}`'s references", event.op);
+        }
+    }
+}

@@ -264,7 +264,7 @@ fn read_journal(path: &str) -> Result<(Journal, usize), NotResumed> {
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| NotResumed::plain("broken", "the journal is not UTF-8 text"))?;
     read_tail(text).map_err(|broken| {
-        if broken.reason == weft_journal::NO_HEADER {
+        if broken.rule == weft_journal::Rule::NoHeader {
             // The header is written before the run begins.
             return NotResumed::plain(
                 "unstarted",

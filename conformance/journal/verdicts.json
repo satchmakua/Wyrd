@@ -1,0 +1,245 @@
+{
+  "format": "wyrd.journal.v0",
+  "cases": [
+    {
+      "file": "smallest.wyj",
+      "about": "The smallest whole journal: a run that touched nothing. Its source, its header, what it printed, and its end.",
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+    },
+    {
+      "file": "base.wyj",
+      "about": "A read and two acts: the journal most broken cases here are made from.",
+      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "72a8d5fdc412bf624871c68892f6a54d0e9c53c0a0fdfc1c6cd4d645eea83118"}
+    },
+    {
+      "file": "every-operation.wyj",
+      "about": "Every operation answered, every header field set, and every part of provenance.",
+      "verdict": {"intact": true, "records": 30, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "ed54d76094c8ae07852b5283fd7cea3e1a5348aebaf233330cc8af65e636eb01"}
+    },
+    {
+      "file": "every-failure.wyj",
+      "about": "Every operation the world can refuse refused, and a run that stopped with an error.",
+      "verdict": {"intact": true, "records": 26, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "bfbf1030e978de68d1c3420776d220b1541d84a1237ecd42460f372eda36228f"}
+    },
+    {
+      "file": "durable.wyj",
+      "about": "A durable run: each act's intent before it.",
+      "verdict": {"intact": true, "records": 16, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "78c0b3ac3138dd9df601f9f8eb2038dda06b2a5d66c8fd9ffc2d77b26a36b53a"}
+    },
+    {
+      "file": "durable-in-doubt.wyj",
+      "about": "A durable run killed while its last act was in flight: it ends with that act's intent, and the act is in doubt.",
+      "verdict": {"intact": true, "records": 9, "events": 2, "complete": false, "durable": true, "ledger": false, "in_doubt": 2, "resumptions": 0, "derived_from": null, "head": "dcd327b6a8fdab49d01f6b138bbff3a2aa29afdb56b2664ac3c2ba45e1b36aa5"}
+    },
+    {
+      "file": "durable-resumed.wyj",
+      "about": "The run of durable-in-doubt.wyj, resumed: where it went on, the act made again, and its end.",
+      "verdict": {"intact": true, "records": 18, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 1, "derived_from": null, "head": "199a9426bc6f7190886b2c6040e755d9fe1e7262b7d0d75e2130dc8b37e800fe"}
+    },
+    {
+      "file": "preview.wyj",
+      "about": "A preview: its acts written down and not made, a wait not waited, and its own write read back.",
+      "verdict": {"intact": true, "records": 18, "events": 7, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "f591aa3332aef38cd8f880dff0741eabd533a736deb81c11871cda00595a5d2e"}
+    },
+    {
+      "file": "ledger.wyl",
+      "about": "A ledger of every-operation.wyj's run: every payload by its hash, a secret as `secret`, and no blob.",
+      "verdict": {"intact": true, "records": 15, "events": 13, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "3f84cd54a72e1df4192f0f28aa95123da98b5a3c7e65b77d214c7367e94177ce"}
+    },
+    {
+      "file": "process.wyj",
+      "about": "A process's journal, as a session records it: the SDK and its ceiling, a tool call, and a citation.",
+      "verdict": {"intact": true, "records": 10, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "4ab45b70d4e5cecf459479052b4989d4dafb27070178ede0e91e6cf151e24bba"}
+    },
+    {
+      "file": "redacted.wyj",
+      "about": "every-operation.wyj without the response header x-account-id: a derived journal, naming the recording's head.",
+      "verdict": {"intact": true, "records": 29, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "ed54d76094c8ae07852b5283fd7cea3e1a5348aebaf233330cc8af65e636eb01", "head": "aa2009a0f67575c1b81a7758d322ab0d84b88f2a95d4d1c7f6f9d624b095b263"}
+    },
+    {
+      "file": "cut-short.wyj",
+      "about": "A recording that stops before the run finished: intact as far as it goes.",
+      "verdict": {"intact": true, "records": 27, "events": 12, "complete": false, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "8ccf5a0375102d7ea343b769f6606e83630c7d345b9e3cb988eb7e2b006cafba"}
+    },
+    {
+      "file": "crlf.wyj",
+      "about": "smallest.wyj with CRLF line ends: the same records, and the same head.",
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+    },
+    {
+      "file": "no-final-newline.wyj",
+      "about": "smallest.wyj without the LF after its last record: a verifier reads it whole.",
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+    },
+    {
+      "file": "unknown-field.wyj",
+      "about": "An event with a field the format does not name: ignored, though its link covers it.",
+      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "966d10420b8abaff2b2fe09f113509e265ce5df9b4dc55a53a487b34d25a0789"}
+    },
+    {
+      "file": "rewritten.wyj",
+      "about": "smallest.wyj with its end's value changed and every link computed again: intact, with another head. Only a head kept elsewhere tells a consistent rewrite apart.",
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "752c1c5021f5fed154279a131c19b3c3f1a9a9100f06441872d75cdbedb738f5"}
+    },
+    {
+      "file": "changed-byte.wyj",
+      "about": "base.wyj with one byte of an event changed: its link no longer matches.",
+      "verdict": {"intact": false, "record": 5, "rule": "link"}
+    },
+    {
+      "file": "dropped-line.wyj",
+      "about": "base.wyj with an event's line taken out: the next record's link no longer follows.",
+      "verdict": {"intact": false, "record": 5, "rule": "link"}
+    },
+    {
+      "file": "torn-last-line.wyj",
+      "about": "durable-in-doubt.wyj with half of the next record: the line a killed run was writing. A verifier finds it broken; a resumed run reads every record before it.",
+      "verdict": {"intact": false, "record": 10, "rule": "link"}
+    },
+    {
+      "file": "not-utf8.wyj",
+      "about": "base.wyj with a byte that is not UTF-8.",
+      "verdict": {"intact": false, "record": 5, "rule": "utf8"}
+    },
+    {
+      "file": "other-version.wyj",
+      "about": "A journal whose first line names a version this format is not.",
+      "verdict": {"intact": false, "record": 0, "rule": "format"}
+    },
+    {
+      "file": "link-alone.wyj",
+      "about": "base.wyj with a line that is a link and nothing more.",
+      "verdict": {"intact": false, "record": 5, "rule": "line"}
+    },
+    {
+      "file": "blank-line.wyj",
+      "about": "base.wyj with a blank line between two records.",
+      "verdict": {"intact": false, "record": 5, "rule": "line"}
+    },
+    {
+      "file": "short-link.wyj",
+      "about": "base.wyj with a link one digit short.",
+      "verdict": {"intact": false, "record": 5, "rule": "link-form"}
+    },
+    {
+      "file": "capital-link.wyj",
+      "about": "base.wyj with a link in capitals: a link is compared as written, in lowercase.",
+      "verdict": {"intact": false, "record": 5, "rule": "link"}
+    },
+    {
+      "file": "swapped-blob.wyj",
+      "about": "base.wyj with one blob's text swapped for another's, every link computed again: the text no longer hashes to its name.",
+      "verdict": {"intact": false, "record": 4, "rule": "blob-hash"}
+    },
+    {
+      "file": "not-json.wyj",
+      "about": "A record that is not JSON, linked.",
+      "verdict": {"intact": false, "record": 5, "rule": "record"}
+    },
+    {
+      "file": "unknown-kind.wyj",
+      "about": "A record of a kind the format does not name, linked.",
+      "verdict": {"intact": false, "record": 5, "rule": "record"}
+    },
+    {
+      "file": "missing-field.wyj",
+      "about": "An event with no `op`, linked.",
+      "verdict": {"intact": false, "record": 5, "rule": "record"}
+    },
+    {
+      "file": "double-index.wyj",
+      "about": "An event whose index is written 0.0: a double, where an integer belongs.",
+      "verdict": {"intact": false, "record": 5, "rule": "record"}
+    },
+    {
+      "file": "repeated-field.wyj",
+      "about": "An event that names `index` twice, linked.",
+      "verdict": {"intact": false, "record": 5, "rule": "record"}
+    },
+    {
+      "file": "after-end.wyj",
+      "about": "base.wyj with a blob after its end, linked.",
+      "verdict": {"intact": false, "record": 15, "rule": "after-end"}
+    },
+    {
+      "file": "event-before-header.wyj",
+      "about": "base.wyj with its header moved to the end: its first event comes before it.",
+      "verdict": {"intact": false, "record": 4, "rule": "before-header"}
+    },
+    {
+      "file": "intent-before-header.wyj",
+      "about": "durable.wyj with an intent moved before its header.",
+      "verdict": {"intact": false, "record": 3, "rule": "before-header"}
+    },
+    {
+      "file": "second-header.wyj",
+      "about": "base.wyj with its header written twice.",
+      "verdict": {"intact": false, "record": 4, "rule": "second-header"}
+    },
+    {
+      "file": "ledger-blob.wyl",
+      "about": "ledger.wyl with a blob after its header.",
+      "verdict": {"intact": false, "record": 2, "rule": "ledger-blob"}
+    },
+    {
+      "file": "ledger-header-after-blob.wyl",
+      "about": "ledger.wyl with a blob before its header.",
+      "verdict": {"intact": false, "record": 2, "rule": "ledger-blob"}
+    },
+    {
+      "file": "missing-blob.wyj",
+      "about": "base.wyj without the blob an event's answer refers to, linked.",
+      "verdict": {"intact": false, "record": 4, "rule": "missing-blob"}
+    },
+    {
+      "file": "event-skipped.wyj",
+      "about": "base.wyj without an event, linked: the next event's index is one too many.",
+      "verdict": {"intact": false, "record": 6, "rule": "event-index"}
+    },
+    {
+      "file": "intent-mismatch.wyj",
+      "about": "durable.wyj with an intent for one file and the act made on another, linked.",
+      "verdict": {"intact": false, "record": 8, "rule": "intent-mismatch"}
+    },
+    {
+      "file": "act-without-intent.wyj",
+      "about": "durable.wyj without the intent before an act, linked.",
+      "verdict": {"intact": false, "record": 7, "rule": "no-intent"}
+    },
+    {
+      "file": "not-durable.wyj",
+      "about": "durable.wyj with `durable` taken out of its header, linked: its intents are out of place.",
+      "verdict": {"intact": false, "record": 6, "rule": "not-durable"}
+    },
+    {
+      "file": "intent-pending.wyj",
+      "about": "durable.wyj with an intent written twice: the second intends an act before the first was made.",
+      "verdict": {"intact": false, "record": 7, "rule": "intent-pending"}
+    },
+    {
+      "file": "intent-index.wyj",
+      "about": "durable.wyj with an intent for an event other than the next.",
+      "verdict": {"intact": false, "record": 6, "rule": "intent-index"}
+    },
+    {
+      "file": "resumed-index.wyj",
+      "about": "durable-resumed.wyj resuming at an event other than the next.",
+      "verdict": {"intact": false, "record": 10, "rule": "resumed-index"}
+    },
+    {
+      "file": "end-count.wyj",
+      "about": "base.wyj with an end that counts one event too many.",
+      "verdict": {"intact": false, "record": 14, "rule": "end-count"}
+    },
+    {
+      "file": "end-in-doubt.wyj",
+      "about": "durable-in-doubt.wyj with an end: the run is said to have finished while an act it intended was never made.",
+      "verdict": {"intact": false, "record": 11, "rule": "end-in-doubt"}
+    },
+    {
+      "file": "no-header.wyj",
+      "about": "Blobs, and no header.",
+      "verdict": {"intact": false, "record": 3, "rule": "no-header"}
+    }
+  ]
+}

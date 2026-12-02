@@ -7,9 +7,9 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M31.7 of the
+built with them. It is everything through milestone M31.8 of the
 [roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first milestone of
-Phase 4, and the first three of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
+Phase 4, and the four of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
 ### Wyrd, the language
@@ -86,6 +86,15 @@ is in an [ADR](docs/adr).
   it. A session can write a T0 ledger too (`--ledger`). In the SDK: `Session.cite(path,
   kind)` and `ledger=`. `wyrd.session.v0` gains `cite`; the verify, show, and why schemas
   gain fields (M31.6, ADR-0038).
+- **The journal format, written down.** [docs/spec/journal.md](docs/spec/journal.md), a
+  draft until 1.0, specifies a journal and a ledger: the lines, every record and field,
+  the chain, blobs and secrets, redaction, versions, and 22 named rules a reader checks in
+  order. `wyrd journal verify --json` names the rule a broken journal breaks
+  (`broken.rule`). A conformance corpus, `conformance/journal/`, holds 48 journals and
+  ledgers with the verdict each must get. A second verifier in the Python SDK,
+  `weft.journal`, was written from the specification in the standard library alone, with
+  BLAKE3 written out in Python (`weft.blake3`). It gives every verdict in the corpus, and
+  the same verdict as Weft on every published journal (M31.8, ADR-0040).
 
 ### The toolchain
 

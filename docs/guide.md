@@ -83,7 +83,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- run <file> --component <wasm>` | Make the run inside Weft's WebAssembly component, under Wasmtime: every interaction crosses out to this host, the report says which component ran (by hash), what it imports, and how often the run crossed out. Build the component first (`W6001` says how) |
 | `cargo run --bin wyrd -- durable resume <journal>` | Go on with a durable run that stopped: what its journal holds is answered from it, on the code the journal pins, and the rest is made live in the same journal (`--again` sends again a request that was in flight; `--compiled`) |
 | `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
-| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain; exits 1 at the first broken one. `--evidence <dir>` also hashes each file the run cited again, and exits 1 if one changed |
+| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain and every rule of its format ([docs/spec/journal.md](spec/journal.md)); exits 1 at the first record that breaks one, and `--json` names the rule. `--evidence <dir>` also hashes each file the run cited again, and exits 1 if one changed |
 | `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
 | `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
@@ -101,7 +101,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (799 passing) |
+| `cargo test --all` | Run the tests (806 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
 | `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
@@ -496,7 +496,7 @@ wyrd replay run.wyj --program job.wy     # an edited program against the recorde
   and the record's own bytes. Changing, dropping, or reordering anything breaks the
   chain there, and `verify` names the first record that no longer fits. That is tamper *evidence*, not tamper
   resistance: whoever can rewrite the file can rewrite the whole chain. Nothing signs
-  a journal yet.
+  a journal yet. The format is specified, and checkable without Weft (below).
 - **Replay is offline.** Every interaction is answered from the record: no file is
   read, no request sent, nothing written. What the program asks for is compared with
   what it asked for when recorded, so a faithful replay reproduces the output exactly,
@@ -569,6 +569,46 @@ workloads the ledger costs **2.8–3.9 µs** a call with no I/O underneath (a jo
 7.4–7.5 µs) and 0.3 ms a run (a journal 3.1 ms). Reading 2 KiB local files, 0.09 ms
 each, that is **+8.4%** (a journal +20.5%), so sub-millisecond local I/O still misses
 low single digits. HTTP over loopback was within this sitting's noise.
+
+### Checking a journal without Weft
+
+The format is written down in [docs/spec/journal.md](spec/journal.md): the lines, every
+kind of record and every field it may hold, the chain and what it hashes, blobs and
+secrets, ledgers, durable journals, redaction, and the rules a reader checks, in order. A
+broken journal's verdict is the record and the rule it breaks, and `wyrd journal verify
+--json` gives the rule as `broken.rule` (`link`, `missing-blob`, `no-intent`, …) beside the
+reason in words. The specification is a draft until 1.0.
+
+A second verifier reads the same format with nothing from Weft: `weft.journal`, in the
+Python SDK, written from the specification in the standard library alone, with BLAKE3
+written out in Python (`weft.blake3`). It needs no `wyrd`:
+
+```bash
+cd sdk/python
+python -m weft.journal verify ../../bench/results/learnability-6.public.wyj
+#   ../../bench/results/learnability-6.public.wyj: intact — 1467 records, 622 interactions; the run finished
+#   head 13d60fe258d97c80c3ce54371a5e8db21186b4772e27f6e3478a40f33e6cb645
+python -m weft.journal verify --json run.wyj   # weft.journal.verify.v0; exit 1 when broken
+```
+
+- **Held to each other.** The conformance corpus,
+  [conformance/journal/](../conformance/journal/README.md), holds 48 journals and ledgers,
+  each with the verdict it must get. The valid ones hold every kind of record, every
+  operation, and every field the specification names. The broken ones break each of its 22
+  rules: a changed byte, a dropped line, a swapped blob, an act with no intent, and a torn
+  last line among them. Both verifiers give every verdict, and the same verdict on every
+  journal this repository publishes: the six G1 runs, the ten planner runs, and the Golem
+  run.
+- **Held to the code.** A test fails when Weft writes a record kind, a field, or an
+  operation that the specification's tables do not name, and when the corpus is no longer
+  what Weft writes. After a deliberate change to the format,
+  `WYRD_BLESS=1 cargo test -p weft-journal --test conformance` makes the corpus anew.
+- **What it costs.** The Python BLAKE3 hashes about 2 MB a second, so the sixth G1 journal,
+  12 MB, takes 13 seconds, where `wyrd journal verify` takes a quarter of one.
+- **What it checks.** The file's form: the chain, every record and its fields, their order,
+  and every payload a record refers to. It does not replay the run or hash cited evidence
+  again. Neither does it make the record trustworthy: a journal is unsigned, and a rewrite
+  that computes every link again verifies, with another head.
 
 ### Durable runs: kill it, and resume it
 

@@ -123,9 +123,9 @@ class Evidence:
     """A file cited as evidence, as the session's journal records it.
 
     The journal keeps its kind, its path as written, its size, and its BLAKE3 and SHA-256
-    hashes (lower-case hex), never its bytes. SHA-256 is there so that a tool with only
-    the standard library can check it:
-    ``hashlib.sha256(data).hexdigest() == evidence.sha256``.
+    hashes (lower-case hex), never its bytes. Either can be checked with the standard
+    library alone: ``hashlib.sha256(data).hexdigest() == evidence.sha256``, or
+    ``weft.blake3.hexdigest(data) == evidence.blake3``.
 
     Args:
         path: The path, as written.

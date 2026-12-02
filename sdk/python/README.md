@@ -54,7 +54,7 @@ the session is. A tool's inside is your code, and Weft does not see it.
   gatecheck report (`gatecheck.report`), read under the grants as `read` is. The journal
   keeps its hashes, never its bytes, and `wyrd journal verify <journal> --evidence <dir>`
   hashes it again later. `hashlib.sha256(data).hexdigest() == evidence.sha256` checks one
-  with the standard library.
+  with the standard library, and so does `weft.blake3.hexdigest(data) == evidence.blake3`.
 - HTTP: `get(url, headers=None)`, `post(url, body, headers=None)` → `Response`
   (`status`, `headers`, `body`, `header(name)`). A redirect is answered as it came.
 - `env(name)`, `now()`, `sleep(ms)`.
@@ -65,6 +65,33 @@ the session is. A tool's inside is your code, and Weft does not see it.
 - Errors: `Failed` (an ordinary `Exception`: the world said no, or a tool failed);
   `Denied` and `Stopped` (not `Exception`s: the broker refused and the session ended, or a
   replay parted from its record).
+
+## Checking a journal with nothing but Python
+
+`weft.journal` checks a journal, or a ledger, without `wyrd` and without any code from
+Weft. It was written from the format's specification,
+[`docs/spec/journal.md`](../../docs/spec/journal.md), in the standard library alone, and
+`weft.blake3` is BLAKE3 written out in Python. A journal anyone sends you can be checked
+without trusting the program that wrote it.
+
+```python
+from weft import journal
+
+verdict = journal.verify_file("triage.wyj")
+if verdict.intact:
+    print(verdict.records, "records, head", verdict.head)
+else:
+    print("broken at record", verdict.record, "by rule", verdict.rule)
+```
+
+From a shell, `python -m weft.journal verify triage.wyj` prints the verdict, and `--json`
+prints it as `wyrd journal verify --json` does (schema `weft.journal.verify.v0`). The exit
+status is 1 when a journal is broken. It gives the same verdict as `wyrd journal verify`
+on every journal of the conformance corpus
+([`conformance/journal/`](../../conformance/journal/README.md)) and on every journal this
+repository publishes. It checks the chain, every record and its fields, their order, and
+every payload a record refers to. It does not replay the run or hash cited evidence again.
+Its BLAKE3 is slow, about 2 MB a second: a 12 MB journal takes about 13 seconds.
 
 ## Installing it
 

@@ -15,6 +15,11 @@
 //!
 //! # The format, `wyrd.journal.v0`
 //!
+//! The format is specified in `docs/spec/journal.md` (M31.8, ADR-0040): every record and
+//! field, and the rules a reader checks, each named by a [`Rule`]. This crate's reader is
+//! the specification's reference, and `conformance/journal/` holds the verdict each of its
+//! journals must get. In brief:
+//!
 //! A text file. The first line is `wyrd.journal.v0`. Every line after it is one
 //! *record*: 64 hexadecimal characters, a space, and a JSON object on one line.
 //!
@@ -85,7 +90,9 @@ mod redact;
 mod replay;
 mod resume;
 
-pub use chain::{blob_hash, read, read_tail, Broken, Journal, Writer, MAGIC, NO_HEADER};
+pub use chain::{
+    blob_hash, read, read_bytes, read_tail, Broken, Journal, Rule, Writer, MAGIC, NO_HEADER,
+};
 pub use encode::{describe, describe_provenance, evidence_of, is_act, shown};
 pub use execute::{Execute, Executed};
 pub use preview::{Preview, ASSUMED_STATUS};

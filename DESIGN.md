@@ -198,8 +198,13 @@ bench/           G1: learnability.wy measures it, with its suite and card; resul
                  models, judged by G1's own code, recorded with Kinescope
                  (ADR-0039)
 docs/            the foundational design suite + ADRs
+  spec/          journal.md: the journal format, a draft until 1.0 (ADR-0040) → §19.1
+conformance/
+  journal/       journals and ledgers with the verdict each must get, and BLAKE3
+                 known answers, held to what Weft writes                  → §19.1
 sdk/python/      the Python SDK (`wyrd-weft`), standard library only; its wheels
-                 carry `wyrd` (scripts/package.py wheel, ADR-0037)       → §5.3, §15.4
+                 carry `wyrd` (scripts/package.py wheel, ADR-0037); weft.journal
+                 checks a journal from the specification alone (ADR-0040) → §5.3, §15.4
 ```
 
 **Statement boundaries.** Statements need no terminator, so two rules settle where
@@ -401,7 +406,10 @@ The load-bearing data structures, all rooted in content addressing:
   nothing that displays a journal prints them or their hashes. Only what cannot be
   re-derived is recorded (§13.2): the seed and virtual clock are in the header, and
   where a path points as written is recomputed
-  ([ADR-0005](docs/adr/0005-journal-format.md)). Each event also names the principal it
+  ([ADR-0005](docs/adr/0005-journal-format.md)). The format is specified in
+  [`docs/spec/journal.md`](docs/spec/journal.md), with the 22 rules a reader checks, and a
+  second reader in the Python SDK is held to Weft's on a conformance corpus
+  ([ADR-0040](docs/adr/0040-the-journal-format-written-down.md)). Each event also names the principal it
   was done as, and replay holds a run to it. It names, too, the calls that led to it and
   the definitions that ran since the event before; replay ignores both, and `wyrd why`
   unions them into the answer for any output — the code that ran before it, each
