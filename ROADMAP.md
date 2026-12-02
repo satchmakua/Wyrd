@@ -2845,6 +2845,8 @@ These come before M32. Phase 4's own order is unchanged.
     one that runs locally. Each run is recorded with Kinescope, so its results replay
     offline.
   - The README reports learnability per model.
+  - `bench/gatecheck` joins the Python CI checks (ruff `D`, pydoclint, mypy strict): its
+    path goes in the workflow's `PY` list and in mypy's `files`.
   - The G1 harness stays the measurement this repository has published six times. This one
     stands beside it.
 
