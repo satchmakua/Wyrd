@@ -674,6 +674,17 @@ for adversarial review (§20.3). The ones that bear on early building:
   model call) to the clearances (`flow`) after the broker authorizes it and before the
   host is asked. Labels stay out of the metatheory (§10.3): the authority-safety theorem
   does not mention them, and nothing claims noninterference.
+- **A label comes off by a capability's operation, and no other way**
+  ([ADR-0041](docs/adr/0041-declassification.md), §11.3). `declassify(value, to: {…},
+  using: d, reason: "…")` from `std.labels` is surface syntax: `wyrd-check/src/imports.rs`
+  knows what the one standard module provides and rewrites the call into `d.declassify(…)`,
+  the operation of the prelude capability `Declassify`, before a run and before the type
+  walk. So nothing above the kernel gained a primitive (§8.1): the effect row counts it,
+  the broker decides it (`Limit::Labels`, from `--grant declassify=<label>`), and the
+  interpreter's `declassify_op` takes the labels off and tells the host
+  (`Host::declassify`), which a recorder writes as an event and a replay holds a run to.
+  The set of labels `{a, b}` is an expression the parser reads only among `declassify`'s
+  arguments.
 - **The audit renders what exists; the gate holds what ships**
   ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1, §17). `wyrd audit`
   (`wyrd-cli/src/audit.rs`) puts the checker's row of an entry point, the capabilities

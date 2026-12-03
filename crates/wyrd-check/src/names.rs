@@ -91,6 +91,9 @@ struct ModuleScope<'m> {
     capabilities: BTreeSet<&'m str>,
     /// Where a declaration added by a repair goes: the end of the module.
     end: usize,
+    /// Where a `use` added by a repair goes: after the last one, or after the module's
+    /// name where there is none. Whether there is one says how it is spaced.
+    use_at: (usize, bool),
 }
 
 impl<'m> ModuleScope<'m> {
@@ -104,10 +107,14 @@ impl<'m> ModuleScope<'m> {
             declared_methods: BTreeSet::new(),
             capabilities: BTreeSet::new(),
             end: module.span.end as usize,
+            use_at: (module.name.span.end as usize, false),
         };
         for item in &module.items {
             match item {
-                Item::Use { path, group, .. } => {
+                Item::Use {
+                    path, group, span, ..
+                } => {
+                    scope.use_at = (span.end as usize, true);
                     let imported: Vec<&str> = if group.is_empty() {
                         path.segments
                             .last()
@@ -474,7 +481,7 @@ impl<'a> Walker<'a, '_> {
             .find(|c| snake_case(c) == name);
         let prelude = prelude::CAPABILITIES
             .iter()
-            .find(|c| c.grant == name)
+            .find(|c| c.holder == name)
             .map(|c| c.name);
         if let Some(capability) = prelude.or(declared) {
             let param = format!("{name}: {capability}");
@@ -588,6 +595,21 @@ impl<'a> Walker<'a, '_> {
         if let Some(wyrd) = habits::lookup(habits::NAMES, name) {
             return Fix::rename(name, wyrd, name_span);
         }
+        // A standard module's function, called with no `use` of it: the import is what
+        // is missing (ADR-0041). Nothing of a standard module is in scope without one.
+        if let Some(function) = prelude::STD.iter().find(|f| f.name == name) {
+            let import = format!("use {}.{{{name}}}", function.module);
+            let (at, after_a_use) = self.module.use_at;
+            return Fix {
+                description: format!("import it: `{import}`"),
+                span: Span::new(at, at),
+                replacement: if after_a_use {
+                    format!("\n{import}")
+                } else {
+                    format!("\n\n{import}")
+                },
+            };
+        }
         if let Some(fix) = as_method_call(name, args, call) {
             return fix;
         }
@@ -674,7 +696,7 @@ impl<'a> Walker<'a, '_> {
                     root.text
                 ),
                 root.span,
-                Fix::rename(&root.text, capability.grant, root.span),
+                Fix::rename(&root.text, capability.holder, root.span),
             );
         }
         let fix = if let Some(wyrd) = habits::lookup(habits::NAMES, &path) {

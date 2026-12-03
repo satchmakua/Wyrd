@@ -2587,18 +2587,160 @@ payloads carry labels, so it comes after them.
   - The journal holds labeled payloads in the clear, and the ledger hashes them unkeyed
     (M35).
 
-Before M32 come the four milestones of
+Before M32 came the four milestones of
 [Weft in the toolkit](#weft-in-the-toolkit-alongside-phase-4), M31.5 to M31.8.
 
-- [ ] **M32 — Declassification.** `declassify(value, to: {internal}, using: d, reason:
-  "aggregate, k>=50")` from `std.labels`, as §11.3 writes it: the result carries only
-  the labels in `to`. It needs a `Declassify` capability, granted by the operator with
-  the labels it may remove (`--grant declassify=pii`) and narrowed like any other. Each
-  declassification is an act of the run, journaled and ledgered with its reason, the
-  labels it removed, and the principal that made it, and listed by `journal show` and
-  `wyrd why`. The north-star's `use std.labels.{declassify}` resolves to it. A refusal
-  at a sink gains a second repair where the program holds a `Declassify` that covers
-  it.
+- [x] **M32 — Declassification** (§11.3; 2026-12-02).
+  - **The call.** `declassify(value, to: {internal}, using: d, reason: "aggregate,
+    k>=50")` from `std.labels`, as §11.3 writes it, in scope only where a `use` imports
+    it. It is surface syntax: it elaborates to `d.declassify(value, {internal}, "…")`,
+    the one operation of the prelude capability `Declassify`, which is what runs and
+    what `wyrd elaborate` prints. A set of labels, `{internal, pii}`, is read only among
+    `declassify`'s arguments. The north-star's `use std.labels.{declassify}` resolves
+    to it.
+  - **What it does.** The result is the value with every label taken off, wherever in
+    it one was, and the labels in `to` put on the whole of it, so it carries exactly
+    `to`. What comes off is every label the value carried that `to` does not keep.
+    Putting a label on needs no authority.
+  - **The capability.** The operator grants `Declassify` by label,
+    `--grant declassify=pii`, one label to a flag, and nothing else supplies one: an
+    entry point that asks for one no flag gives does not start (`W2108`), and
+    `RootCaps.declassify` covers nothing. It has to cover every label taken off, or the
+    broker refuses (`W2110`), with the flag as the repair where the operator's grant is
+    what refused. It is narrowed like any other: `d.narrow(labels: […])`,
+    `d.metered(times: n)`, `d.revoke()`.
+  - **An effect.** The operation performs `declassify`: it is in a function's row, the
+    entry point's row bounds a run, a function that performs it has to hold a
+    `Declassify` (`W2107`), and a policy can deny it or bound the grant through the new
+    fact `declassify.labels`.
+  - **The reason.** Text, not empty, and carrying no label, since the record holds it in
+    the clear. A run refuses any other (`W8003`).
+  - **The record.** Each declassification is an event of the run, `declassify`: the
+    labels taken off, the labels the result carries, the reason, and what was
+    declassified (in the journal; by its hash in the ledger), under the capability's
+    lineage from the operator's grant down and the principal acting. `wyrd journal
+    show` lists it with the other events. `wyrd why` lists every one made before the
+    output it is asked about. `wyrd run` says how many values a run declassified and
+    which labels came off. A replay, an execution, and a resumed run are held to it. It
+    is not an act: a durable run intends nothing for it, and a preview makes it. A
+    journal and a ledger both write it out as it is made, so the record holds it before
+    the program has what it released.
+  - **A second repair at a sink.** A refused flow (`W8001`) names the `--clear` flag, as
+    before, and, where the code at the sink holds a `Declassify` that covers the labels
+    refused, the edit that declassifies the argument there, with a hole (`???`) for the
+    reason. A run that reaches the hole stops (`W3011`).
+  - **Checked where it is written.** A call not written as one is `W8002`, with the
+    repair: an argument named, a missing one added, a near name fixed. `std.labels` has
+    only what it provides (`W0209`). `declassify` with no import is `W0207`, as it was,
+    and its repair is the import.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/declassify.rs`, 10):
+    - A count computed from internal names is declassified and written where nothing
+      was cleared, and the names are refused there with both repairs, in text and in
+      `--json`. Given the flag, the names are written.
+    - The second repair, applied, checks and stops at the hole. With the reason
+      written, both files are written and the run counts two declassifications. With a
+      source labeled besides, the grant no longer covers the count, and the
+      declassification is refused with the flag.
+    - The journal holds the event with its labels, its reason, the value with the label
+      it carried, the lineage, and the principal given by `--as`, before the write of
+      what it released. It verifies and replays, and `journal show` lists it in text
+      and in `--json`.
+    - The ledger holds the same event with the value by its hash, the reason in the
+      clear, and no payload. `wyrd why` lists it for a file written after it, from the
+      journal and from the ledgers, and says nothing of what came before it.
+    - A preview makes the declassification and none of the writes. An execution of it
+      writes the files, and its own record holds the declassification beside them. A
+      durable run's journal has an intent for each write and none for the
+      declassification.
+    - Another program held to the preview, the same but for its reason, stops at the
+      declassification, before any act.
+    - Nothing is granted by default (`W2108`). A label the grant does not cover stays
+      on (`W2110`, the flag, and the limit as data). Granted, the label comes off and
+      the one the program keeps is still held at the write, with no second repair,
+      since the capability does not cover it.
+    - A grant of two labels at once or of something that is not a name, `--compiled`,
+      `--component`, and a session are each refused.
+    - `effects` shows `declassify` in the row, `elaborate` prints the operation, `check`
+      reports a call with no reason (`W8002`) and a call with no import (`W0207`), each
+      with its repair, and `audit` names the flag that supplies the capability.
+    - A policy denies the effect to a model and refuses a grant of a label it does not
+      allow (`W7003`, whose repair is to run without that flag).
+  - In the interpreter (`crates/wyrd-eval/tests/declassify.rs`, 10): what comes off and
+    what the host is told; the result carrying exactly `to`, for text, for a record, and
+    for a value with no label; the operation with labels worked out at run time; a label
+    not covered; narrowing, a budget, and revocation; default deny, by the entry point
+    and by `RootCaps`; a reason that is empty or carries a label, and labels that are
+    not names; the entry point's row and the acting principal inside `as`; a handler
+    answering in its place; and the grant alone turning labels on.
+  - The checker (`crates/wyrd-check/tests/declassify.rs`, 5, and `imports.rs`, 6): the
+    effect charged and the elaboration; a row that leaves it out and a function with no
+    `Declassify`, each repaired to a program that checks; an argument of the wrong type;
+    the import as the repair; the north-star program; and every way of writing the call
+    wrong, each repaired to the form in the rounds counted.
+  - The parser (2): a set is read as `to:` and as the operation's second argument, and
+    braces open a block everywhere else. The broker (1): a label limit only ever
+    shrinks, and one that covers nothing refuses everything. The journal (3): the event
+    as recorded, with a replay parting from it where the reason, the labels, or the
+    declassification itself differs; a durable run cut after any record resuming to the
+    whole run's events, the declassification among them once; and a ledger writing it
+    out as it is made, with the observation before it.
+  - The format's specification names the operation, and the conformance corpus holds it
+    in a journal, a ledger, and a preview (9 files made again). The Python verifier
+    gives every verdict.
+  - Six deliberate breaks each fail a test: an operation that leaves every label on
+    (ten tests fail), a broker that covers every label (six), a recorder that does not
+    write the event (four), a replay that does not hold a run to it (two), a reason
+    that may carry a label (one), and a second repair offered whatever the capability
+    covers (one).
+  - No diagnostic changed for a program that does not name `declassify`. The sixth G1
+    journal replays (622 interactions, interpreted and compiled), the recorded WyrdBench
+    run replays through gatecheck with no divergence (96 trials), and the flagship's
+    transcript is as it was.
+  - `cargo test --all`: 843 passed, 0 failed, 8 ignored; clippy clean (host and
+    wasm32); fmt clean; `cargo doc` clean; ruff, pydoclint, and mypy clean.
+
+  **How it is built** ([ADR-0041](docs/adr/0041-declassification.md)):
+  - `wyrd-syntax`: `Expr::Labels`, read by `parser.rs` (`label_set`, `label_set_ahead`,
+    `declassifies`), formatted and hashed as written.
+  - `wyrd-check`: `prelude.rs` (the `Declassify` capability, `Capability.holder`,
+    `STD`); `imports.rs` (`Imports`, `check_imports`, `elaborate`, and the form checks
+    behind `W8002`); `collect.rs` (`std_call`, which charges the effect); `names.rs`
+    (the import as `W0207`'s repair); `policy.rs` (`declassify.labels`); and
+    `wyrd_check::elaborate`, which every run and `wyrd elaborate` use.
+  - `wyrd-eval`: `grants.rs` (`declassify=<label>`); `broker.rs` (`Limit::Labels`,
+    `Access::Declassify`, `Denial::LabelsNotAllowed`, `narrow_labels`); `lib.rs`
+    (`declassify_op`, `labels_narrowed`, `or_declassified`, `held_declassify`, and labels
+    on for a run granted one); `host.rs` (`Declassification`, `Host::declassify`);
+    `value.rs` (`EvalError::DeclassifyRefused`).
+  - `weft-journal`: `Call::Declassify` and its event; `record.rs`, `replay.rs`,
+    `preview.rs`, `execute.rs`, and `resume.rs` each pass it on or hold a run to it.
+    `docs/spec/journal.md` names the operation.
+  - `wyrd-cli`: the two repairs in a refusal's report, `declassified` on a run's report
+    (`spend.rs`), `declassifications` in `why.rs`, and the refusals for `--compiled` and
+    `--component`.
+  - `examples/declassify.wy`.
+
+  **What it is not:**
+  - Not a judgment: nothing checks that a reason holds, or that an aggregate is what it
+    says it is.
+  - Not static (M33): a label the capability does not cover is refused when the run
+    reaches the call.
+  - Not a flow rule (M34): a policy can deny the effect and bound the grant, and cannot
+    say which sink declassified data may reach.
+  - Not hidden: what was declassified is in the journal in the clear, and by an unkeyed
+    hash in the ledger (M35).
+  - Not precise below the value: a record declassified to `{internal}` is internal as a
+    whole. To lower one field, declassify the field.
+  - Not for a process, the component, or compiled code: a session and `--component`
+    refuse the grant, and a run granted one is interpreted.
+  - A run's report counts its declassifications. An execution's, a replay's, and a
+    resumption's do not, though each is held to the ones recorded.
+  - A refused reason (`W8003`) and a refusal by the program's own narrowing carry no
+    machine-applicable repair.
+  - Explicit flows only, as before: no implicit flows, covert channels, or
+    noninterference (§11.3).
 
 - [ ] **M33 — Labels at declared boundaries.** A signature may bound the labels a
   parameter accepts and its result gives. The checker reports a value whose declared
@@ -2673,7 +2815,7 @@ closes one:
 - **Its format is written down only as code**, so checking a record means trusting the
   program that wrote it.
 
-These come before M32. Phase 4's own order is unchanged.
+These came before M32. Phase 4's own order is unchanged.
 
 - [x] **M31.5 — Weft from `pip install`** (§5.3; 2026-11-30). The SDK, `wyrd-weft`, ships
   as a wheel for each platform that carries the `wyrd` binary built for it. Installing the

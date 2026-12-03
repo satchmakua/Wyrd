@@ -792,9 +792,12 @@ pub struct CapabilityOperation {
 pub struct Capability {
     /// The capability's type name.
     pub name: &'static str,
-    /// The grant that supplies it: `--grant <grant>=…`. Also the conventional name of a
-    /// parameter holding it.
+    /// The grant that supplies it: `--grant <grant>=…`. Also the name of the field of
+    /// `RootCaps` holding it.
     pub grant: &'static str,
+    /// The name a repair gives a parameter holding it: the grant's, unless a function
+    /// by that name is how it is used (`declassify`), which the parameter would hide.
+    pub holder: &'static str,
     /// What `narrow` takes by name on a value of it: `net.narrow(hosts: […])`.
     pub narrow_by: &'static [&'static str],
     /// Its operations.
@@ -809,6 +812,7 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "Fs",
         grant: "fs",
+        holder: "fs",
         narrow_by: &["dir"],
         summary: "files beneath the directories the operator granted",
         operations: &[
@@ -849,6 +853,7 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "Net",
         grant: "net",
+        holder: "net",
         narrow_by: &["hosts", "methods"],
         summary: "HTTP to the hosts the operator granted, by the methods they allowed",
         operations: &[
@@ -899,6 +904,7 @@ pub const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "Model",
         grant: "model",
+        holder: "model",
         narrow_by: &["models"],
         summary: "calls to the models the operator granted",
         operations: &[
@@ -920,7 +926,80 @@ pub const CAPABILITIES: &[Capability] = &[
             },
         ],
     },
+    // Taking a label off a value is an act a person answers for (§11.3): it needs this
+    // capability, which the operator grants for the labels it may take off, and every
+    // use is written down with its reason. It reaches nothing outside the run.
+    Capability {
+        name: "Declassify",
+        grant: "declassify",
+        holder: "declassifier",
+        narrow_by: &["labels"],
+        summary: "taking the labels the operator granted off values, each time on the record with its reason",
+        operations: &[CapabilityOperation {
+            name: "declassify",
+            arity: &[3],
+            effect: "declassify",
+            returns: Returns::Value,
+            sig: "(?, List[Str], Str) -> ?",
+            summary: "the value with every label taken off and the labels listed put on it, written down with the reason given; `declassify(value, to: {…}, using: d, reason: \"…\")` from `std.labels` is this call",
+        }],
+    },
 ];
+
+/// A function a standard module provides. It is in scope only where a `use` imports
+/// it, so a program that does not import it is checked and run exactly as before the
+/// module existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct StdFunction {
+    /// The module it is imported from: `std.labels`.
+    pub module: &'static str,
+    /// Its name there.
+    pub name: &'static str,
+    /// The capability whose operation a call of it is: surface syntax and no more (§8.1).
+    pub capability: &'static str,
+    /// That operation.
+    pub operation: &'static str,
+    /// The arguments it takes by name after its first, which is given without one. The
+    /// one in `receiver` is the capability; the others are the operation's, in order.
+    pub named: &'static [&'static str],
+    /// Which of `named` is the capability the operation is called on.
+    pub receiver: &'static str,
+    /// How a call is written.
+    pub written: &'static str,
+    /// What it does, in a line.
+    pub summary: &'static str,
+}
+
+/// The standard modules' functions. One module, with one function, so far.
+pub const STD: &[StdFunction] = &[StdFunction {
+    module: "std.labels",
+    name: "declassify",
+    capability: "Declassify",
+    operation: "declassify",
+    named: &["to", "using", "reason"],
+    receiver: "using",
+    written: "declassify(value, to: {…}, using: d, reason: \"…\")",
+    summary: "the value with every label taken off and the labels in `to` put on it: `using` is the `Declassify` that allows it, and `reason` is written down with it (§11.3)",
+}];
+
+/// The function `name` of the standard module `module`, if it has one.
+#[must_use]
+pub fn std_function(module: &str, name: &str) -> Option<&'static StdFunction> {
+    STD.iter().find(|f| f.module == module && f.name == name)
+}
+
+/// What the standard module `module` provides, in name order: nothing, for a module the
+/// toolchain does not know, whose imports are taken on trust.
+#[must_use]
+pub fn std_members(module: &str) -> Vec<&'static str> {
+    let mut members: Vec<&'static str> = STD
+        .iter()
+        .filter(|f| f.module == module)
+        .map(|f| f.name)
+        .collect();
+    members.sort_unstable();
+    members
+}
 
 /// The HTTP methods a `Net` can make a request with, each with the operation that
 /// makes it. A grant or a narrowing names methods from this list.
@@ -997,7 +1076,12 @@ pub const RECORDS: &[Record] = &[
     },
     Record {
         name: "RootCaps",
-        fields: &[("fs", "Fs"), ("net", "Net"), ("model", "Model")],
+        fields: &[
+            ("fs", "Fs"),
+            ("net", "Net"),
+            ("model", "Model"),
+            ("declassify", "Declassify"),
+        ],
         summary: "every prelude capability, each limited to what the operator granted",
     },
 ];

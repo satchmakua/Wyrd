@@ -23,8 +23,8 @@ use weft_journal::{
     Recording, Redaction, Resume, Resumed, Rule, Writer, MAGIC,
 };
 use wyrd_eval::{
-    ActorStats, Citation, EvalError, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer,
-    ModelCall, NativeStats, Price, Principal, Provenance, Run, RuntimeError, Value,
+    ActorStats, Citation, Declassification, EvalError, Evidence, Host, HttpRequest, HttpResponse,
+    ModelAnswer, ModelCall, NativeStats, Price, Principal, Provenance, Run, RuntimeError, Value,
 };
 
 // --- The world ------------------------------------------------------------------------
@@ -313,6 +313,18 @@ fn citation() -> Citation {
     }
 }
 
+/// A declassification as a run makes one: the report's text, which carried the label of
+/// where its data came from, released as `internal`.
+fn declassification() -> Declassification {
+    Declassification {
+        removed: vec!["private".to_string()],
+        to: vec!["internal".to_string()],
+        reason: "aggregate, k>=50".to_string(),
+        value: "{\"kind\":\"str\",\"value\":\"1 bug, 1 question\",\"labels\":[\"private\"]}"
+            .to_string(),
+    }
+}
+
 /// Every operation a host answers, once, each with what the program was doing.
 fn every_operation(host: &mut dyn Host) {
     let data = Path::new("/work/data");
@@ -345,6 +357,8 @@ fn every_operation(host: &mut dyn Host) {
     });
     host.provenance(&provenance("Fs.cite", "evidence/gatecheck-run.txt"));
     let _ = host.cite(&citation());
+    host.provenance(&provenance("Declassify.declassify", ""));
+    host.declassify(&declassification());
     host.provenance(&provenance(
         "Net.post",
         "https://api.github.com/repos/satchmakua/Wyrd",
@@ -535,6 +549,9 @@ fn preview() -> String {
     let report = Path::new("/work/out/report.txt");
     preview.provenance(&provenance("Fs.read", "data/issues.tsv"));
     let _ = preview.fs_read(Path::new("/work/data/issues.tsv"));
+    // A declassification is the previewed run's own, and is made: it is not an act.
+    preview.provenance(&provenance("Declassify.declassify", ""));
+    preview.declassify(&declassification());
     preview.provenance(&provenance("Fs.write", "out/report.txt"));
     let _ = preview.fs_write(report, "1 bug, 1 question\n");
     preview.provenance(&provenance("Fs.exists", "out/report.txt"));

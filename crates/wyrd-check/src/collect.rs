@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use wyrd_syntax::ast::{Block, Expr, FnBody, FnSig, Item, Module, Path, Pattern, Stmt, Type, UnOp};
 
 use crate::body::is_binding_name;
+use crate::imports::Imports;
 use crate::prelude;
 
 /// What one function body does, for inference.
@@ -87,6 +88,9 @@ pub(crate) struct Declarations<'m> {
     capabilities: BTreeMap<&'m str, BTreeMap<&'m str, Vec<String>>>,
     /// Each struct's fields, with the names of their declared types.
     structs: BTreeMap<&'m str, BTreeMap<&'m str, String>>,
+    /// The standard functions the module imports (ADR-0041): a call of one is the
+    /// capability operation it stands for, and is charged as that operation is.
+    imports: Imports,
 }
 
 impl<'m> Declarations<'m> {
@@ -97,6 +101,7 @@ impl<'m> Declarations<'m> {
             functions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             structs: BTreeMap::new(),
+            imports: Imports::of(module),
         };
         for item in &module.items {
             match item {
@@ -323,6 +328,8 @@ impl<'a> Walker<'a, '_> {
                     Expr::Name { ident, .. } => {
                         if self.module_fn(&ident.text) {
                             self.facts.calls.push(ident.text.clone());
+                        } else if self.local(&ident.text).is_none() {
+                            self.std_call(&ident.text, args);
                         }
                     }
                     Expr::Field { base, field, .. } => {
@@ -447,6 +454,35 @@ impl<'a> Walker<'a, '_> {
             references: own.references,
             direct: own.direct,
         });
+    }
+
+    /// A call of a standard function the module imports, by the name it goes by here
+    /// (ADR-0041): charged as the capability operation it stands for, whichever
+    /// capability it is given, since no other could answer it. An untyped parameter
+    /// given as that capability is one, with only its type missing.
+    fn std_call(&mut self, name: &str, args: &'a [wyrd_syntax::ast::Arg]) {
+        let decls = self.decls;
+        let Some(function) = decls.imports.get(name) else {
+            return;
+        };
+        let Some(uses) = decls
+            .capabilities
+            .get(function.capability)
+            .and_then(|ops| ops.get(function.operation))
+        else {
+            return;
+        };
+        self.facts.direct.extend(uses.iter().cloned());
+        let given = args.iter().find(|arg| {
+            arg.name
+                .as_ref()
+                .is_some_and(|label| label.text == function.receiver)
+        });
+        if let Some(param) = given.and_then(|arg| self.untyped_parameter(&arg.value)) {
+            self.facts
+                .untyped_holders
+                .push((param.to_string(), function.capability.to_string()));
+        }
     }
 
     /// Record the effects a dotted call performs itself: an ambient operation, or an

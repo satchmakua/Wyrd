@@ -195,7 +195,7 @@ FIELDS: dict[str, dict[str, tuple[str, str]]] = {
 
 #: Every operation an event may name.
 OPS = ("fs.resolve", "fs.read", "fs.write", "fs.list", "fs.exists", "http", "model", "env",
-       "clock", "sleep", "tool", "cite")
+       "clock", "sleep", "tool", "cite", "declassify")
 
 #: Where an event of each operation refers to blobs: ``args.<name>``, ``ok``, or
 #: ``ok.<name>``. A reference is a string; a null is none.
@@ -206,6 +206,7 @@ REFERENCES: dict[str, tuple[str, ...]] = {
     "model": ("args.system", "args.prompt", "ok.text"),
     "env": ("ok",),
     "tool": ("args.args", "ok"),
+    "declassify": ("args.value",),
 }
 
 # The deepest a payload may nest arrays and objects, counting the record itself.

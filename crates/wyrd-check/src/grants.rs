@@ -349,7 +349,7 @@ fn crossing_diagnostic(
 
 /// Every name a function binds: its parameters, and each `let`, `var`, loop variable,
 /// function-literal parameter, pattern binding, and handler parameter in its body.
-fn bound_names(sig: &FnSig, block: &Block) -> BTreeSet<String> {
+pub(crate) fn bound_names(sig: &FnSig, block: &Block) -> BTreeSet<String> {
     fn pattern(p: &Pattern, out: &mut BTreeSet<String>) {
         match p {
             Pattern::Ident { ident, .. } => {

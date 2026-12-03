@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use wyrd_eval::{
-    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
-    RuntimeError,
+    Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    Provenance, Run, RuntimeError,
 };
 
 use crate::chain::{blob_hash, Journal, Writer};
@@ -196,9 +196,10 @@ impl<H: Host, W: Write> Recorder<H, W> {
     /// by its hash. It is enough for `wyrd why`, not for replay, and is never a durable
     /// run's. What it holds reaches `out` before and after whatever reaches past the
     /// run, an act or a model call, and at the end: an act is not made unless what led
-    /// to it is written, and the program goes on only once the act is. Observations wait
-    /// between them, so a run that stops on its own loses at most the ones after its
-    /// last act, which led to nothing in the world.
+    /// to it is written, and the program goes on only once the act is. A
+    /// declassification is written out as it is made (M32). Observations wait between
+    /// them, so a run that stops on its own loses at most the ones after its last act,
+    /// which led to nothing in the world.
     ///
     /// # Errors
     ///
@@ -475,8 +476,13 @@ impl<H: Host, W: Write> Recorder<H, W> {
         };
         // The interaction reaches the operating system before the program is handed
         // its answer, so the record never trails what the program acted on. A ledger
-        // holds an observation until something reaches past the run.
-        let waits = self.ledger && !(crate::encode::act(call.op(), &args) || call.op() == "model");
+        // holds an observation until something reaches past the run, or a label comes
+        // off: a declassification is written out before the program has what it
+        // released, whatever that is then sent with (M32).
+        let passes = crate::encode::act(call.op(), &args)
+            || call.op() == "model"
+            || call.op() == "declassify";
+        let waits = self.ledger && !passes;
         let written = match error {
             Some(error) => Err(error),
             None => self
@@ -676,6 +682,16 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
         let answer = self.inner.cite(citation);
         self.note(&Call::Cite(citation), &Answer::Evidence(&answer));
         answer
+    }
+
+    /// A declassification is written down as the run makes it (M32): which labels came
+    /// off, which the result carries, the reason, and what was declassified. It changes
+    /// nothing in the world, so a durable run intends nothing first. A journal and a
+    /// ledger alike write it out at once, with everything that led to it, before the
+    /// program has what it released.
+    fn declassify(&mut self, act: &Declassification) {
+        self.note(&Call::Declassify(act), &Answer::Declassified);
+        self.inner.declassify(act);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

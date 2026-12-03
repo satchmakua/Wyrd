@@ -64,7 +64,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- tokens <file>` | Tokenize a `.wy` source file |
 | `cargo run --bin wyrd -- parse <file>` | Parse a `.wy` file to a module AST |
 | `cargo run --bin wyrd -- fmt <file>` | Render a `.wy` file in canonical form, its comments kept; `--write` writes it back to the file |
-| `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments |
+| `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments, and each `declassify(…)` as the capability operation it stands for |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. `--policy <file>` holds the module to a policy file too |
@@ -74,6 +74,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
 | `cargo run --bin wyrd -- run <file> --label <l>=<place> --clear <l>=<place>` | Label what a source answers, and say where labeled data may go: a value keeps its labels through what the program computes, and an operation that would send it where they are not cleared is refused before anything is sent (`W8001`, with the `--clear` that would allow it) |
+| `cargo run --bin wyrd -- run <file> --grant declassify=<label>` | Let the program take that label off values, through the `Declassify` it is handed: `declassify(value, to: {…}, using: d, reason: "…")`. Each declassification is in the journal and the ledger with its reason, and `journal show` and `why` list it |
 | `cargo run --bin wyrd -- build <file>` | Compile the module's functions to native code with Cranelift (numbers as machine words, other values through the interpreter's own operations), and say which functions compiled, how many expressions each asks the run for, and why each other one did not |
 | `cargo run --bin wyrd -- run --native <file>` | Run the entry point as compiled code alone: the same value as the interpreter, or the same diagnostic; refused with the reason (`W4001`) when it did not compile, or when it asks the run for an effect |
 | `cargo run --bin wyrd -- run <file> --compiled` | Run with the module's functions compiled: they run as native code when called, and what they do not do themselves, every effect included, they ask the interpreter for — the same run, the same journal (`replay --compiled` too); the report says how many native calls were made, how many times compiled code called back, and how many calls it handed back |
@@ -101,7 +102,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (806 passing) |
+| `cargo test --all` | Run the tests (843 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
 | `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
@@ -153,6 +154,7 @@ fn main(fs: Fs, net: Net) uses { io.fs.read, io.net } { … }
 | `--grant net=<host>`, `--grant net=<host>:<port>` | HTTP to that host (any port, or that one) |
 | `--grant net=*` | HTTP to any host — it has to be written out to mean it |
 | `--grant model=<provider>/<id>` | Calls to that model, by its exact id ([below](#asking-a-model)) |
+| `--grant declassify=<label>` | Taking that label off values, through a `Declassify` value ([below](#declassifying-taking-a-label-off)). One label to a flag |
 | `--grant net.methods=GET,POST`, `--grant net.requests=<n>` | Nothing more: the granted `Net` may make only those kinds of request, and at most that many |
 | `--grant model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>` | Nothing more: budgets on the granted `Model` |
 | `--grant <Capability>.<parameter>=<value>` | Nothing more: a capability the program declares may be given only that value for that parameter ([below](#narrowed-by-what-it-may-be-given)) |
@@ -265,7 +267,8 @@ optional `when`. A condition compares one fact with a literal, or tests a set wi
 fixed table:
 - of the principal acting: `principal.kind`, `principal.depth`, `principal.chain`;
 - of what was granted: `net.hosts`, `net.methods`, `net.requests`, `fs.read`,
-  `fs.write`, `model.ids`, `model.calls`, `model.tokens`, `model.usd`;
+  `fs.write`, `model.ids`, `model.calls`, `model.tokens`, `model.usd`,
+  `declassify.labels`;
 - of an admission: `contracts.failed`, `contracts.held`, `contracts.untested`, `holes`,
   `author.kind`, `author.chain`.
 
@@ -368,15 +371,108 @@ prints `Fs.write `out/site-names.txt` … sending {internal}`; the journal and t
 hold `labels_in` and `labels_out`), and the header holds the operator's labels and
 clearances, so replay, execute, and resume hold the run to them. A run without labels
 records exactly what it did before. Labels are on for a run whose module declares a
-labeled field or whose operator labels a source; with them off, an operation tests one
-flag. Compiled code does not carry labels: `--native` and `--compiled` refuse a module
-that declares them (`W4001`), and `--label` and `--clear` cannot be given with
+labeled field, whose operator labels a source, or which is granted a `Declassify`; with
+them off, an operation tests one flag. Compiled code does not carry labels: `--native`
+and `--compiled` refuse a module that declares them, and `--compiled` refuses a run
+granted a `Declassify` (`W4001`). `--label` and `--clear` cannot be given with
 `--native`, `--compiled`, `--component`, or `--execute`.
 
-What it is not, yet: no declassification, so a clearance is the only way out of a run;
-no static check, so a flow is found when the run reaches the sink, or by a preview; no
-policy rule about flows; and the journal keeps a labeled payload in the clear, which the
-ledger hashes unkeyed.
+What it is not, yet: no static check, so a flow is found when the run reaches the sink,
+or by a preview; no policy rule about flows; and the journal keeps a labeled payload in
+the clear, which the ledger hashes unkeyed.
+
+### Declassifying: taking a label off
+
+Labels only accumulate: a count of labeled records is labeled. A clearance lets a label
+go to a place, the records with the count. To let the count go and not the records, the
+program takes the label off the count, and that needs a capability the operator grants
+for that label, and a reason ([ADR-0041](../docs/adr/0041-declassification.md), §11.3):
+
+```wyrd
+use std.labels.{declassify}
+
+fn main(fs: Fs, governance: Declassify) -> Str
+    uses { declassify, io.fs.read, io.fs.write }
+{
+    …
+    let total = names.lines().len().to_str() ++ " sites"
+    let why = "a count of sites, with no name in it"
+    let count = declassify(total, to: {}, using: governance, reason: why)
+    fs.write("out/site-count.txt", count)?
+    fs.write("out/site-names.txt", names)?
+    count
+}
+```
+
+`declassify(value, to: {…}, using: d, reason: "…")` gives back the value with every
+label taken off, wherever in it one was, and the labels in `to` put on the whole of it:
+`to: {}` for none, `to: {internal}` for data that is internal from here on, whatever it
+carried before. What comes off is every label the value carried that `to` does not
+keep, and `using:` has to cover each one. Putting a label on needs nothing.
+
+```text
+$ wyrd run examples/declassify.wy --grant fs.read=examples/data --grant fs.write=out --grant declassify=internal
+
+runtime error[W8001]: `Fs.write` would send data labeled `internal` to `fs:out/site-names.txt`, and no clearance lets it go there
+  --> 45:5
+  repair: if this data may go there, clear it: `--clear internal=fs:out/site-names.txt`
+  or: declassify it there, by the `Declassify` this code holds, and state why: `declassify(names, to: {}, using: governance, reason: ???)`
+declassified: 1 value, taking off {internal}
+```
+
+The count was written and the names were not. The refusal names two repairs. The first
+is the operator's, as before. The second is an edit to the program, offered where the
+code at the sink holds a `Declassify` that covers the labels refused: it declassifies
+there, with a hole (`???`) for the reason. A run that reaches the hole stops (`W3011`)
+until someone writes why. In `--json` the edit is `declassify`, beside `repair`.
+
+- **The capability is the operator's to grant, by label.** `--grant declassify=pii`, one
+  label to a flag. Nothing is granted by default: an entry point that asks for a
+  `Declassify` no flag supplies does not start (`W2108`), and `root.declassify` in a
+  `RootCaps` covers nothing. A label the grant does not cover stays on, and the refusal
+  names the flag (`W2110`).
+- **It is narrowed like any other:** `d.narrow(labels: ["pii"])` keeps fewer labels,
+  `d.metered(times: 3)` bounds how often it is used, and `d.revoke()` ends it.
+- **It is in the effect row.** A function that declassifies performs `declassify`, and
+  has to hold a `Declassify` to do it (`W2107`). A policy can deny it to a principal
+  (`deny effect declassify when principal.kind == "model"`), or bound what may be granted
+  (`require declassify.labels within ["internal"]`).
+- **The reason is text, is not empty, and carries no label.** It is written in the
+  clear, so a reason built from the data it is about is refused (`W8003`). Nothing
+  checks that a reason is true: that is for whoever reads the record.
+- **The call is surface syntax.** It elaborates to the capability's one operation,
+  `governance.declassify(total, {}, why)`, which `wyrd elaborate` prints and a program
+  may write itself, with the labels as a list worked out as it runs. `{internal, pii}`
+  is read as a set of labels only among `declassify`'s arguments. A call not written as
+  one is refused by `wyrd check` (`W8002`), with the missing part as the repair, and
+  `declassify` with no `use std.labels.{declassify}` is not defined (`W0207`, whose
+  repair is the import).
+
+Each declassification is an event of the run, in its journal and its ledger: the labels
+it took off, the labels the result carries, the reason, what was declassified (in the
+journal; by its hash in the ledger), the capability it was made under, from the
+operator's grant down, and the principal that made it.
+
+```text
+$ wyrd journal show run.wyj
+  …
+  Declassify.declassify under #1 `Declassify` granted for internal
+     4      +1.2 ms  declassify 54 bytes (60f6dc07), taking off {internal}, leaving no label, because "a count of sites, with no name in it" → done
+```
+
+`wyrd why` lists every declassification a run made before the output it is asked about,
+under "what it declassified before it" (`declassifications` in `--json`), and `wyrd run`
+says how many values a run declassified and which labels came off. A replay, an
+execution of a preview, and a resumed run are held to the declassifications recorded:
+another reason, other labels, or another value parts from the record there. It is not an
+act, so a preview makes it and a durable run writes no intent for it. A journal and a
+ledger both write it out as it is made, so the record holds it before the program has
+what it released.
+
+What it is not: a judgment that the reason holds; a static check (a label the capability
+does not cover is refused when the run reaches the call); a rule about which sink
+declassified data may reach; or available to a process's session or a run inside the
+component, which refuse the grant.
 
 ### Asking a model
 

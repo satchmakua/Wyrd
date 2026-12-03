@@ -62,6 +62,79 @@ fn struct_field_carries_a_label_annotation() {
     assert_eq!(labels, ["internal"]);
 }
 
+/// The arguments of the call a function's body ends with.
+fn tail_args(src: &str) -> Vec<wyrd_syntax::ast::Arg> {
+    let Expr::Call { args, .. } = body_tail(src) else {
+        panic!("expected a call");
+    };
+    args
+}
+
+/// The names in a set of labels, or `None` for any other expression.
+fn label_names(expr: &Expr) -> Option<Vec<&str>> {
+    match expr {
+        Expr::Labels { labels, .. } => Some(labels.iter().map(|l| l.text.as_str()).collect()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_set_of_labels_is_read_as_the_to_of_a_declassification() {
+    // As §11.3 writes it: the labels the result keeps, as a field writes its own.
+    let args = tail_args(
+        "module m\nfn f(x: Str, d: Declassify) { \
+         declassify(x, to: {internal, pii}, using: d, reason: \"aggregate, k>=50\") }",
+    );
+    assert_eq!(args.len(), 4);
+    assert_eq!(label_names(&args[1].value), Some(vec!["internal", "pii"]));
+    assert_eq!(args[1].name.as_ref().map(|n| n.text.as_str()), Some("to"));
+    // One label, none, and a comma after the last.
+    for (written, names) in [
+        ("{internal}", vec!["internal"]),
+        ("{}", vec![]),
+        ("{internal, pii,}", vec!["internal", "pii"]),
+    ] {
+        let src = format!(
+            "module m\nfn f(x: Str, d: Declassify) {{ \
+             declassify(x, to: {written}, using: d, reason: \"r\") }}"
+        );
+        assert_eq!(
+            label_names(&tail_args(&src)[1].value),
+            Some(names),
+            "{written}"
+        );
+    }
+    // The operation it stands for takes the set in the same place, with no name.
+    let args =
+        tail_args("module m\nfn f(x: Str, d: Declassify) { d.declassify(x, {internal}, \"r\") }");
+    assert_eq!(label_names(&args[1].value), Some(vec!["internal"]));
+}
+
+#[test]
+fn braces_open_a_block_everywhere_else() {
+    // The value declassified, and any argument of any other call.
+    let args = tail_args(
+        "module m\nfn f(x: Str, d: Declassify) { \
+         declassify({ x }, to: {}, using: { d }, reason: \"r\") }",
+    );
+    assert!(matches!(args[0].value, Expr::Block { .. }));
+    assert!(matches!(args[2].value, Expr::Block { .. }));
+    let args = tail_args("module m\nfn f(x: Str) { send(x, to: { x }) }");
+    assert!(matches!(args[1].value, Expr::Block { .. }));
+    // A block that goes on is a block: only a set that is the whole argument is one.
+    let args = tail_args(
+        "module m\nfn f(x: Str, d: Declassify) { \
+         declassify(x, to: { x }.len(), using: d, reason: \"r\") }",
+    );
+    assert!(label_names(&args[1].value).is_none());
+    // Two names in braces are still not an expression anywhere else.
+    let parsed = parse("module m\nfn f(a: Int, b: Int) { g(x: {a, b}) }");
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .any(|d| d.code == codes::UNEXPECTED));
+}
+
 #[test]
 fn fn_signature_captures_effects_generics_and_refs() {
     let src = "module m\n\

@@ -131,6 +131,8 @@ pub enum Limit {
     /// values listed. An operation that does not take the parameter is not admitted,
     /// because it cannot be held to it.
     Args(BTreeMap<String, BTreeSet<Exact>>),
+    /// Only these labels may be taken off a value (§11.3, M32).
+    Labels(BTreeSet<String>),
 }
 
 /// What an operation reaches for, which the broker checks against the capability.
@@ -183,6 +185,11 @@ pub enum Access<'a> {
         operation: &'a str,
         /// Its parameters in the order it declares them, each with its argument.
         given: &'a [(&'a str, Given)],
+    },
+    /// A declassification: the labels it takes off a value (§11.3, M32).
+    Declassify {
+        /// The labels taken off, in name order.
+        labels: &'a [String],
     },
 }
 
@@ -343,6 +350,18 @@ pub enum Denial {
         /// Where it was put: "in the place of `repo`".
         place: String,
     },
+    /// A declassification would take off a label the capability does not cover, or
+    /// the capability covers none at all (M32).
+    LabelsNotAllowed {
+        /// The capability's name.
+        name: String,
+        /// The labels it does not cover, of those to be taken off.
+        labels: Vec<String>,
+        /// The labels it may take off.
+        allowed: Vec<String>,
+        /// Whether the limit is the operator's grant.
+        granted: bool,
+    },
 }
 
 /// The limit that refused an operation, as data: which capability, what kind of limit,
@@ -352,7 +371,7 @@ pub enum Denial {
 pub struct Refused {
     /// The capability's name.
     pub capability: String,
-    /// `host`, `path`, `read-only`, `model`, `method`, `argument`, `budget`,
+    /// `host`, `path`, `read-only`, `model`, `method`, `argument`, `label`, `budget`,
     /// `revoked`, or `operation`.
     pub limit: &'static str,
     /// Who set it: `operator`, for a grant, or `program`, for a narrowing or a budget
@@ -395,7 +414,8 @@ impl Denial {
             | Denial::MethodNotAllowed { name, .. }
             | Denial::ArgNotAllowed { name, .. }
             | Denial::ArgNotTaken { name, .. }
-            | Denial::ArgOutOfPlace { name, .. } => name,
+            | Denial::ArgOutOfPlace { name, .. }
+            | Denial::LabelsNotAllowed { name, .. } => name,
         }
     }
 
@@ -418,6 +438,7 @@ impl Denial {
                 ("argument", *granted)
             }
             Denial::ArgOutOfPlace { .. } => ("argument", false),
+            Denial::LabelsNotAllowed { granted, .. } => ("label", *granted),
         }
     }
 
@@ -475,6 +496,9 @@ impl Denial {
                 place,
                 ..
             } => (Vec::new(), format!("{operation}({argument}: … {place})")),
+            Denial::LabelsNotAllowed {
+                labels, allowed, ..
+            } => (allowed.clone(), labels.join(", ")),
         }
     }
 
@@ -556,6 +580,24 @@ impl Denial {
                     "--grant {}.{scope}=<a larger budget>",
                     name.to_lowercase()
                 ))
+            }
+            // One label to a flag. A capability granted nothing names no label to ask
+            // for: which label a run may take off is the operator's to say.
+            Denial::LabelsNotAllowed {
+                labels,
+                granted: true,
+                ..
+            } if labels.is_empty() => Some("--grant declassify=<label>".to_string()),
+            Denial::LabelsNotAllowed {
+                labels,
+                granted: true,
+                ..
+            } => {
+                let flags: Vec<String> = labels
+                    .iter()
+                    .map(|label| format!("--grant declassify={label}"))
+                    .collect();
+                Some(flags.join(" "))
             }
             _ => None,
         }
@@ -641,6 +683,7 @@ impl std::fmt::Display for Denial {
             | Denial::OverBudget { .. }
             | Denial::Unpriced { .. }
             | Denial::SeveralModels { .. } => f.write_str(&self.of_a_model()),
+            Denial::LabelsNotAllowed { .. } => f.write_str(&self.of_labels()),
         }
     }
 }
@@ -712,6 +755,38 @@ impl Denial {
             }
             _ => String::new(),
         }
+    }
+
+    /// A refusal of a declassification, in words; nothing, for a refusal of anything
+    /// else.
+    fn of_labels(&self) -> String {
+        let Denial::LabelsNotAllowed {
+            name,
+            labels,
+            allowed,
+            granted,
+        } = self
+        else {
+            return String::new();
+        };
+        if allowed.is_empty() {
+            return if *granted {
+                format!("this run was not granted `{name}`")
+            } else {
+                format!("capability `{name}` was narrowed to no label")
+            };
+        }
+        let (whose, list) = if *granted {
+            ("this run's grant of", "granted")
+        } else {
+            ("capability", "allowed")
+        };
+        let taken: Vec<String> = labels.iter().map(|label| format!("`{label}`")).collect();
+        format!(
+            "{whose} `{name}` does not authorize taking {} off a value ({list}: {})",
+            taken.join(", "),
+            allowed.join(", ")
+        )
     }
 
     /// A refusal of a model call, in words; nothing, for a refusal of anything else.
@@ -804,6 +879,28 @@ fn host_outside(allowed: &BTreeSet<String>, host: &str, port: Option<u16>) -> Op
     })
 }
 
+/// The labels a declassification would take off that a limit does not cover, as a
+/// denial: nothing, if it covers them all. A limit that covers no label refuses even a
+/// declassification that takes none off: the capability was not granted, and says so.
+fn labels_denial(
+    allowed: &BTreeSet<String>,
+    labels: &[String],
+    name: &str,
+    granted: bool,
+) -> Option<Denial> {
+    let outside: Vec<String> = labels
+        .iter()
+        .filter(|label| !allowed.contains(*label))
+        .cloned()
+        .collect();
+    (!outside.is_empty() || allowed.is_empty()).then(|| Denial::LabelsNotAllowed {
+        name: name.to_string(),
+        labels: outside,
+        allowed: allowed.iter().cloned().collect(),
+        granted,
+    })
+}
+
 /// The first parameter a limit names that an operation was not given an allowed value
 /// for, as a denial: a value outside the limit, or no such parameter at all.
 fn args_denial(
@@ -885,17 +982,23 @@ impl CapState {
         match (self.parent, &self.limit) {
             (None, _) if !self.granted => format!("`{name}` minted for the entry point"),
             (None, None) => format!("`{name}` granted in full"),
-            (None, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) if allowed.is_empty() => {
+            (
+                None,
+                Some(Limit::Hosts(allowed) | Limit::Models(allowed) | Limit::Labels(allowed)),
+            ) if allowed.is_empty() => {
                 format!("`{name}` not granted")
             }
             (None, Some(Limit::Roots(roots))) if roots.is_empty() => {
                 format!("`{name}` not granted")
             }
-            (None, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) => {
+            (
+                None,
+                Some(Limit::Hosts(allowed) | Limit::Models(allowed) | Limit::Labels(allowed)),
+            ) => {
                 format!("`{name}` granted for {}", hosts(allowed))
             }
             (None, Some(Limit::Roots(roots))) => format!("`{name}` granted for {}", places(roots)),
-            (_, Some(Limit::Hosts(allowed) | Limit::Models(allowed))) => {
+            (_, Some(Limit::Hosts(allowed) | Limit::Models(allowed) | Limit::Labels(allowed))) => {
                 format!("narrowed to {}", hosts(allowed))
             }
             (_, Some(Limit::Roots(roots))) => format!("confined to {}", places(roots)),
@@ -1124,6 +1227,13 @@ impl Broker {
         cap.money = nanodollars;
         cap.spend = (tokens, nanodollars);
         derived
+    }
+
+    /// Derive a capability that may take off only `labels` (M32). The parent's limits
+    /// still apply, so naming a label the parent does not cover gains nothing.
+    pub fn narrow_labels(&mut self, id: CapId, labels: &[String]) -> CapId {
+        let labels = labels.iter().cloned().collect();
+        self.derive(id, Some(Limit::Labels(labels)), None)
     }
 
     /// The models a capability may call: the ones every limit on its chain names.
@@ -1366,6 +1476,12 @@ impl Broker {
                         allowed: allowed.iter().cloned().collect(),
                         granted: cap.granted,
                     });
+                }
+                (Limit::Labels(allowed), Access::Declassify { labels }) => {
+                    let refused = labels_denial(allowed, labels, &name, cap.granted);
+                    if refused.is_some() {
+                        return refused;
+                    }
                 }
                 // A limit of one kind says nothing about an access of another.
                 _ => {}
@@ -2626,5 +2742,83 @@ mod tests {
             compared > 10_000,
             "the trees admit enough to compare: {compared}"
         );
+    }
+
+    fn labels(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn a_declassify_takes_off_only_the_labels_every_limit_on_its_chain_names() {
+        let mut b = Broker::new();
+        let covers = labels(&["internal", "pii"]).into_iter().collect();
+        let granted = b.grant("Declassify", Some(Limit::Labels(covers)));
+        let take = |b: &Broker, id, off: &[&str]| {
+            let off = labels(off);
+            b.check(id, Access::Declassify { labels: &off })
+        };
+        assert!(take(&b, granted, &["pii"]).is_ok());
+        assert!(take(&b, granted, &["internal", "pii"]).is_ok());
+        assert!(take(&b, granted, &[]).is_ok());
+        let denial = take(&b, granted, &["pii", "secret"]).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "this run's grant of `Declassify` does not authorize taking `secret` off a value \
+             (granted: internal, pii)"
+        );
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant declassify=secret")
+        );
+        let refused = denial.refused();
+        assert_eq!(
+            (refused.limit, refused.set_by, refused.asked.as_str()),
+            ("label", "operator", "secret")
+        );
+
+        // A narrowing only ever shrinks, and names no flag: it is the program's own.
+        let only_pii = b.narrow_labels(granted, &labels(&["pii"]));
+        assert!(take(&b, only_pii, &["pii"]).is_ok());
+        let denial = take(&b, only_pii, &["internal"]).unwrap_err();
+        assert_eq!(
+            denial.to_string(),
+            "capability `Declassify` does not authorize taking `internal` off a value \
+             (allowed: pii)"
+        );
+        assert_eq!(denial.grant_flag(), None);
+        let wider = b.narrow_labels(only_pii, &labels(&["pii", "secret"]));
+        assert!(take(&b, wider, &["pii"]).is_ok());
+        assert!(take(&b, wider, &["secret"]).is_err());
+        assert!(take(&b, wider, &["internal"]).is_err());
+        assert_eq!(
+            b.lineage(wider),
+            [
+                "#0 `Declassify` granted for internal, pii",
+                "#1 narrowed to pii",
+                "#2 narrowed to pii, secret"
+            ]
+        );
+
+        // One that covers nothing takes nothing off, even where there is nothing to take.
+        let withheld = b.grant("Declassify", Some(Limit::Labels(BTreeSet::new())));
+        let denial = take(&b, withheld, &[]).unwrap_err();
+        assert_eq!(denial.to_string(), "this run was not granted `Declassify`");
+        assert_eq!(
+            denial.grant_flag().as_deref(),
+            Some("--grant declassify=<label>")
+        );
+        assert_eq!(b.lineage(withheld), ["#3 `Declassify` not granted"]);
+        let none = b.narrow_labels(granted, &[]);
+        assert_eq!(
+            take(&b, none, &[]).unwrap_err().to_string(),
+            "capability `Declassify` was narrowed to no label"
+        );
+
+        // Revoking the grant kills what was derived from it.
+        b.revoke(granted);
+        assert!(matches!(
+            take(&b, only_pii, &["pii"]),
+            Err(Denial::Revoked { .. })
+        ));
     }
 }

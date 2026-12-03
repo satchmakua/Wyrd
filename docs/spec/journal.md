@@ -27,9 +27,11 @@ when Weft writes a record kind, a field, or an operation that a table does not n
 - **Head**: the last record's link. It names the whole file.
 - **Blob**: a record holding a piece of text the run read or sent: a file's contents, a
   request's body, the program's source. Other records refer to it by its hash.
-- **Event**: one interaction with the world, such as a file read or an HTTP request.
+- **Event**: one interaction with the world, such as a file read or an HTTP request, or a
+  declassification, which a run makes on its own data and which reaches nothing (section 6).
 - **Act**: an event that changes the world: a file written, or an HTTP request whose method
-  is not `GET`. Every other event is an **observation**.
+  is not `GET`. Every other interaction with the world is an **observation**. A
+  declassification is neither: it changes nothing in the world and asks it nothing.
 
 Weft writes three files in this format, and one reader reads all three:
 
@@ -314,7 +316,7 @@ refers to it. The first link is the hash of the link before the first record and
 
 An event's `op` names what it did. Its `result` is an object with exactly one of two names:
 `ok`, holding the answer, or `err`, holding the message of a failure the world answered with.
-`fs.exists`, `env`, `clock`, and `sleep` always answer `ok`.
+`fs.exists`, `env`, `clock`, `sleep`, and `declassify` always answer `ok`.
 
 <!-- table: ops -->
 | `op` | Arguments (`args`) | Answer (`ok`) | Act |
@@ -331,9 +333,15 @@ An event's `op` names what it did. Its `result` is an object with exactly one of
 | `sleep` | `ms` | null | no |
 | `tool` | `name`; `args`: a blob of what the tool was given | A blob of what it answered | no |
 | `cite` | `kind`; `path`: as written; `real`: the real path | An object: `size`; `blake3`; `sha256`: the file's size and hashes, in lowercase hex | no |
+| `declassify` | `removed`: the labels taken off the value, a list of strings in name order; `to`: the labels the result carries, a list of strings in name order; `reason`: the reason the program gave, a string; `value`: a blob of what was declassified, the value as JSON with the labels it carried | null | no |
 
 `tool` is a process's own function, called through a session (section 11). `cite` records a file as
-evidence, by its hashes; the journal never holds the file (section 13).
+evidence, by its hashes; the journal never holds the file (section 13). `declassify` records
+labels taken off a value (§11.3): the run made it under a capability the operator granted for
+those labels, which the event's `provenance.authority` names, as the principal its
+`provenance.principal` names. No host is asked anything, so it is not an act and has no
+intent (section 8), and a preview makes it (section 10). Its `reason` carries no label and is
+kept in the clear, in a ledger too (section 9).
 
 These are an event's references to blobs:
 
@@ -346,6 +354,7 @@ These are an event's references to blobs:
 | `model` | `args.system`, `args.prompt`, `ok.text` |
 | `env` | `ok` |
 | `tool` | `args.args`, `ok` |
+| `declassify` | `args.value` |
 
 A reference is the blob's hash as a string. Where a table above allows null, a null is no
 reference. The header refers to `program.source` and to each `env[].value` that is not null.
@@ -402,6 +411,8 @@ and holds no blob.
 5. A reader checks no reference in a ledger, and a blob in one breaks `ledger-blob`.
 6. A preview's ledger, beneath the preview, has `preview: true` as well. It holds what the
    preview observed of the world, and not the acts the preview answered itself.
+7. A `declassify` event's `removed`, `to`, and `reason` are in a ledger as they are in a
+   journal. Its `value` is a reference like any other: the hash of what was declassified.
 
 ## 10. Previews
 
@@ -414,6 +425,9 @@ answer is the one the preview assumed:
 - a wait is not waited, and answers `null`;
 - a read of a file the preview itself wrote answers with what it wrote, and the file exists;
 - a citation of a file the preview wrote fails, since nothing was written to disk.
+
+A declassification is not `previewed`: the previewed run made it, on its own data, and an
+execution of the preview is held to the same one.
 
 ## 11. Processes
 
@@ -530,8 +544,12 @@ The first line names the format and its version. `v0` is the only version, and a
   rewrite it consistently. Only a head kept somewhere the writer cannot reach catches that.
   No record is signed. Signing journals is ROADMAP M36.
 - **Secrets in the clear.** A journal holds what the run read. Labeled payloads are in the
-  clear too, and a ledger's hashes are unkeyed, so the hash of a short payload can be found
-  by trying values. Keyed hashes and encrypted payloads are ROADMAP M35.
+  clear too, a declassified value among them, and a ledger's hashes are unkeyed, so the hash
+  of a short payload can be found by trying values. Keyed hashes and encrypted payloads are
+  ROADMAP M35.
+- **That a declassification was right.** A `declassify` event says which labels came off
+  which value, under what authority, as whom, and the reason the program gave. Whether the
+  reason holds is a person's to judge: nothing checks it.
 - **Replay on another machine.** Paths are recorded as the operating system gave them, and
   a journal replays on the operating system that recorded it.
 

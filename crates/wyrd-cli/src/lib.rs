@@ -83,7 +83,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: declassification (M32)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31), declassification (M32); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: labels at declared boundaries (M33)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -554,8 +554,12 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         options.labels = Some(std::sync::Arc::new(rules));
     }
     if args.compiled {
-        if declares_labels(&parse(&source).module) {
-            return Ok((labels_not_compiled(file, &options, "--compiled", json), 1));
+        let labeled = carries_labels(&parse(&source).module, &options.grants);
+        if let Some(why) = labeled {
+            return Ok((
+                labels_not_compiled(file, &options, "--compiled", why, json),
+                1,
+            ));
         }
         let native = wyrd_native::compile(&parse(&source).module).map_err(anyhow::Error::msg)?;
         let report = native.report();
@@ -570,6 +574,14 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
         .with_model_timeout(std::time::Duration::from_secs(args.model_timeout))
         .with_credentials(credentials);
     if let Some(component) = &args.component {
+        // A run inside the component is given no label and no clearance, and so no
+        // `Declassify` either (M32): its report could not say what it declassified.
+        if !options.grants.declassify.is_empty() {
+            anyhow::bail!(
+                "`--grant declassify=…` cannot be given with `--component`: a run inside the \
+                 component is given no labels, no clearances, and no `Declassify` yet"
+            );
+        }
         let (report, failed) =
             component::run_report(file, &source, &options, component, host, json);
         return Ok((report, i32::from(failed)));
@@ -1448,7 +1460,7 @@ pub fn elaborate_report(path: &str, source: &str, json: bool) -> (String, bool) 
         }
         return (out, true);
     }
-    let (elaborated, _) = wyrd_check::grants::elaborate(&parsed.module);
+    let elaborated = wyrd_check::elaborate(&parsed.module);
     let text = format_module(&elaborated);
     if json {
         let value = serde_json::json!({
@@ -2045,12 +2057,13 @@ pub fn run_report(
     }
 }
 
-/// What a run came to: its outcome, the journal it was recorded to, if it was, and what
-/// its model calls came to.
+/// What a run came to: its outcome, the journal it was recorded to, if it was, what its
+/// model calls came to, and what it declassified.
 struct Ran<'o> {
     outcome: Result<wyrd_eval::Run, wyrd_eval::RuntimeError>,
     recorded: Option<(&'o Path, weft_journal::RecordSummary)>,
     models: ModelUse,
+    declassified: spend::Declassified,
 }
 
 /// Run a checked program on `host`, recording it if it is to be recorded. A preview is
@@ -2091,6 +2104,7 @@ fn run_on<'o>(
         outcome,
         recorded,
         models: host.models,
+        declassified: host.declassified,
     })
 }
 
@@ -2106,6 +2120,7 @@ fn ran_report(
 ) -> (String, bool) {
     let (report, failed) = outcome_report(path, source, options, &ran.outcome, json);
     let report = with_models(report, json, &ran.models);
+    let report = with_declassified(report, json, &ran.declassified);
     let report = match &ran.recorded {
         None => report,
         Some((journal, summary)) if options.preview.is_some() => {
@@ -2229,6 +2244,22 @@ pub(crate) fn with_models(report: String, json: bool, models: &ModelUse) -> Stri
     format!("{report}{}\n", models.line())
 }
 
+/// Add to a run's report what it declassified, if it declassified anything (M32): a
+/// run that finished and one that was stopped both took off what they took off.
+fn with_declassified(report: String, json: bool, declassified: &spend::Declassified) -> String {
+    if declassified.count == 0 {
+        return report;
+    }
+    if json {
+        if let Ok(serde_json::Value::Object(mut facts)) = serde_json::from_str(&report) {
+            facts.insert("declassified".into(), declassified.json());
+            return serde_json::Value::Object(facts).to_string();
+        }
+        return report;
+    }
+    format!("{report}{}\n", declassified.line())
+}
+
 /// Add to a run's report the journal it was recorded to.
 pub(crate) fn with_journal(
     report: String,
@@ -2319,8 +2350,11 @@ fn native_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     let parsed = parse(&source);
     let mut options = RunOptions::new(&args.entry);
     options.max_steps = args.max_steps;
-    if declares_labels(&parsed.module) {
-        return Ok((labels_not_compiled(file, &options, "--native", json), 1));
+    if let Some(why) = carries_labels(&parsed.module, &options.grants) {
+        return Ok((
+            labels_not_compiled(file, &options, "--native", why, json),
+            1,
+        ));
     }
     let native = wyrd_native::compile(&parsed.module).map_err(anyhow::Error::msg)?;
     let functions = native.report().len();
@@ -2671,10 +2705,33 @@ fn declares_labels(module: &Module) -> bool {
     })
 }
 
-/// The refusal of compiled code for a module whose values carry labels (M31).
-fn labels_not_compiled(file: &str, options: &RunOptions, flag: &str, json: bool) -> String {
-    let why = "the module declares labels, which compiled code does not carry: a run \
-               with labels is interpreted";
+/// Why a run's values carry labels whatever its `--label` flags say (M31, M32), if they
+/// do: the module declares a labeled field, or the run is granted a `Declassify`, whose
+/// result carries the labels it is told to keep. Compiled code carries none.
+fn carries_labels(module: &Module, grants: &Grants) -> Option<&'static str> {
+    if declares_labels(module) {
+        Some(
+            "the module declares labels, which compiled code does not carry: a run with \
+             labels is interpreted",
+        )
+    } else if grants.declassify.is_empty() {
+        None
+    } else {
+        Some(
+            "the run is granted a `Declassify`, and what one gives back carries labels, which \
+             compiled code does not carry: a run with labels is interpreted",
+        )
+    }
+}
+
+/// The refusal of compiled code for a run whose values carry labels (M31).
+fn labels_not_compiled(
+    file: &str,
+    options: &RunOptions,
+    flag: &str,
+    why: &str,
+    json: bool,
+) -> String {
     let repair = format!("run it on the interpreter: leave out `{flag}`");
     if json {
         let mut facts = run_facts(file, options, "refused");
@@ -2734,36 +2791,42 @@ fn failure_report(
         if let Some(limit) = &err.limit {
             facts.insert("limit".into(), limit.clone());
         }
-        if let Some(repair) = &err.repair {
+        let edit = err.repair.as_ref().map(|repair| {
             let from = repair.span.locate(source);
             let to = Span::new(repair.span.end as usize, repair.span.end as usize).locate(source);
-            facts.insert(
-                "repair".into(),
-                serde_json::json!({
-                    "description": repair.description,
-                    "replacement": repair.replacement,
-                    "span": repair.span,
-                    "line": from.line,
-                    "column": from.col,
-                    "end_line": to.line,
-                    "end_column": to.col,
-                }),
-            );
-        } else if let Some(flag) = grant {
-            facts.insert(
-                "repair".into(),
-                serde_json::json!({
-                    "description": "if the program should be allowed this, grant it",
-                    "flag": flag,
-                }),
-            );
-        } else if let Some(flow) = &err.flow {
+            serde_json::json!({
+                "description": repair.description,
+                "replacement": repair.replacement,
+                "span": repair.span,
+                "line": from.line,
+                "column": from.col,
+                "end_line": to.line,
+                "end_column": to.col,
+            })
+        });
+        if let Some(flow) = &err.flow {
+            // A refused flow's first repair is the operator's flag. Its second, where the
+            // code at the sink holds a `Declassify` that covers it, is the edit that
+            // declassifies there (M32).
             facts.insert("flow".into(), serde_json::json!(flow));
             facts.insert(
                 "repair".into(),
                 serde_json::json!({
                     "description": FLOW_REPAIR,
                     "flag": flow.clear,
+                }),
+            );
+            if let Some(edit) = edit {
+                facts.insert("declassify".into(), edit);
+            }
+        } else if let Some(edit) = edit {
+            facts.insert("repair".into(), edit);
+        } else if let Some(flag) = grant {
+            facts.insert(
+                "repair".into(),
+                serde_json::json!({
+                    "description": "if the program should be allowed this, grant it",
+                    "flag": flag,
                 }),
             );
         }
@@ -2780,15 +2843,18 @@ fn failure_report(
         "\nruntime error[{}]: {}\n  --> {}:{}",
         err.code, err.message, at.line, at.col
     );
-    if let Some(repair) = &err.repair {
+    if let Some(flow) = &err.flow {
+        let _ = writeln!(out, "  repair: {FLOW_REPAIR}: `{}`", flow.clear);
+        if let Some(repair) = &err.repair {
+            let _ = writeln!(out, "  or: {}", repair.description);
+        }
+    } else if let Some(repair) = &err.repair {
         let _ = writeln!(out, "  repair: {}", repair.description);
     } else if let Some(flag) = grant {
         let _ = writeln!(
             out,
             "  repair: if the program should be allowed this, grant it: `{flag}`"
         );
-    } else if let Some(flow) = &err.flow {
-        let _ = writeln!(out, "  repair: {FLOW_REPAIR}: `{}`", flow.clear);
     }
     if err.step_limit {
         let _ = writeln!(

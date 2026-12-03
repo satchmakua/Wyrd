@@ -67,8 +67,8 @@ pub use compiled::{
 pub use effects::{Operation, SplitMix64};
 pub use grants::{ungranted, FsGrant, Grants, NetGrant, Ungranted};
 pub use host::{
-    dollars, Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, NoWorld,
-    Price, Provenance,
+    dollars, Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer,
+    ModelCall, NoWorld, Price, Provenance,
 };
 pub use outcome::{Failure, Finished, NarrowsNothing, Outcome};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
@@ -239,11 +239,12 @@ pub fn run_in_world(
     config: RunConfig,
     host: &mut (dyn Host + Send),
 ) -> Result<Run, RuntimeError> {
-    // A grant context is surface syntax: what runs is the explicit passing it stands
-    // for (§9.4), the same tree `wyrd elaborate` prints.
+    // A grant context is surface syntax, and so is a call of a standard function: what
+    // runs is the explicit passing the one stands for (§9.4) and the capability
+    // operation the other does (ADR-0041), the same tree `wyrd elaborate` prints.
     let elaborated;
-    let module = if wyrd_check::grants::has_grants(module) {
-        elaborated = wyrd_check::grants::elaborate(module).0;
+    let module = if wyrd_check::needs_elaborating(module) {
+        elaborated = wyrd_check::elaborate(module);
         &elaborated
     } else {
         module
@@ -377,11 +378,15 @@ struct Interpreter<'a> {
     /// (field, labels), for the fields that declare any.
     field_labels: HashMap<&'a str, Vec<(&'a str, labels::Labels)>>,
     /// Whether values can carry labels in this run: the module declares a labeled field,
-    /// or the operator labels a source. Off, no value is ever wrapped, and an operation
-    /// tests only this.
+    /// the operator labels a source, or the operator grants a `Declassify`, whose result
+    /// carries the labels it is told to keep (M32). Off, no value is ever wrapped, and
+    /// an operation tests only this.
     labels_on: bool,
     /// The operator's labels and clearances, each path resolved (M31).
     held: labels::Held,
+    /// Whether the module imports `declassify` from `std.labels` (M32): how a repair
+    /// that declassifies writes the call.
+    declassify_imported: bool,
     /// The labels the next operation the host is told of sends and answers with, for its
     /// record (§13.4): set just before it is told.
     flowing: (labels::Labels, labels::Labels),
@@ -545,11 +550,15 @@ impl<'a> Interpreter<'a> {
             fns,
             enums,
             labels_on: !field_labels.is_empty()
+                || !config.grants.declassify.is_empty()
                 || config
                     .labels
                     .as_ref()
                     .is_some_and(|rules| !rules.sources.is_empty()),
             field_labels,
+            declassify_imported: wyrd_check::imports::Imports::of(module)
+                .get("declassify")
+                .is_some(),
             held: labels::Held::default(),
             flowing: Default::default(),
             told: Provenance::default(),
@@ -978,6 +987,11 @@ impl<'a> Interpreter<'a> {
                 return Ok(None);
             }
             Some(Limit::Models(self.config.grants.models.clone()))
+        } else if capability.name == "Declassify" {
+            if self.config.grants.declassify.is_empty() {
+                return Ok(None);
+            }
+            Some(Limit::Labels(self.config.grants.declassify.clone()))
         } else {
             if self.config.grants.fs.is_empty() {
                 return Ok(None);
@@ -1131,6 +1145,7 @@ impl<'a> Interpreter<'a> {
         let nothing = match capability.name {
             "Net" => Limit::Hosts(BTreeSet::new()),
             "Model" => Limit::Models(BTreeSet::new()),
+            "Declassify" => Limit::Labels(BTreeSet::new()),
             _ => Limit::Roots(Vec::new()),
         };
         Value::Capability {
@@ -1818,7 +1833,11 @@ impl<'a> Interpreter<'a> {
         let is_model = self
             .prelude_capability(cap_name)
             .is_some_and(|c| c.name == "Model");
+        let is_declassify = self
+            .prelude_capability(cap_name)
+            .is_some_and(|c| c.name == "Declassify");
         match op {
+            "narrow" if is_declassify => Ok(derived(self.labels_narrowed(id, args, span)?)),
             "narrow" if is_model => Ok(derived(self.model_narrowed(id, args, span)?)),
             "metered" if is_model => Ok(derived(self.model_metered(id, args, span)?)),
             "narrow" if is_fs => {
@@ -1987,6 +2006,26 @@ impl<'a> Interpreter<'a> {
             id = self.broker.narrow_args(id, by_argument);
         }
         Ok(id)
+    }
+
+    /// `d.narrow(labels: [...])`: a `Declassify` that may take off only those of its
+    /// labels (M32).
+    fn labels_narrowed(&mut self, id: usize, args: &'a [Arg], span: Span) -> Result<usize, Flow> {
+        let mut kept = Vec::new();
+        for value in self.eval_plain(args)? {
+            match value {
+                Value::List { items } => kept.extend(items.iter().map(ToString::to_string)),
+                Value::Str { value } => kept.push(value.to_string()),
+                _ => {
+                    return Err(other(
+                        "`narrow` on a `Declassify` takes the labels to keep: \
+                         `d.narrow(labels: [\"pii\"])`",
+                        span,
+                    ))
+                }
+            }
+        }
+        Ok(self.broker.narrow_labels(id, &kept))
     }
 
     /// `model.narrow(models: [...])`: a `Model` that may call only those of its models.
@@ -2641,12 +2680,215 @@ impl<'a> Interpreter<'a> {
                 span,
             ));
         }
+        if capability.name == "Declassify" {
+            return self.declassify_op(id, operation, &path, values, span);
+        }
+        // What each argument carries, kept for a refusal: the edit that would let the
+        // flow go names the argument that carried the label (M32).
+        let carried: Option<Vec<labels::Labels>> = self
+            .labels_on
+            .then(|| values.iter().map(labels::within).collect());
         let sent = Sent::new(values, self.labels_on);
-        match capability.name {
+        let outcome = match capability.name {
             "Fs" => self.fs_op(id, operation, &path, sent, span),
             "Model" => self.model_op(id, operation, &path, args, sent, span),
             _ => self.net_op(id, operation, &path, sent, span),
+        };
+        match (outcome, carried) {
+            (Err(Flow::Fail(failure)), Some(carried)) => {
+                Err(Flow::Fail(self.or_declassified(failure, args, &carried)))
+            }
+            (outcome, _) => outcome,
         }
+    }
+
+    /// A refused flow's second repair (M32, ADR-0041). The first is the operator's
+    /// `--clear`, which the failure already names. Where the code at the sink holds a
+    /// `Declassify` that covers what was refused, there is an edit to the program too:
+    /// the first argument carrying a label nothing clears, declassified there to the
+    /// labels that are cleared, with a hole where the reason goes. The reason is the
+    /// author's to give, and a run that reaches the hole stops.
+    fn or_declassified(
+        &self,
+        failure: RuntimeError,
+        args: &'a [Arg],
+        carried: &[labels::Labels],
+    ) -> RuntimeError {
+        let EvalError::FlowRefused(refusal) = &failure.error else {
+            return failure;
+        };
+        if failure.repair.is_some() {
+            return failure;
+        }
+        let refused = |label: &str| refusal.labels.iter().any(|named| named == label);
+        let Some((arg, labels)) = args
+            .iter()
+            .zip(carried)
+            .find(|(_, labels)| labels.iter().any(refused))
+        else {
+            return failure;
+        };
+        let off: Vec<String> = labels
+            .iter()
+            .filter(|label| refused(label))
+            .map(str::to_string)
+            .collect();
+        let Some(holder) = self.held_declassify(&off) else {
+            return failure;
+        };
+        let kept: Vec<&str> = labels.iter().filter(|label| !refused(label)).collect();
+        let (value, keep) = (
+            wyrd_syntax::format::format_expression(&arg.value, 0),
+            format!("{{{}}}", kept.join(", ")),
+        );
+        // By the name the module imports it under, or else as the operation, which
+        // needs no import.
+        let call = if self.declassify_imported && self.lookup("declassify").is_none() {
+            format!("declassify({value}, to: {keep}, using: {holder}, reason: ???)")
+        } else {
+            format!("{holder}.declassify({value}, {keep}, ???)")
+        };
+        let description = format!(
+            "declassify it there, by the `Declassify` this code holds, and state why: `{call}`"
+        );
+        failure.with_repair(description, arg.value.span(), call)
+    }
+
+    /// A `Declassify` the code running now can name that covers `off`: a local holding
+    /// one, or a field of a local record (`root.declassify`). The nearest scope first,
+    /// and names in order, so the same run names the same one.
+    fn held_declassify(&self, off: &[String]) -> Option<String> {
+        self.prelude_capability("Declassify")?;
+        let covers = |value: &Value| match value.beneath() {
+            Value::Capability { name, id } if name == "Declassify" => self
+                .broker
+                .check(*id, Access::Declassify { labels: off })
+                .is_ok(),
+            _ => false,
+        };
+        let mut hidden: HashSet<&str> = HashSet::new();
+        for scope in self.env.iter().rev() {
+            let mut names: Vec<&String> = scope.keys().collect();
+            names.sort();
+            for name in &names {
+                if hidden.contains(name.as_str()) {
+                    continue;
+                }
+                let value = &scope[*name];
+                if covers(value) {
+                    return Some((*name).clone());
+                }
+                if let Value::Record { fields, .. } = value.beneath() {
+                    if let Some((field, _)) = fields.iter().find(|(_, held)| covers(held)) {
+                        return Some(format!("{name}.{field}"));
+                    }
+                }
+            }
+            hidden.extend(names.iter().map(|name| name.as_str()));
+        }
+        None
+    }
+
+    /// A declassification (§11.3, M32, ADR-0041): `d.declassify(value, to, reason)`,
+    /// which is what `declassify(value, to: {…}, using: d, reason: "…")` elaborates to.
+    /// The result is the value with every label taken off it, wherever in it one was,
+    /// and the labels in `to` put on it whole.
+    ///
+    /// What is taken off is every label the value carried that `to` does not keep, and
+    /// the capability has to cover each: the operator's grant, and every narrowing
+    /// since. Putting a label on needs no authority. The reason is text, not empty, and
+    /// carries no label, since the record holds it in the clear. The act is then told to
+    /// the host, which writes it down before the result can go anywhere.
+    fn declassify_op(
+        &mut self,
+        id: usize,
+        operation: &'static prelude::CapabilityOperation,
+        path: &str,
+        values: Vec<Value>,
+        span: Span,
+    ) -> Flowing {
+        let refuse = |why: String| fail(EvalError::DeclassifyRefused(why), span);
+        let Ok([value, to, reason]) = <[Value; 3]>::try_from(values) else {
+            return Err(other(
+                format!("`{path}` takes a value, the labels it keeps, and a reason"),
+                span,
+            ));
+        };
+        // Which labels the result keeps says what the capability is asked for: like a
+        // narrowing, it is read beneath whatever labels it was made from.
+        let keep = match labels::read(std::slice::from_ref(&to)).0.pop() {
+            Some(Value::List { items }) => {
+                let mut names = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    match item.as_str() {
+                        Some(name) if labels::is_label(name) => names.push(name.to_string()),
+                        _ => {
+                            return Err(refuse(format!(
+                                "`{item}` is not a label: the labels a declassification keeps \
+                                 are names, written `{{internal}}`"
+                            )))
+                        }
+                    }
+                }
+                labels::Labels::of(names)
+            }
+            _ => {
+                return Err(refuse(format!(
+                    "the labels a declassification keeps are a list of names, written \
+                     `{{internal}}`, and it was given {}",
+                    to.beneath().type_name()
+                )))
+            }
+        };
+        let stated = match reason.beneath() {
+            Value::Str { value } if !value.trim().is_empty() => value.to_string(),
+            Value::Str { .. } => {
+                return Err(refuse(
+                    "a declassification states its reason, and this one is empty".to_string(),
+                ))
+            }
+            given => {
+                return Err(refuse(format!(
+                    "a declassification's reason is text, and it was given {}",
+                    given.type_name()
+                )))
+            }
+        };
+        let on_reason = labels::within(&reason);
+        if !on_reason.is_empty() {
+            return Err(refuse(format!(
+                "the reason carries {on_reason}, and a reason is written down in the clear: \
+                 state it without the data it is about"
+            )));
+        }
+        let carried = labels::within(&value);
+        let removed: Vec<String> = carried
+            .iter()
+            .filter(|label| !keep.contains(label))
+            .map(str::to_string)
+            .collect();
+        self.authorize(id, Access::Declassify { labels: &removed }, span)?;
+        if self.has_handler(path) {
+            return self.perform(path, vec![value, to, reason], span);
+        }
+        self.reach(operation.effect, span)?;
+        self.tell(path, "", Some(id), span)?;
+        let shown = serde_json::to_string(&value).map_err(|why| {
+            other(
+                format!("the value declassified could not be written down: {why}"),
+                span,
+            )
+        })?;
+        self.host.declassify(&Declassification {
+            removed,
+            to: keep.names(),
+            reason: stated,
+            value: shown,
+        });
+        // A run whose record cannot take the act does not go on with what it released.
+        self.halt_check(span)?;
+        let plain = labels::read(std::slice::from_ref(&value)).0.pop();
+        Ok(plain.unwrap_or(value).labeled(&keep))
     }
 
     /// A call to a model. The broker has to admit the model, and every budget of
@@ -3287,6 +3529,13 @@ impl<'a> Interpreter<'a> {
                 }
                 Ok(Value::list(items))
             }
+            // A set of labels, as a value: the list of its names (ADR-0041).
+            Expr::Labels { labels, .. } => Ok(Value::list(
+                labels
+                    .iter()
+                    .map(|label| Value::str(&*label.text))
+                    .collect(),
+            )),
             Expr::Record { name, fields, span } => self.eval_record(&name.text, fields, *span),
             Expr::Closure {
                 params, body, span, ..

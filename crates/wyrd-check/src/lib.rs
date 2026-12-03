@@ -36,6 +36,7 @@ mod collect;
 mod exhaustive;
 pub mod grants;
 pub mod habits;
+pub mod imports;
 mod names;
 pub use names::closest;
 pub mod obligations;
@@ -216,9 +217,14 @@ pub fn check_module(module: &Module) -> Checked {
     body::check_bodies(module, &mut diagnostics);
     let mut held = Vec::new();
     names::check_names(module, &mut diagnostics, &mut held);
+    // A standard module has only what it provides, and a call of one of its functions
+    // is the capability operation it stands for, where it is written as one (ADR-0041).
+    imports::check_imports(module, &mut diagnostics);
+    let (written, malformed) = imports::elaborate(module);
+    diagnostics.extend(malformed);
     // A grant context elaborates to explicit arguments; a call that would take one
     // across into code running as another principal is the one thing it refuses.
-    let (elaborated, refused) = grants::elaborate(module);
+    let (elaborated, refused) = grants::elaborate(&written);
     diagnostics.extend(refused);
     // Types are checked on the program as it runs: with every grant written out, a
     // call has the arguments it will be made with.
@@ -249,6 +255,22 @@ pub fn check_module(module: &Module) -> Checked {
         held,
         holes: typing.holes,
     }
+}
+
+/// The program as it runs: everything that is surface syntax rewritten into what it
+/// stands for (§8.1). A call of a standard function becomes the capability operation it
+/// names (ADR-0041), and a grant context the explicit arguments it fills (§9.4). This is
+/// the tree `wyrd elaborate` prints.
+#[must_use]
+pub fn elaborate(module: &Module) -> Module {
+    grants::elaborate(&imports::elaborate(module).0).0
+}
+
+/// Whether `module` holds anything [`elaborate`] rewrites, and so has to be elaborated
+/// to run.
+#[must_use]
+pub fn needs_elaborating(module: &Module) -> bool {
+    imports::uses_std(module) || grants::has_grants(module)
 }
 
 /// The calls a row does not count that may be capability operations, as sites left to
@@ -545,7 +567,12 @@ fn check_capability_grants(
         else {
             continue;
         };
-        let conventional = collect::snake_case(cap_name);
+        // The name a value of it goes by: a prelude capability's own, or a declared
+        // one's name in snake case.
+        let conventional = prelude::capability(cap_name).map_or_else(
+            || collect::snake_case(cap_name),
+            |capability| capability.holder.to_string(),
+        );
         let untyped = info.sig.params.iter().find(|p| {
             p.ty.is_none()
                 && used_as.map_or(p.name.text == conventional, |(param, _)| {

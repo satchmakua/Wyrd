@@ -14,8 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
-    RuntimeError,
+    Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    Provenance, Run, RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -252,6 +252,15 @@ impl<H: Host, W: Write> Host for Resume<'_, H, W> {
             return Err(DIVERGED.to_string());
         }
         self.recorder.cite(citation)
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        if !self.live() {
+            // The stopped run made it already, and wrote it down.
+            self.replay.declassify(act);
+        } else if self.going(&Call::Declassify(act)) {
+            self.recorder.declassify(act);
+        }
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

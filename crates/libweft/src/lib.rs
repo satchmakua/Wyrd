@@ -198,6 +198,14 @@ impl<H: Host> Session<H> {
                     .to_string(),
             );
         }
+        // Nor has a process's data labels: there is nothing a session could declassify.
+        if !config.grants.declassify.is_empty() {
+            return Err(
+                "a session carries no labels, so it has nothing to declassify: labels are on \
+                 the values of a Wyrd program (leave out `--grant declassify=…`)"
+                    .to_string(),
+            );
+        }
         // Nor has it a capability a program declares, to narrow by argument or meter.
         let grants = &config.grants;
         if let Some(capability) = grants.narrowed.keys().chain(grants.uses.keys()).next() {

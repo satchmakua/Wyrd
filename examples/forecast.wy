@@ -2,8 +2,9 @@
 //
 // This is the north-star surface syntax the front-end is built to accept: `wyrd
 // parse`, `fmt`, `defs`, `effects`, and `check` all run on it. It does not run,
-// because what it imports has no implementation until there is a module system; the
-// `use` lines say where each outside name comes from, so that every name resolves.
+// because most of what it imports has no implementation until there is a module system;
+// the `use` lines say where each outside name comes from, so that every name resolves.
+// One import is real: `declassify` from `std.labels` (examples/declassify.wy uses it).
 
 module forecast.core
 

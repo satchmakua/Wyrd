@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use wyrd_eval::{
-    dollars, Citation, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance,
+    dollars, Citation, Declassification, Evidence, HttpRequest, HttpResponse, ModelAnswer,
+    ModelCall, Provenance,
 };
 
 use crate::chain::{blob_hash, short};
@@ -34,6 +35,9 @@ pub(crate) enum Call<'a> {
     /// A file cited as evidence (M31.6): recorded by its kind, its path as written, and
     /// where it really was; what it held is the answer, by size and hash.
     Cite(&'a Citation),
+    /// A declassification (M32): the labels taken off a value and those it was given,
+    /// the reason stated, and the value itself, which is a payload.
+    Declassify(&'a Declassification),
 }
 
 /// Where a call's payloads go: a recording stores them, a replay needs only their
@@ -73,6 +77,7 @@ impl Call<'_> {
             Call::Sleep(_) => "sleep",
             Call::Tool { .. } => "tool",
             Call::Cite(_) => "cite",
+            Call::Declassify(_) => "declassify",
         }
     }
 
@@ -119,6 +124,14 @@ impl Call<'_> {
                 "path": citation.path,
                 "real": path_text(&citation.real),
             }),
+            // The value is a payload, as what a write wrote is: a ledger keeps its
+            // hash. The reason is the program's own statement, and is kept in the clear.
+            Call::Declassify(act) => json!({
+                "removed": act.removed,
+                "to": act.to,
+                "reason": act.reason,
+                "value": payloads.put(&act.value, false),
+            }),
         }
     }
 
@@ -161,7 +174,30 @@ impl Call<'_> {
             Call::Cite(citation) => {
                 format!("cite {} as {}", citation.path, citation.kind)
             }
+            Call::Declassify(act) => format!(
+                "declassify {} bytes ({}), {}, because {:?}",
+                act.value.len(),
+                short(&blob_hash(&act.value)),
+                taken(&act.removed, &act.to),
+                act.reason
+            ),
         }
+    }
+}
+
+/// What a declassification did to a value's labels, in words: those it took off, and
+/// those it left on.
+fn taken(removed: &[String], to: &[String]) -> String {
+    let set = |names: &[String]| format!("{{{}}}", names.join(", "));
+    let off = if removed.is_empty() {
+        "taking off nothing".to_string()
+    } else {
+        format!("taking off {}", set(removed))
+    };
+    if to.is_empty() {
+        format!("{off}, leaving no label")
+    } else {
+        format!("{off}, leaving {}", set(to))
     }
 }
 
@@ -182,6 +218,8 @@ pub(crate) enum Answer<'a> {
     Tool(&'a Result<String, String>),
     /// What a cited file held: its size and hashes, which are not payloads.
     Evidence(&'a Result<Evidence, String>),
+    /// A declassification is made by the run itself, and answers nothing.
+    Declassified,
 }
 
 /// `{"ok": …}` or `{"err": "…"}`.
@@ -222,7 +260,7 @@ impl Answer<'_> {
                 json!({ "ok": value.as_deref().map(|value| payloads.put(value, true)) })
             }
             Answer::Clock(now) => json!({ "ok": now }),
-            Answer::Slept => json!({ "ok": null }),
+            Answer::Slept | Answer::Declassified => json!({ "ok": null }),
             Answer::Tool(result) => either(result, |text| json!(payloads.put(text, false))),
             Answer::Evidence(result) => either(result, |evidence| {
                 json!({
@@ -322,6 +360,10 @@ pub(crate) fn slept(result: &Value, _journal: &Journal) -> Option<()> {
     result.get("ok")?.is_null().then_some(())
 }
 
+pub(crate) fn declassified(result: &Value, _journal: &Journal) -> Option<()> {
+    result.get("ok")?.is_null().then_some(())
+}
+
 pub(crate) fn evidence(result: &Value, _journal: &Journal) -> Option<Result<Evidence, String>> {
     decode(result, evidence_of)
 }
@@ -352,6 +394,7 @@ pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
             take(ok);
         }
         "fs.write" => take(event.args.get("text")),
+        "declassify" => take(event.args.get("value")),
         "http" => {
             take(event.args.get("headers"));
             take(event.args.get("body"));
@@ -440,6 +483,26 @@ fn held(ok: &Value) -> String {
         ),
         None => "an answer this toolchain cannot read".to_string(),
     }
+}
+
+/// A recorded declassification in words (M32): what was declassified, by its size and
+/// hash, the labels taken off and left on, and the reason given.
+fn declassification(event: &Event, journal: &Journal) -> String {
+    let text = |key: &str| event.args.get(key).and_then(Value::as_str).unwrap_or("?");
+    let labels = |key: &str| -> Vec<String> {
+        let listed = event.args.get(key).and_then(Value::as_array);
+        listed
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label.as_str().map(str::to_string))
+            .collect()
+    };
+    format!(
+        "declassify {}, {}, because {:?}",
+        blob_size(journal, text("value")),
+        taken(&labels("removed"), &labels("to")),
+        text("reason")
+    )
 }
 
 /// An event in words, as an interaction that was made.
@@ -537,6 +600,7 @@ fn described(event: &Event, journal: &Journal) -> String {
             blob_size(journal, arg("args"))
         ),
         "cite" => format!("cite {} as {}", arg("path"), arg("kind")),
+        "declassify" => declassification(event, journal),
         other => other.to_string(),
     };
     format!("{what} → {answer}")
@@ -610,6 +674,7 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
     match event.op.as_str() {
         "fs.read" | "env" => replace(&mut result, "ok"),
         "fs.write" => replace(&mut args, "text"),
+        "declassify" => replace(&mut args, "value"),
         "tool" => {
             replace(&mut args, "args");
             replace(&mut result, "ok");
@@ -658,7 +723,9 @@ mod tests {
     use std::path::Path;
 
     use serde_json::{json, Value};
-    use wyrd_eval::{Citation, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall};
+    use wyrd_eval::{
+        Citation, Declassification, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    };
 
     use super::{event_blobs, Answer, Call, HashOnly};
     use crate::Event;
@@ -722,6 +789,12 @@ mod tests {
             real: real.to_path_buf(),
             kind: "a.kind".to_string(),
         });
+        let act = leak(Declassification {
+            removed: vec!["pii".to_string()],
+            to: vec!["internal".to_string()],
+            reason: "a reason".to_string(),
+            value: "{}".to_string(),
+        });
         let calls = vec![
             (
                 Call::Resolve("data"),
@@ -775,6 +848,7 @@ mod tests {
                     sha256: "s".to_string(),
                 }))),
             ),
+            (Call::Declassify(act), Answer::Declassified),
         ];
         for (call, _) in &calls {
             // No `_` arm: a new kind of call stops this compiling until it is made above.
@@ -790,7 +864,8 @@ mod tests {
                 | Call::Clock
                 | Call::Sleep(_)
                 | Call::Tool { .. }
-                | Call::Cite(_) => {}
+                | Call::Cite(_)
+                | Call::Declassify(_) => {}
             }
         }
         calls

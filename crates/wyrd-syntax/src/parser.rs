@@ -1156,7 +1156,7 @@ impl Parser<'_> {
                 // `log(x)(a).run()`, and inserting or deleting a statement — which is
                 // what a repair does — could silently merge its neighbours.
                 TokenKind::LParen if !self.at_line_start() => {
-                    let args = self.call_args();
+                    let args = self.call_args(declassifies(&lhs));
                     lhs = Expr::Call {
                         callee: Box::new(lhs),
                         args,
@@ -1880,7 +1880,9 @@ impl Parser<'_> {
         }
     }
 
-    fn call_args(&mut self) -> Vec<Arg> {
+    /// The arguments of a call. `labels` says the call is to `declassify`, where the
+    /// labels a result keeps are written as a set (§11.3, ADR-0041).
+    fn call_args(&mut self, labels: bool) -> Vec<Arg> {
         self.bump(); // `(`
         let mut args = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
@@ -1895,7 +1897,17 @@ impl Parser<'_> {
             } else {
                 None
             };
-            let value = self.expr_delimited();
+            // `to: {internal}`, or the same in the place of `to` (any argument after the
+            // first with no name). The first is the value, where braces open a block.
+            let to = match &name {
+                Some(name) => name.text == "to",
+                None => !args.is_empty(),
+            };
+            let value = if labels && to && self.label_set_ahead() {
+                self.label_set()
+            } else {
+                self.expr_delimited()
+            };
             args.push(Arg {
                 name,
                 value,
@@ -1907,6 +1919,44 @@ impl Parser<'_> {
         }
         self.expect(&TokenKind::RParen);
         args
+    }
+
+    /// Whether a set of labels is next: `{`, names with commas between them, `}`, and
+    /// then the end of the argument. A block holding one name reads the same up to its
+    /// `}`; as `declassify`'s `to:` it is the label that is meant.
+    fn label_set_ahead(&self) -> bool {
+        let kind = |ahead: usize| &self.tokens[(self.pos + ahead).min(self.tokens.len() - 1)].kind;
+        if !matches!(kind(0), TokenKind::LBrace) {
+            return false;
+        }
+        let mut at = 1;
+        loop {
+            match kind(at) {
+                TokenKind::RBrace => break,
+                TokenKind::Ident(_) => match kind(at + 1) {
+                    TokenKind::Comma => at += 2,
+                    TokenKind::RBrace => {
+                        at += 1;
+                        break;
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        matches!(kind(at + 1), TokenKind::Comma | TokenKind::RParen)
+    }
+
+    /// `{internal, pii}`: a set of labels, as a field writes its own after `@`.
+    fn label_set(&mut self) -> Expr {
+        let start = self.cur_span();
+        self.bump(); // `{`
+        let labels = self.ident_list(&TokenKind::RBrace);
+        self.expect(&TokenKind::RBrace);
+        Expr::Labels {
+            labels,
+            span: join(start, self.prev_span()),
+        }
     }
 
     fn match_expr(&mut self) -> Expr {
@@ -2539,6 +2589,17 @@ impl Parser<'_> {
             }
         }
         out
+    }
+}
+
+/// Whether `callee` is `declassify`, by that name alone or as an operation
+/// (`d.declassify`): the one call among whose arguments a set of labels is read
+/// (§11.3, ADR-0041).
+fn declassifies(callee: &Expr) -> bool {
+    match callee {
+        Expr::Name { ident, .. } => ident.text == "declassify",
+        Expr::Field { field, .. } => field.text == "declassify",
+        _ => false,
     }
 }
 

@@ -676,6 +676,8 @@ fn format_expr_prec(expr: &Expr, ctx: Ctx) -> (String, u8) {
         Expr::Grant { grants, body, .. } => (format_grant(grants, body, ctx), PREC_ATOM),
         Expr::Closure { .. } => (format_closure(expr, ctx), PREC_ATOM),
         Expr::Hole { .. } => ("???".to_string(), PREC_ATOM),
+        // As a field writes its labels after `@`.
+        Expr::Labels { labels, .. } => (format!("{{{}}}", idents(labels)), PREC_ATOM),
         Expr::Error { .. } => ("/* parse error */".to_string(), PREC_ATOM),
     }
 }

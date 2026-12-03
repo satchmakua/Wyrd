@@ -385,6 +385,8 @@ impl Eraser {
             | Expr::Break { .. }
             | Expr::Continue { .. }
             | Expr::Hole { .. }
+            // A label is a name of the program's, not a local: it is kept as written.
+            | Expr::Labels { .. }
             | Expr::Error { .. } => expr.clone(),
         }
     }

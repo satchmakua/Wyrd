@@ -283,7 +283,11 @@ fn grant_edit(unmet: &Unmet, written: &[String]) -> Option<GrantEdit> {
                     }
                     ("net.methods", "net.methods") => edit.remove.push(flag.clone()),
                     ("model.ids", "model") if !inside(&value) => edit.remove.push(flag.clone()),
-                    ("fs.read", "fs.read") | ("fs.write", "fs.write") if !inside(&value) => {
+                    ("fs.read", "fs.read")
+                    | ("fs.write", "fs.write")
+                    | ("declassify.labels", "declassify")
+                        if !inside(&value) =>
+                    {
                         edit.remove.push(flag.clone());
                     }
                     ("fs.read", "fs") if !inside(&value) => {

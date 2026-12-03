@@ -72,7 +72,11 @@ CI holds it to.
   operator labels (`--label private=net:api.github.com`), labels a value, and everything
   computed from it carries the label. A write, a request, or a model call given labeled
   data is refused before anything is sent, unless the operator cleared that label for
-  where it goes ([ADR-0036](docs/adr/0036-labels-on-values.md)).
+  where it goes ([ADR-0036](docs/adr/0036-labels-on-values.md)). A program takes a label
+  off only with a `Declassify` capability the operator granted for that label
+  (`--grant declassify=pii`), and each time it does, the journal holds what came off, by
+  whose authority, and the reason the program gave
+  ([ADR-0041](docs/adr/0041-declassification.md)).
 - **Written down.** Every `wyrd run` writes a ledger unless told not to: what ran, and
   each interaction by what it touched and the hash of what passed. `--record` writes a
   journal that replays offline. `wyrd why` says what produced an output. `--preview`
@@ -142,7 +146,8 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
   values.
 - **Not noninterference.** Labels follow a value through what a program computes and are
   held where data leaves a run, but control flow carries none: a branch taken on labeled
-  data is not labeled. There is no declassification or static flow check yet (Phase 4).
+  data is not labeled. A declassification is granted, recorded, and given a reason, and
+  nothing checks that the reason holds. There is no static flow check yet (Phase 4).
 - **One machine,** with learnability measured on one model. Every milestone in the
   [roadmap](ROADMAP.md) says what it is not.
 
@@ -166,7 +171,8 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
 from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
 obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
-values carry labels, held where data leaves a run (M31).
+values carry labels, held where data leaves a run (M31), and a label comes off only by a
+declassification the operator granted, journaled with its reason (M32).
 [Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) is done: the
 Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). A session cites other
 tools' evidence, such as a Kinescope bundle or a gatecheck report, by hash, and `wyrd
@@ -175,7 +181,8 @@ gatecheck suite on models from three providers and one local model, judged by G1
 code and recorded so they replay offline (M31.7; [the results](bench/gatecheck/README.md)).
 The journal format is written down ([docs/spec/journal.md](docs/spec/journal.md)), with a
 conformance corpus and a second verifier in the Python SDK, in the standard library alone,
-that checks a journal without trusting Weft (M31.8). Next is declassification (M32).
+that checks a journal without trusting Weft (M31.8). Next is labels at declared
+boundaries (M33).
 Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.

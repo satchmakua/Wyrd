@@ -78,6 +78,9 @@ fn fmt_round_trips_and_is_idempotent_across_constructs() {
         // 3+ chained `?` must not run together into the `???` hole token.
         "module m\nfn f(r: R) { (r??)? }",
         "module m\nfn f(r: R) { ((r??)?)? }",
+        // A set of labels, as `declassify`'s `to:` and as its operation's (ADR-0041).
+        "module m\nfn f(x: Str, d: Declassify) { declassify(x, to: {internal, pii}, using: d, reason: \"r\") }",
+        "module m\nfn f(x: Str, d: Declassify) { d.declassify(x, {}, \"r\") }",
         // Long field list forces the block (one-per-line) rendering.
         "module m\nstruct Big { aa: A, bb: B, cc: C, dd: D, ee: E, ff: F, gg: G, hh: H, ii: I, jj: J, kk: K, ll: L, mm: M, nn: N, oo: O, pp: P, qq: Q, rr: R, ss: S, tt: T }",
     ];

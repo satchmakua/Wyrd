@@ -638,6 +638,11 @@ pub enum EvalError {
         .0.operation, .0.labels_written(), .0.place, .0.them()
     )]
     FlowRefused(Box<FlowRefusal>),
+    /// A declassification the run would not make, whatever the capability covers (M32,
+    /// ADR-0041): its reason is not text, is empty, or carries a label, or the labels it
+    /// keeps are not a list of names. Nothing was declassified.
+    #[error("not declassified: {0}")]
+    DeclassifyRefused(String),
     /// A call with the wrong number of arguments.
     #[error("`{name}` expects {expected} argument(s), got {got}")]
     Arity {
@@ -930,6 +935,7 @@ impl EvalError {
             EvalError::Hole { .. } => codes::REACHED_HOLE,
             EvalError::PolicyRefused(_) => codes::POLICY_REFUSES_EFFECT,
             EvalError::FlowRefused(_) => codes::FLOW_REFUSED,
+            EvalError::DeclassifyRefused(_) => codes::DECLASSIFY_REFUSED,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)
             | EvalError::EffectOutsideRow { .. }

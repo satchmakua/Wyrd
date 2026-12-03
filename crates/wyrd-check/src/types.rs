@@ -1300,6 +1300,8 @@ impl<'m, 'd> Walker<'m, 'd> {
                 }
                 Ty::list(if item == Ty::Never { Ty::Unknown } else { item })
             }
+            // A set of labels is, as a value, the list of its names (ADR-0041).
+            Expr::Labels { .. } => Ty::list(Ty::Str),
             Expr::Match {
                 scrutinee,
                 arms,

@@ -16,8 +16,8 @@ use weft_journal::{
     Resume, Resumed, Writer,
 };
 use wyrd_eval::{
-    run_in_world, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Run, RunConfig,
-    RuntimeError, Value,
+    run_in_world, Declassification, Grants, Host, HttpRequest, HttpResponse, ModelAnswer,
+    ModelCall, Provenance, Run, RunConfig, RuntimeError, Value,
 };
 use wyrd_syntax::{definition_hash, parse};
 
@@ -1647,4 +1647,190 @@ fn a_ledger_that_holds_a_payload_is_broken() {
         broken.reason.contains("a ledger keeps no payload"),
         "{broken:?}"
     );
+}
+
+/// A program that reads a file into a labeled field, and declassifies what it writes.
+const RELEASE: &str = "module release
+
+use std.labels.{declassify}
+
+struct Note { text: Str @ {internal} }
+
+fn main(fs: Fs, d: Declassify) uses { declassify, io.fs.read, io.fs.write } {
+    let note = Note { text: fs.read(\"data/in.txt\").unwrap_or(\"?\") }
+    let released = declassify(note.text, to: {}, using: d, reason: \"a greeting\")
+    fs.write(\"out/report.txt\", released).is_ok()
+}";
+
+#[test]
+fn a_declassification_is_recorded_and_a_replay_is_held_to_it() {
+    let grants = &["fs.read=data", "fs.write=out", "declassify=internal"];
+    let (text, recorded) = record_under(RELEASE, &mut FakeWorld::standard(), grants);
+    assert_eq!(recorded.expect("the run succeeds").value, Value::bool(true));
+    let journal = read(&text).unwrap();
+    let event = journal
+        .events
+        .iter()
+        .find(|event| event.op == "declassify")
+        .expect("the declassification is an event");
+    assert_eq!(event.args["removed"], serde_json::json!(["internal"]));
+    assert_eq!(event.args["to"], serde_json::json!([]));
+    assert_eq!(event.args["reason"], "a greeting");
+    assert_eq!(event.provenance.operation, "Declassify.declassify");
+    assert_eq!(
+        event.provenance.authority,
+        ["#1 `Declassify` granted for internal"]
+    );
+    assert_eq!(event.provenance.principal, "human:operator");
+    // It changes nothing in the world, and comes before the write of what it released.
+    assert!(!is_act(event));
+    let write = journal.events.iter().find(|e| e.op == "fs.write").unwrap();
+    assert!(event.index < write.index);
+    // What was declassified is a payload the event refers to, labels and all.
+    let value = journal
+        .text(event.args["value"].as_str().unwrap())
+        .expect("the value is kept");
+    assert_eq!(
+        value,
+        "{\"kind\":\"str\",\"value\":\"hello\",\"labels\":[\"internal\"]}"
+    );
+    let described = describe(event, &journal);
+    assert!(
+        described
+            .ends_with("taking off {internal}, leaving no label, because \"a greeting\" → done"),
+        "{described}"
+    );
+
+    // A faithful replay parts from nothing.
+    assert_eq!(replay(&journal, RELEASE).0, None);
+    // Another reason, other labels left, or no declassification at all: each parts from
+    // the record where the declassification was.
+    let at = format!("event {}", event.index);
+    let edited = RELEASE.replace("a greeting", "another reason");
+    let divergence = replay(&journal, &edited).0.expect("the reason differs");
+    assert_eq!(divergence.at, at);
+    assert!(
+        divergence.recorded.contains("because \"a greeting\""),
+        "{divergence:?}"
+    );
+    assert!(
+        divergence.replayed.contains("because \"another reason\""),
+        "{divergence:?}"
+    );
+    let edited = RELEASE.replace("to: {}", "to: {reviewed}");
+    let divergence = replay(&journal, &edited).0.expect("what it leaves differs");
+    assert_eq!(divergence.at, at);
+    assert!(
+        divergence.replayed.contains("leaving {reviewed}"),
+        "{divergence:?}"
+    );
+    let edited = RELEASE.replace(
+        "declassify(note.text, to: {}, using: d, reason: \"a greeting\")",
+        "note.text",
+    );
+    let divergence = replay(&journal, &edited)
+        .0
+        .expect("it no longer declassifies");
+    assert_eq!(divergence.at, at);
+}
+
+#[test]
+fn a_durable_run_cut_anywhere_resumes_with_its_declassification_made_once() {
+    // A declassification is not an act, so nothing is intended for it. Cut before it, a
+    // resumed run makes it; cut after it, the record answers. Either way the journal
+    // ends with the whole run's events, the declassification among them once.
+    let grants = ["fs.read=data", "fs.write=out", "declassify=internal"];
+    let parsed = parse(RELEASE);
+    let whole = {
+        let run_config = config(
+            RELEASE,
+            RunConfig {
+                grants: Grants::parse(&grants).unwrap(),
+                env: BTreeMap::from([("TOKEN".to_string(), None)]),
+                ..RunConfig::default()
+            },
+        );
+        let mut world = FakeWorld::standard();
+        let mut out = Vec::new();
+        let mut recording = recording_under(RELEASE, &grants);
+        recording.durable = true;
+        let mut recorder = Recorder::start(&mut world, &mut out, recording).expect("start");
+        let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
+        outcome.as_ref().expect("it runs");
+        recorder.finish(&outcome).expect("finish");
+        String::from_utf8(out).expect("a journal is text")
+    };
+    let want = untimed(read(&whole).unwrap().events);
+    let made = |events: &[Event]| events.iter().filter(|e| e.op == "declassify").count();
+    assert_eq!(made(&want), 1);
+    // The one intent is the write's: the declassification has none.
+    let intents: Vec<&str> = whole
+        .lines()
+        .filter(|line| line.contains("\"kind\":\"intent\""))
+        .collect();
+    assert_eq!(intents.len(), 1, "{intents:?}");
+    assert!(intents[0].contains("\"op\":\"fs.write\""), "{intents:?}");
+
+    let lines: Vec<&str> = whole.lines().collect();
+    let header = lines
+        .iter()
+        .position(|line| line.contains("\"kind\":\"run\""))
+        .unwrap();
+    for k in header + 1..lines.len() {
+        let cut = text_of(&lines[..k]);
+        let (journal, kept) = read_tail(&cut).expect("as far as it goes");
+        let mut out = cut.clone().into_bytes();
+        out.truncate(kept);
+        let mut world = FakeWorld::standard();
+        let recorder = Recorder::resume(&mut world, &mut out, &journal, 0).expect("resume");
+        let resumed = Resumed {
+            at_event: journal.events.len(),
+            at_ms: 0,
+            wyrd: "test".to_string(),
+            again: None,
+        };
+        let mut host = Resume::new(&journal, recorder, resumed);
+        let run_config = config(RELEASE, run_config(&journal).unwrap());
+        let outcome = run_in_world(&parsed.module, "main", run_config, &mut host);
+        let (_, resumption) = host.finish(&outcome).expect("finished");
+        assert!(
+            resumption.parted.is_none(),
+            "cut after line {k}: {resumption:?}"
+        );
+        let resumed = read(&String::from_utf8(out).unwrap()).expect("intact");
+        assert_eq!(untimed(resumed.events), want, "cut after line {k}");
+        assert!(resumed.end.is_some(), "cut after line {k}");
+    }
+}
+
+#[test]
+fn a_ledger_writes_a_declassification_out_as_it_is_made() {
+    let probe = Arc::new(Mutex::new(Vec::new()));
+    let out = BufWriter::new(Probe(Arc::clone(&probe)));
+    let grants = ["fs.read=data", "fs.write=out", "declassify=internal"];
+    let mut world = FakeWorld::standard();
+    let mut ledger =
+        Recorder::ledger(&mut world, out, recording_under(RELEASE, &grants)).expect("start");
+    let told = |operation: &str| Provenance {
+        operation: operation.to_string(),
+        ..Provenance::default()
+    };
+    // An observation waits: it led to nothing in the world yet.
+    ledger.provenance(&told("Fs.read"));
+    let _ = ledger.fs_read(Path::new("/work/data/in.txt"));
+    assert!(probe.lock().unwrap().is_empty());
+    // A declassification does not wait. Whatever its result is then sent with, an act
+    // or only a request that reads, the ledger already holds it and what led to it.
+    ledger.provenance(&told("Declassify.declassify"));
+    ledger.declassify(&Declassification {
+        removed: vec!["internal".to_string()],
+        to: Vec::new(),
+        reason: "a greeting".to_string(),
+        value: "{}".to_string(),
+    });
+    let arrived = String::from_utf8(probe.lock().unwrap().clone()).unwrap();
+    let then = read(&arrived).expect("what had arrived reads as a ledger");
+    let ops: Vec<&str> = then.events.iter().map(|e| e.op.as_str()).collect();
+    assert_eq!(ops, ["fs.read", "declassify"]);
+    assert!(then.header.ledger && then.end.is_none());
 }

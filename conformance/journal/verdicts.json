@@ -14,12 +14,12 @@
     {
       "file": "every-operation.wyj",
       "about": "Every operation answered, every header field set, and every part of provenance.",
-      "verdict": {"intact": true, "records": 30, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "ed54d76094c8ae07852b5283fd7cea3e1a5348aebaf233330cc8af65e636eb01"}
+      "verdict": {"intact": true, "records": 32, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed"}
     },
     {
       "file": "every-failure.wyj",
       "about": "Every operation the world can refuse refused, and a run that stopped with an error.",
-      "verdict": {"intact": true, "records": 26, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "bfbf1030e978de68d1c3420776d220b1541d84a1237ecd42460f372eda36228f"}
+      "verdict": {"intact": true, "records": 28, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "aa6324b32bf0d16d8a322cd4010486659af50f314a04abc8210e00f90ab15b5c"}
     },
     {
       "file": "durable.wyj",
@@ -39,12 +39,12 @@
     {
       "file": "preview.wyj",
       "about": "A preview: its acts written down and not made, a wait not waited, and its own write read back.",
-      "verdict": {"intact": true, "records": 18, "events": 7, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "f591aa3332aef38cd8f880dff0741eabd533a736deb81c11871cda00595a5d2e"}
+      "verdict": {"intact": true, "records": 20, "events": 8, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d031373126844ab8018f5a45196857e91b3bd4b1df7983ec4319bc35a08607f9"}
     },
     {
       "file": "ledger.wyl",
       "about": "A ledger of every-operation.wyj's run: every payload by its hash, a secret as `secret`, and no blob.",
-      "verdict": {"intact": true, "records": 15, "events": 13, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "3f84cd54a72e1df4192f0f28aa95123da98b5a3c7e65b77d214c7367e94177ce"}
+      "verdict": {"intact": true, "records": 16, "events": 14, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "e1a67d727aab8178eb8d36ebedde489830adb9d78b551c8870b5b5d6bf833185"}
     },
     {
       "file": "process.wyj",
@@ -54,12 +54,12 @@
     {
       "file": "redacted.wyj",
       "about": "every-operation.wyj without the response header x-account-id: a derived journal, naming the recording's head.",
-      "verdict": {"intact": true, "records": 29, "events": 13, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "ed54d76094c8ae07852b5283fd7cea3e1a5348aebaf233330cc8af65e636eb01", "head": "aa2009a0f67575c1b81a7758d322ab0d84b88f2a95d4d1c7f6f9d624b095b263"}
+      "verdict": {"intact": true, "records": 31, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed", "head": "11894a4fd2b6c80a13d670111717b9180083368339a479d400e20b85e70607dd"}
     },
     {
       "file": "cut-short.wyj",
       "about": "A recording that stops before the run finished: intact as far as it goes.",
-      "verdict": {"intact": true, "records": 27, "events": 12, "complete": false, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "8ccf5a0375102d7ea343b769f6606e83630c7d345b9e3cb988eb7e2b006cafba"}
+      "verdict": {"intact": true, "records": 29, "events": 13, "complete": false, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "2814f79358ac3c138604a79048b9d6fd4e9659e4bcc3afc7701826c88ecebd43"}
     },
     {
       "file": "crlf.wyj",

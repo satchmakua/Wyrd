@@ -253,8 +253,19 @@ pub mod codes {
 
     /// An operation about to send data out of a run (`Fs.write`, a `Net` request, a
     /// model call) whose data carries a label nothing clears for where it would go.
-    /// Nothing is sent. The repair is the operator's `--clear` flag.
+    /// Nothing is sent. The repair is the operator's `--clear` flag, and, where the code
+    /// at the sink holds a `Declassify` that covers the labels, the edit that takes
+    /// them off there with a reason (M32).
     pub const FLOW_REFUSED: &str = "W8001";
+    /// A `declassify` from `std.labels` that is not written as a declassification is
+    /// (M32, ADR-0041): the value, then `to:` as a set of labels, `using:`, and
+    /// `reason:` by name, each once. The repair writes the part that is missing, names
+    /// the one that is not named, or takes out the one that does not belong.
+    pub const DECLASSIFY_MALFORMED: &str = "W8002";
+    /// A declassification the run would not make (M32): its reason is not text, is
+    /// empty, or carries a label, which would put labeled data in the record in the
+    /// clear; or the labels to keep are not a list of names. Runtime.
+    pub const DECLASSIFY_REFUSED: &str = "W8003";
 }
 
 /// How serious a diagnostic is.

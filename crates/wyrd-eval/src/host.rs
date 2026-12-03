@@ -204,6 +204,24 @@ pub struct Evidence {
     pub sha256: String,
 }
 
+/// One declassification (§11.3, M32, ADR-0041): labels taken off a value by a
+/// `Declassify` that covers them, for a reason the program states. It reaches nothing
+/// outside the run. A record holds it all the same: which data stopped being held, by
+/// what authority, and why, is what an auditor asks of a run that sent it somewhere.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declassification {
+    /// The labels taken off, in name order: each one the value carried, on it or inside
+    /// it, that the result does not keep.
+    pub removed: Vec<String>,
+    /// The labels the result carries, in name order.
+    pub to: Vec<String>,
+    /// The reason the program gave. It carries no label, so it is written in the clear.
+    pub reason: String,
+    /// What was declassified: the value as `wyrd run --json` writes one, with the
+    /// labels it carried beside each part that carried them.
+    pub value: String,
+}
+
 /// The world outside a run.
 ///
 /// Every method is one external interaction. Failures the program can handle come back
@@ -316,6 +334,12 @@ pub trait Host {
     /// read.
     fn cite(&mut self, citation: &Citation) -> Result<Evidence, String>;
 
+    /// Take note of a declassification the run has made (M32). Nothing in the world
+    /// changes, so a host that keeps no record ignores it. A recording host writes it
+    /// down, and a replaying host holds the run to the one it recorded: a host that
+    /// wraps either has to pass it on.
+    fn declassify(&mut self, _act: &Declassification) {}
+
     /// The provenance of the interactions that follow, until the next call to this. A
     /// host that keeps no record ignores it.
     fn provenance(&mut self, _provenance: &Provenance) {}
@@ -385,6 +409,10 @@ impl<H: Host + ?Sized> Host for &mut H {
 
     fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
         (**self).cite(citation)
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        (**self).declassify(act);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

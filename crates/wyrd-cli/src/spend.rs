@@ -1,4 +1,4 @@
-//! What a run's model calls came to.
+//! What a run's model calls came to, and what it declassified.
 //!
 //! Counted where the run meets its host, so the report is of calls that were really
 //! made — not ones a handler answered in a model's place — and it is there whether the
@@ -81,10 +81,47 @@ impl ModelUse {
     }
 }
 
-/// A host that counts the model calls passing through it and changes nothing.
+/// What a run declassified (M32): how many values, and every label it took off one.
+/// Each declassification is in the run's journal and its ledger, with its reason; this
+/// is what the run's own report says of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Declassified {
+    /// How many declassifications the run made.
+    pub count: u64,
+    /// Every label one of them took off a value, in name order.
+    pub removed: std::collections::BTreeSet<String>,
+}
+
+impl Declassified {
+    /// What was declassified, as a report's `declassified` object.
+    #[must_use]
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "count": self.count, "removed": self.removed })
+    }
+
+    /// What was declassified, in a line: `declassified: 2 values, taking off {pii}`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let labels: Vec<&str> = self.removed.iter().map(String::as_str).collect();
+        format!(
+            "declassified: {} value{}, taking off {}",
+            self.count,
+            if self.count == 1 { "" } else { "s" },
+            if labels.is_empty() {
+                "no label".to_string()
+            } else {
+                format!("{{{}}}", labels.join(", "))
+            }
+        )
+    }
+}
+
+/// A host that counts the model calls and the declassifications passing through it and
+/// changes nothing.
 pub(crate) struct Counted<H> {
     host: H,
     pub(crate) models: ModelUse,
+    pub(crate) declassified: Declassified,
 }
 
 impl<H> Counted<H> {
@@ -92,6 +129,7 @@ impl<H> Counted<H> {
         Counted {
             host,
             models: ModelUse::default(),
+            declassified: Declassified::default(),
         }
     }
 }
@@ -170,6 +208,14 @@ impl<H: Host> Host for Counted<H> {
 
     fn cite(&mut self, citation: &wyrd_eval::Citation) -> Result<wyrd_eval::Evidence, String> {
         self.host.cite(citation)
+    }
+
+    fn declassify(&mut self, act: &wyrd_eval::Declassification) {
+        self.declassified.count += 1;
+        self.declassified
+            .removed
+            .extend(act.removed.iter().cloned());
+        self.host.declassify(act);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

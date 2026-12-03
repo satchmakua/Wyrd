@@ -160,6 +160,13 @@ pub const FACTS: &[FactSpec] = &[
         summary: "the most dollars the granted `Model` may spend",
     },
     FactSpec {
+        name: "declassify.labels",
+        shape: Shape::Set,
+        known: Known::Run,
+        summary:
+            "the labels the granted `Declassify` may take off values (none, when none is granted)",
+    },
+    FactSpec {
         name: "contracts.failed",
         shape: Shape::Count,
         known: Known::Admission,

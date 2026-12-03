@@ -5,7 +5,8 @@
 //! content hash and, from the store, its author and the instruction it was written
 //! against; the authority, from the operator's grant down, and the principal it acted
 //! as; every observation the run made before it — what it read, and what each model it
-//! asked answered — and what the run was pinned to.
+//! asked answered — every declassification it made before it, with its reason (M32);
+//! and what the run was pinned to.
 //!
 //! An upper bound, and the report says so: everything listed *could* have contributed.
 //! Which of it actually did is a question about values, and needs labels (Phase 4).
@@ -44,6 +45,9 @@ const OBSERVATIONS: &[&str] = &[
     "tool",
     "cite",
 ];
+
+/// The operation a declassification is recorded as (M32).
+const DECLASSIFY: &str = "declassify";
 
 /// What the report says of its own reach (§11.1): stated in every answer.
 const GRANULARITY: &str = "run-level: the code and observations listed are everything that \
@@ -371,6 +375,9 @@ struct Answer<'j> {
     /// Whether the journal recorded what ran; if not, every definition is listed.
     recorded: bool,
     observations: Vec<&'j Event>,
+    /// The declassifications the run made before the output (M32): what had labels
+    /// taken off before it, by what authority, and why.
+    declassified: Vec<&'j Event>,
 }
 
 impl<'j> Answer<'j> {
@@ -445,6 +452,12 @@ impl<'j> Answer<'j> {
             .filter(|each| target.is_none_or(|index| each.index < index))
             .filter(|each| OBSERVATIONS.contains(&each.op.as_str()))
             .collect();
+        let declassified = journal
+            .events
+            .iter()
+            .filter(|each| target.is_none_or(|index| each.index < index))
+            .filter(|each| each.op == DECLASSIFY)
+            .collect();
         Answer {
             journal,
             event,
@@ -454,6 +467,7 @@ impl<'j> Answer<'j> {
             ran,
             recorded: recorded || process,
             observations,
+            declassified,
         }
     }
 
@@ -507,7 +521,7 @@ impl<'j> Answer<'j> {
             }),
             _ => Value::Null,
         };
-        json!({
+        let mut answer = json!({
             "schema": "wyrd.why.v0",
             "journal": path,
             "ledger": header.ledger,
@@ -546,7 +560,17 @@ impl<'j> Answer<'j> {
             },
             "store": store_json(store, store_dir),
             "granularity": GRANULARITY,
-        })
+        });
+        // Said only of a run that declassified: each one, with the labels it took off,
+        // those it left, its reason, and the authority and principal it was made under.
+        if !self.declassified.is_empty() {
+            answer["declassifications"] = self
+                .declassified
+                .iter()
+                .map(|each| shown(each, self.journal))
+                .collect();
+        }
+        answer
     }
 
     fn text(&self, path: &str, asked: Asked<'_>, store: &Store, store_dir: &str) -> String {
@@ -563,6 +587,7 @@ impl<'j> Answer<'j> {
         self.text_code(&mut out, store);
         self.text_authority(&mut out);
         self.text_observed(&mut out);
+        self.text_declassified(&mut out);
         self.text_pinned(&mut out, store, store_dir);
         let _ = writeln!(out, "\n{GRANULARITY}");
         out
@@ -732,6 +757,25 @@ impl<'j> Answer<'j> {
         let cited = crate::evidence::cited(self.observations.iter().copied());
         if let Some(line) = crate::evidence::why_line(&cited) {
             let _ = writeln!(out, "  {line}");
+        }
+    }
+
+    /// Every declassification the run made before the output (M32): data that had a
+    /// label taken off before it could have reached it. Nothing is said of a run that
+    /// made none.
+    fn text_declassified(&self, out: &mut String) {
+        if self.declassified.is_empty() {
+            return;
+        }
+        let until = if self.event.is_some() {
+            "it"
+        } else {
+            "it ended"
+        };
+        let _ = writeln!(out, "\nwhat it declassified before {until}");
+        for each in &self.declassified {
+            let _ = writeln!(out, "  {:>3}  {}", each.index, describe(each, self.journal));
+            let _ = writeln!(out, "       for {}", describe_provenance(&each.provenance));
         }
     }
 

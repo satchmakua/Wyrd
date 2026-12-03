@@ -8,6 +8,8 @@
 //! - `fs=<path>` — reading and writing beneath that directory (or that one file).
 //! - `fs.read=<path>`, `fs.write=<path>` — one or the other.
 //! - `model=<provider>/<id>` — calls to that model, by its exact id.
+//! - `declassify=<label>` — taking that label off values (§11.3, M32). One label to a
+//!   flag: repeat it for more.
 //!
 //! Two more say what the operator knows about a model they granted, and grant nothing
 //! by themselves:
@@ -93,6 +95,9 @@ pub struct Grants {
     pub fs: Vec<FsGrant>,
     /// The models granted, each `provider/id`.
     pub models: BTreeSet<String>,
+    /// The labels the run may take off values (M32, ADR-0041): what its `Declassify`
+    /// covers.
+    pub declassify: BTreeSet<String>,
     /// What the operator says a model costs, by `provider/id`.
     pub prices: BTreeMap<String, Price>,
     /// Where a provider's calls go, where that is not the provider's own endpoint.
@@ -116,7 +121,8 @@ pub struct Grants {
 
 /// The forms a grant can take, for error messages.
 const FORMS: &str = "`net=<host>`, `net=<host>:<port>`, `net=*`, `fs=<path>`, \
-                     `fs.read=<path>`, `fs.write=<path>`, or `model=<provider>/<id>`; or, to \
+                     `fs.read=<path>`, `fs.write=<path>`, `model=<provider>/<id>`, or \
+                     `declassify=<label>`; or, to \
                      narrow what is granted, `net.methods=<M>,<M>`, `net.requests=<n>`, \
                      `model.calls=<n>`, `model.tokens=<n>`, `model.usd=<dollars>`, \
                      `<Capability>.<parameter>=<value>`, or `<Capability>.uses=<n>`";
@@ -225,6 +231,7 @@ impl Grants {
             "fs.read" => self.add_fs(scope, true, false),
             "fs.write" => self.add_fs(scope, false, true),
             "model" => self.add_model(scope)?,
+            "declassify" => self.add_declassify(scope)?,
             "model.price" => self.add_price(scope)?,
             "model.endpoint" => self.add_endpoint(scope)?,
             "net.methods" => self.add_methods(scope)?,
@@ -294,6 +301,31 @@ impl Grants {
             return Err(format!("`model={scope}`: {}", unknown_provider(provider)));
         }
         self.models.insert(scope.to_string());
+        Ok(())
+    }
+
+    /// `declassify=<label>`: one label, a name. A comma is refused, as it is in a label
+    /// or a clearance: whether it parts two labels cannot be assumed of an authority.
+    fn add_declassify(&mut self, scope: &str) -> Result<(), String> {
+        if scope.contains(',') {
+            let each: Vec<String> = scope
+                .split(',')
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(|label| format!("--grant declassify={label}"))
+                .collect();
+            return Err(format!(
+                "`declassify={scope}`: one label to a flag; repeat it for more, `{}`",
+                each.join(" ")
+            ));
+        }
+        if !is_name(scope) {
+            return Err(format!(
+                "`declassify={scope}` does not name a label: a label is a name, like \
+                 `internal`"
+            ));
+        }
+        self.declassify.insert(scope.to_string());
         Ok(())
     }
 
@@ -388,6 +420,7 @@ impl Grants {
             "Net" => self.net.is_some(),
             "Fs" => !self.fs.is_empty(),
             "Model" => !self.models.is_empty(),
+            "Declassify" => !self.declassify.is_empty(),
             _ => false,
         }
     }
@@ -448,9 +481,9 @@ fn count(kind: &str, written: &str) -> Result<u64, String> {
 pub struct Ungranted {
     /// The entry-point parameter that asks for it.
     pub parameter: String,
-    /// The capability's name: `Fs`, `Net`, or `Model`.
+    /// The capability's name: `Fs`, `Net`, `Model`, or `Declassify`.
     pub capability: &'static str,
-    /// The kind of grant that supplies it: `fs`, `net`, or `model`.
+    /// The kind of grant that supplies it: `fs`, `net`, `model`, or `declassify`.
     pub grant: &'static str,
     /// Where the parameter is declared.
     pub span: Span,
@@ -465,6 +498,7 @@ impl Ungranted {
         match self.grant {
             "net" => "--grant net=<host>".to_string(),
             "model" => "--grant model=<provider>/<id>".to_string(),
+            "declassify" => "--grant declassify=<label>".to_string(),
             _ => format!("--grant {}=<path>", self.grant),
         }
     }

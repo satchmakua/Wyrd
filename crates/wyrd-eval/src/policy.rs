@@ -53,6 +53,11 @@ pub fn grant_facts(grants: &Grants) -> Facts {
     facts.insert("model.calls", budget(grants.model_budget.calls));
     facts.insert("model.tokens", budget(grants.model_budget.tokens));
     facts.insert("model.usd", budget(grants.model_budget.nanodollars));
+    // The labels a granted `Declassify` covers (M32): none, when none was granted.
+    facts.insert(
+        "declassify.labels",
+        Fact::Set(Some(grants.declassify.clone())),
+    );
     facts
 }
 

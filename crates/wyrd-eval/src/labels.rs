@@ -444,6 +444,13 @@ impl Place {
     }
 }
 
+/// Whether `text` can be a label: a name, as a program writes one.
+#[must_use]
+pub fn is_label(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// One `--label` or `--clear` flag: a label, and a place.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rule {
@@ -471,9 +478,7 @@ impl Rule {
                 "`{label}`: one label to a flag; repeat the flag for another"
             ));
         }
-        let is_name = label.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !is_name {
+        if !is_label(label) {
             return Err(format!(
                 "`{label}` is not a label: a label is a name, like `internal`"
             ));

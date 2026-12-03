@@ -20,8 +20,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
-    RuntimeError,
+    Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    Provenance, Run, RuntimeError,
 };
 
 use crate::encode::{Answer, Call};
@@ -178,6 +178,12 @@ impl<H: Host, W: Write> Host for Preview<H, W> {
             return answer;
         }
         self.recorder.cite(citation)
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        // The previewed run made it: nothing in the world waits on it, and the acts
+        // previewed after it are of what it released.
+        self.recorder.declassify(act);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

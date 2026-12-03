@@ -364,6 +364,7 @@ impl Expr {
             | Expr::Break { .. }
             | Expr::Continue { .. }
             | Expr::Hole { .. }
+            | Expr::Labels { .. }
             | Expr::Error { .. } => {}
             Expr::Field { base, .. } => f(base),
             Expr::Call { callee, args, .. } => {
@@ -452,6 +453,7 @@ impl Expr {
             | Expr::Break { .. }
             | Expr::Continue { .. }
             | Expr::Hole { .. }
+            | Expr::Labels { .. }
             | Expr::Error { .. } => {}
             Expr::Field { base, .. } => f(base),
             Expr::Call { callee, args, .. } => {
@@ -590,6 +592,7 @@ impl Expr {
             | Expr::Grant { span, .. }
             | Expr::Closure { span, .. }
             | Expr::Hole { span }
+            | Expr::Labels { span, .. }
             | Expr::Error { span } => *span,
         }
     }
@@ -891,6 +894,16 @@ pub enum Expr {
     /// a repair adds for a case a `match` did not cover (ADR-0027). It checks against
     /// any type, `wyrd holes` lists it, and a run that reaches it stops (`W3011`).
     Hole {
+        /// Where it is in the source.
+        span: Span,
+    },
+    /// `{internal, pii}` — a set of labels (§11.3), written as a struct field writes
+    /// its own after `@`. It is read only among the arguments of a call to
+    /// `declassify`, whose `to:` it is (ADR-0041); anywhere else braces open a block.
+    /// As a value it is the list of its names.
+    Labels {
+        /// The labels, in the order written.
+        labels: Vec<Ident>,
         /// Where it is in the source.
         span: Span,
     },

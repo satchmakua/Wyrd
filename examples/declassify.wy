@@ -1,0 +1,47 @@
+// Declassification (M32): a label comes off a value only by a `Declassify` the operator
+// granted for that label, and each time it does, the reason is written down with it.
+//
+// From the repository's root:
+//   wyrd run examples/declassify.wy --grant fs.read=examples/data --grant fs.write=out
+//       --grant declassify=internal
+//     writes out/site-count.txt, and is refused out/site-names.txt (W8001). The refusal
+//     names two repairs: the operator's `--clear`, and the edit that declassifies the
+//     names where they are sent, with a hole where the reason goes.
+//   ... --record run.wyj, then `wyrd journal show run.wyj` and
+//   `wyrd why run.wyj --output out/site-count.txt`
+//     list the declassification: the label it took off, its reason, the capability it
+//     was made under, and the principal that made it
+//   without `--grant declassify=internal` the run does not start (W2108)
+
+module release
+
+use std.labels.{declassify}
+
+struct Site { id: Str, name: Str @ {internal} }
+
+// A site for each line of `id,name`.
+fn sites(text: Str) -> List[Site] {
+    var found = []
+    for line in text.lines() {
+        let parts = line.split(",")
+        found.push(Site { id: parts.get(0).unwrap(), name: parts.get(1).unwrap() })
+    }
+    found
+}
+
+fn main(fs: Fs, governance: Declassify) -> Str
+    uses { declassify, io.fs.read, io.fs.write }
+{
+    var names = ""
+    for site in sites(fs.read("examples/data/sites.txt")?) {
+        names = names ++ site.name ++ "\n"
+    }
+    // How many names there are is computed from the names, so it carries their label.
+    // It says nothing about any one of them: that is the reason, and it is on the record.
+    let total = names.lines().len().to_str() ++ " sites"
+    let why = "a count of sites, with no name in it"
+    let count = declassify(total, to: {}, using: governance, reason: why)
+    fs.write("out/site-count.txt", count)?
+    fs.write("out/site-names.txt", names)?
+    count
+}

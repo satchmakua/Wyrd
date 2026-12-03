@@ -15,8 +15,8 @@
 use std::path::{Path, PathBuf};
 
 use wyrd_eval::{
-    Citation, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall, Provenance, Run,
-    RuntimeError,
+    Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
+    Provenance, Run, RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -194,6 +194,14 @@ impl<H: Host> Host for Execute<'_, H> {
     fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
         // An observation: what the preview cited is what this run cited.
         self.replay.cite(citation)
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        // The declassification the preview recorded next, or the run stops. This run
+        // makes it too, so a record of the execution holds it beside the acts it led to.
+        if self.replay.expect(&Call::Declassify(act)).is_some() {
+            self.inner.declassify(act);
+        }
     }
 
     fn provenance(&mut self, provenance: &Provenance) {

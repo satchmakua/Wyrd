@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::Value;
 use wyrd_eval::{
-    Citation, Evidence, Grants, Host, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
-    Provenance, Run, RunConfig, RuntimeError,
+    Citation, Declassification, Evidence, Grants, Host, HttpRequest, HttpResponse, ModelAnswer,
+    ModelCall, Provenance, Run, RunConfig, RuntimeError,
 };
 
 use crate::chain::Journal;
@@ -372,6 +372,12 @@ impl Host for Replay<'_> {
         // held then and reads nothing, so a run replays where its evidence is gone.
         self.answer(&Call::Cite(citation), encode::evidence)
             .unwrap_or_else(|| Err(DIVERGED.to_string()))
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        // The run is held to the declassification it recorded: the same labels off the
+        // same value, for the same reason, under the same authority.
+        let _ = self.answer(&Call::Declassify(act), encode::declassified);
     }
 
     fn provenance(&mut self, provenance: &Provenance) {
