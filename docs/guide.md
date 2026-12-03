@@ -69,7 +69,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
 | `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. Advice (`W8004`, a declared label passing a bound) is printed after them as a warning and does not change the exit code. `--policy <file>` holds the module to a policy file too |
 | `cargo run --bin wyrd -- policy <file>` | Read a policy file: each policy in canonical form, its hash, and where each rule is held (`wyrd.policy.v0`). `run`, `check`, and `admit` take `--policy <file>` |
-| `cargo run --bin wyrd -- audit <file>` | Before anything runs (§16.1): the most an entry point can perform and the authority it takes, every definition it reaches and who wrote it (`--store`), what the checker held it to, and, under `--grant`, `--as`, and `--policy`, whether a run would start. Where the module declares labels or `--label` / `--clear` name one: its labeled fields, bounds, declassifications, and sinks, and how each label stands at each place the grants allow. Runs nothing; exits 1 when the run given would be refused (`wyrd.audit.v0`) |
+| `cargo run --bin wyrd -- audit <file>` | Before anything runs (§16.1): the most an entry point can perform and the authority it takes, every definition it reaches and who wrote it (`--store`), what the checker held it to, and, under `--grant`, `--as`, and `--policy`, whether a run would start. Where the module declares labels or `--label` / `--clear` name one: its labeled fields, bounds, declassifications, and sinks, and how each label stands at each place the grants allow. Under a policy with flow rules: what each bears on, and which deny a label where. Runs nothing; exits 1 when the run given would be refused (`wyrd.audit.v0`) |
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
@@ -262,8 +262,9 @@ policy TestedContracts {
 }
 ```
 
-A rule is `deny effect <effect>`, `require <condition>`, or `deny admit`, each with an
-optional `when`. A condition compares one fact with a literal, or tests a set with
+A rule is `deny effect <effect>`, `require <condition>`, `deny admit`, or `deny flow`
+([below](#flow-rules-where-labeled-data-may-not-go)), each with an optional `when`. A
+condition compares one fact with a literal, or tests a set with
 `within [ … ]` or `contains "…"`, combined with `&&`, `||`, and `!`. The facts are a
 fixed table:
 - of the principal acting: `principal.kind`, `principal.depth`, `principal.chain`;
@@ -294,6 +295,8 @@ error[W7003]: policy `GitHubOnly` (cdaf0515a204) refuses the run: the run does n
   repair is that flag.
 - **As it runs** (`W7004`): every effect it performs, for the principal acting then, so
   the agent inside `as analyst { … }` is held to its own rules.
+- **At each sink** (`W7006`): every `deny flow`, for data carrying a label it denies,
+  before the clearances are asked.
 - **`wyrd admit --policy`** (`W7005`): a `deny admit` that holds refuses the admission,
   and nothing is written to the store.
 
@@ -380,9 +383,10 @@ granted a `Declassify` (`W4001`). `--label` and `--clear` cannot be given with
 
 What it is not, yet: nothing static refuses a flow, so one is found when the run reaches
 the sink, or by a preview (the checker's advice at a bound,
-[below](#bounds-what-a-signature-says-of-labels), refuses nothing); no policy rule about
-flows; and the journal keeps a labeled payload in the clear, which the ledger hashes
-unkeyed.
+[below](#bounds-what-a-signature-says-of-labels), refuses nothing); and the journal
+keeps a labeled payload in the clear, which the ledger hashes unkeyed. A clearance is
+one run's. A rule about labels that holds across runs is a policy's
+[flow rule](#flow-rules-where-labeled-data-may-not-go).
 
 ### Declassifying: taking a label off
 
@@ -579,6 +583,124 @@ labels (§11.3): what is declared, and where the checker sees it go
 The labels section never changes the audit's verdict or its exit code. In `--json` it is
 the `labels` object of `wyrd.audit.v0`, present only where the module declares a label,
 a bound, or a declassification, or a flag names a label.
+
+### Flow rules: where labeled data may not go
+
+A clearance is one run's: `--clear internal=fs:out` says where `internal` may go this
+time. A flow rule is a policy's rule about labels, so it holds every run named with the
+file ([`examples/flows.wyp`](../examples/flows.wyp),
+[ADR-0043](../docs/adr/0043-flows-in-policy.md), §11.4):
+
+```text
+policy NoPiiToModels {
+    deny flow {pii} to model
+}
+
+policy InternalStaysHome {
+    deny flow {internal} to fs except ["fs:out/reports"]
+    deny flow {internal} to net
+}
+
+policy AgentsSendHome {
+    deny flow to net except ["net:api.example.com"] when principal.kind == "agent"
+}
+```
+
+After `deny flow` come up to four parts, each of which may be left out:
+
+- **`{pii, internal}`**: the labels it denies. Data carrying any one of them is denied.
+  With no set, every label is: `deny flow to net` lets nothing labeled go to any host.
+- **`to fs`**, **`to net`**, or **`to model`**: the kind of sink it covers: a file
+  written, a request made, a model called. With none, all three.
+- **`except [ … ]`**: the places it lets data go, each written as `--clear` writes one:
+  `"fs:out/reports"`, `"net:api.example.com"`, `"model:anthropic/claude-opus-5-5"`. A
+  path is held to where it really is, as a clearance's is.
+- **`when <condition>`**, as any rule may have, judged for the principal acting.
+
+A rule that does not read is refused when the file is read (`W7001`), and no run starts
+under it. The refusal carries the edit that makes the rule read wherever only one reading
+is plain: `deny flow pii to model` is answered with `{pii}`, `to Model` with `model`, and
+`except "fs:out"` with `["fs:out"]`. Where two readings are open it says what is expected
+and leaves the choice to its writer, as for a place of another kind than the rule's.
+
+Data that carries no label is no flow, and no rule bears on it. A run asks the flow rules
+at each sink before it asks the clearances, so what a rule denies is refused whatever was
+cleared:
+
+```text
+$ wyrd run examples/labels.wy --grant fs.read=examples/data --grant fs.write=out --clear internal=fs:out --policy examples/flows.wyp
+
+runtime error[W7006]: `Fs.write` would send data labeled `internal` to `fs:out/site-names.txt`, and policy `InternalStaysHome` (260b8b7bd352) denies that to `human:operator`: `deny flow {internal} to fs except ["fs:out/reports"]`; no clearance lets it go there, and the remedy is a declassification, or a change to the code or to the policy
+  --> 37:5
+```
+
+The clearance lets `internal` go anywhere beneath `out`, and the policy only beneath
+`out/reports`. The ids carry no label and were written. The names were not.
+
+- **An exception is not a clearance.** Where a rule lets a label go, the label still
+  needs its `--clear`, and a run without one is refused as before (`W8001`). A policy can
+  only refuse.
+- **No flag is the repair**, since none helps. Where the code at the sink holds a
+  `Declassify` that covers the labels denied, the repair is the edit that declassifies
+  there, with a hole for the reason, as [above](#declassifying-taking-a-label-off). It is
+  not offered where a policy denies `declassify` to the principal acting. Otherwise the
+  refusal carries no edit: the remedy is a change to the code or to the policy, and it
+  names the policy, its hash, and the rule.
+- **It ends the run**, and an actor's supervisor does not retry it.
+- **In `--json`** the refusal has a `denied` object: `operation`, `labels`, `place`,
+  `policy`, `hash`, `rule`, and `principal`. The `hash` is the policy's whole hash, as the
+  report's `policies` list gives it; the message shows its first twelve characters.
+- **On the record** a flow rule is part of its policy's text, which the journal and the
+  ledger already hold, so a replay, an execution, and a resumption are held to it again.
+  A path a rule excepts is resolved as the run starts, with the clearances' paths.
+
+Nothing is refused before the run: whether labeled data reaches a sink is known at the
+sink. `wyrd audit` says beforehand what each rule bears on:
+
+```text
+$ wyrd audit examples/labels.wy --grant fs.read=examples/data --grant fs.write=out --clear internal=fs:out --policy examples/flows.wyp
+…
+policies
+  NoPiiToModels (a736bf074f35)
+    deny flow {pii} to model
+      does not apply here
+      `pii` is named by no field, bound, declassification, or `--label` here
+      under the grants given, nothing lets the entry point send where it covers
+  InternalStaysHome (260b8b7bd352)
+    deny flow {internal} to fs except ["fs:out/reports"]
+      held at each sink it covers: data carrying a label it denies is not sent
+      fs:out: denied, but for fs:out/reports
+      the checker sees `{internal}` arrive at Fs.write in main 37:5: a run that sends it where the rule denies is refused (W7006)
+  …
+labels (§11.3): what is declared, and where the checker sees it go
+  …
+    internal   declared on Site.name
+               seen arriving at Fs.write in main
+               fs:out: cleared (`--clear internal=fs:out`)
+               fs:out: denied by policy `InternalStaysHome` (`deny flow {internal} to fs except ["fs:out/reports"]`), but for fs:out/reports: elsewhere there no clearance lets it go (W7006)
+```
+
+- **How each rule bears**: it refuses flows; it refuses them when its `when` holds (said
+  where no run is named to judge it by); or it does not apply, because the entry point
+  can reach no sink it covers or its `when` leaves out the run's principal.
+- **A label it names that nothing declares**, which is most likely a misspelling.
+- **Each place the grants allow** that it covers: denied, denied but for what it
+  excepts, not comparable as written, or let go.
+- **Each call where the checker sees a label it denies arrive.** That rests on declared
+  labels, with the limits [above](#bounds-what-a-signature-says-of-labels).
+- **In the labels section**, each place says which rules deny the label there, and no
+  `--clear` flag is offered for a place a policy denies whole.
+
+In `--json`, a flow rule's entry in `policies` has a `flow` object (`labels`, `to`,
+`except`, `applies`, `undeclared`, `seen`, `places`), and a place in `labels.by_label`
+has `denied_by` where a rule denies the label there. Both are present only where there is
+a flow rule. `wyrd policy --json` lists a flow rule with the kind `deny-flow` and its
+`flow` parts.
+
+What it is not: static (`wyrd check --policy` says nothing of flows); a rule that can
+name one place to deny and allow the rest; a rule about who declassified a value, since
+a rule sees only the labels the data carries at the sink; or held where values carry no
+labels (compiled code, a process's session, the component).
 
 ### Asking a model
 
@@ -1285,6 +1407,8 @@ under the grants given
 - **Labels**, where the module declares any or `--label` / `--clear` name one: what is
   declared, the sinks the entry point reaches, and how each label stands at each place
   the grants allow ([above](#bounds-what-a-signature-says-of-labels)).
+- **Flow rules**, where a policy has any: what each bears on, and which deny a label at
+  which place ([above](#flow-rules-where-labeled-data-may-not-go)).
 
 It exits 1 when the module does not check, or when the run named would be refused, so a
 deployment can be gated on it.

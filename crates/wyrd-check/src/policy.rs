@@ -1,13 +1,16 @@
 //! Policy (M29, ADR-0034, §11.4): rules a run is held to, stated once by whoever deploys
 //! the code, in a file of its own beside the grants.
 //!
-//! A policy file holds named policies, each a list of rules of three kinds:
+//! A policy file holds named policies, each a list of rules of four kinds:
 //!
 //! - `deny effect <effect> [when <condition>]`: the run may not perform the effect while
 //!   the condition holds;
 //! - `require <condition> [when <condition>]`: the run's grants and principal meet the
 //!   condition, when the second holds;
-//! - `deny admit when <condition>`: an admission is refused when it holds.
+//! - `deny admit when <condition>`: an admission is refused when it holds;
+//! - `deny flow [{labels}] [to <sink>] [except [<places>]] [when <condition>]`: data
+//!   carrying one of the labels may not be sent to a sink of that kind, but for the
+//!   places excepted, while the condition holds (M34, ADR-0043; the `flow` module).
 //!
 //! A condition compares one of [`FACTS`], a fixed table, with a literal, so whether a
 //! policy holds is decidable by construction (§2.2). This module reads and checks
@@ -23,6 +26,10 @@ use wyrd_syntax::{lex, ContentHash, Span, Token, TokenKind};
 
 use crate::names::closest;
 use crate::prelude;
+
+mod flow;
+
+pub use flow::{FlowRefusal, FlowRule, HeldFlow};
 
 /// What a policy's hash is taken over, before its canonical text: the version of the
 /// rule language the hash was made under.
@@ -276,6 +283,8 @@ pub enum What {
     Require(Condition),
     /// `deny admit`: an admission is refused.
     DenyAdmit,
+    /// `deny flow`: data carrying a label may not be sent to a sink (M34).
+    DenyFlow(FlowRule),
 }
 
 /// A condition over facts.
@@ -517,8 +526,13 @@ impl Parser<'_> {
             } else if self.at_word("admit") {
                 self.bump();
                 What::DenyAdmit
+            } else if self.at_word("flow") {
+                self.bump();
+                What::DenyFlow(self.flow()?)
             } else {
-                self.malformed("`deny` is followed by `effect <effect>` or `admit when …`");
+                self.malformed(
+                    "`deny` is followed by `effect <effect>`, `flow …`, or `admit when …`",
+                );
                 return None;
             }
         } else if self.at_word("require") {
@@ -732,8 +746,8 @@ fn billionths(written: &str) -> Option<u128> {
 
 // --- Checking ------------------------------------------------------------------
 
-/// What a rule may ask about: run facts for `deny effect` and `require`, admission facts
-/// for `deny admit`.
+/// What a rule may ask about: run facts for `deny effect`, `require`, and `deny flow`,
+/// admission facts for `deny admit`.
 fn check_rule(rule: &Rule, out: &mut Vec<Diagnostic>) {
     let known = match &rule.what {
         What::DenyEffect(effect) => {
@@ -755,6 +769,8 @@ fn check_rule(rule: &Rule, out: &mut Vec<Diagnostic>) {
             Known::Run
         }
         What::DenyAdmit => Known::Admission,
+        // Its labels, its kind of sink, and its places are checked as they are read.
+        What::DenyFlow(_) => Known::Run,
     };
     if let Some(when) = &rule.when {
         check_condition(when, known, out);
@@ -1019,6 +1035,7 @@ pub fn rule_text(rule: &Rule) -> String {
         What::DenyEffect(effect) => format!("deny effect {}", effect.text),
         What::Require(condition) => format!("require {}", condition_text(condition, 0)),
         What::DenyAdmit => "deny admit".to_string(),
+        What::DenyFlow(flow) => flow.text(),
     };
     if let Some(when) = &rule.when {
         let _ = write!(text, " when {}", condition_text(when, 0));
@@ -1467,6 +1484,16 @@ impl Policies {
                         }
                     }
                     (What::DenyAdmit, _) => Bears::ForAdmissions,
+                    (What::DenyFlow(flow), _) if !flow.reaches(row) => Bears::DoesNotApply,
+                    (What::DenyFlow(_), None) if rule.when.is_some() => Bears::RefusesFlowsWhen,
+                    (What::DenyFlow(_), None) => Bears::RefusesFlows,
+                    (What::DenyFlow(_), Some(facts)) => {
+                        if Self::applies(rule, facts) {
+                            Bears::RefusesFlows
+                        } else {
+                            Bears::DoesNotApply
+                        }
+                    }
                 };
                 Bearing {
                     policy: policy.name.text.clone(),
@@ -1508,6 +1535,12 @@ pub enum Bears {
     HeldAgainstGrants,
     /// A `deny admit`: for `wyrd admit`, not a run.
     ForAdmissions,
+    /// A `deny flow` whose kind of sink the entry point can send to, outright or as its
+    /// `when` holds for the run: held at each sink, for data carrying a label it denies.
+    RefusesFlows,
+    /// A `deny flow` whose kind of sink the entry point can send to, and whose `when`
+    /// depends on the run.
+    RefusesFlowsWhen,
     /// A rule that does not reach this entry point, or whose `when` does not hold.
     DoesNotApply,
 }
@@ -1525,6 +1558,13 @@ impl Bears {
             Bears::NotMet => "not met by the grants given: the run would be refused",
             Bears::HeldAgainstGrants => "held against the grants a run is given",
             Bears::ForAdmissions => "held at an admission (`wyrd admit`), not a run",
+            Bears::RefusesFlows => {
+                "held at each sink it covers: data carrying a label it denies is not sent"
+            }
+            Bears::RefusesFlowsWhen => {
+                "held at each sink it covers when its condition holds: data carrying a label \
+                 it denies is not sent"
+            }
             Bears::DoesNotApply => "does not apply here",
         }
     }

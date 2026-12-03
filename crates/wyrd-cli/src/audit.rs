@@ -5,7 +5,9 @@
 //!
 //! Where the module declares labels, or a `--label` or `--clear` names one, it also
 //! says what is declared of them and where they can go (M33, ADR-0042): see
-//! [`crate::reach`].
+//! [`crate::reach`]. For each flow rule of the policies given, it says what the rule
+//! covers, where it denies, and what the checker sees arrive there (M34, ADR-0043): see
+//! [`crate::flows`].
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -83,6 +85,8 @@ struct Findings<'a> {
     report: Report,
     run: Option<Judged<'a>>,
     bearing: Vec<Bearing>,
+    /// What each flow rule among them covers, denies, and excepts (M34).
+    flows: Vec<crate::flows::FlowAudit>,
     /// What is declared of labels and where they can go, where anything is.
     labels: Option<crate::reach::LabelAudit>,
 }
@@ -269,13 +273,20 @@ impl<'a> Findings<'a> {
         let bearing = audit
             .policies
             .map_or_else(Vec::new, |policies| policies.bearing(&row, facts.as_ref()));
-        let labels = crate::reach::LabelAudit::of(
-            module,
-            &reached,
-            &row,
-            audit.run.map(|(grants, _)| grants),
-            audit.rules,
-        );
+        let granted = audit.run.map(|(grants, _)| grants);
+        let flows = audit.policies.map_or_else(Vec::new, |policies| {
+            crate::flows::FlowAudit::of(
+                module,
+                &reached,
+                &row,
+                granted,
+                audit.rules,
+                policies,
+                facts.as_ref(),
+            )
+        });
+        let labels =
+            crate::reach::LabelAudit::of(module, &reached, &row, granted, audit.rules, &flows);
         Some(Findings {
             row,
             row_source,
@@ -290,8 +301,26 @@ impl<'a> Findings<'a> {
             report,
             run,
             bearing,
+            flows,
             labels,
         })
+    }
+
+    /// Each rule the run is held to, as `policies` of the report lists them: how it
+    /// bears on the entry point, and for a flow rule, what it covers (M34). An entry
+    /// for any other rule is what it was.
+    fn policies_json(&self, source: &str) -> Vec<Value> {
+        self.bearing
+            .iter()
+            .enumerate()
+            .map(|(position, bearing)| {
+                let mut entry = json!(bearing);
+                if let Some(flow) = self.flows.iter().find(|flow| flow.position == position) {
+                    entry["flow"] = flow.json(source);
+                }
+                entry
+            })
+            .collect()
     }
 
     fn json(&self, audit: &Audit, checked: &Checked, log: &Log) -> Value {
@@ -348,7 +377,7 @@ impl<'a> Findings<'a> {
             "reach": reach,
             "obligations": crate::verify::report_json(audit.path, audit.source, &self.report),
             "run": run,
-            "policies": self.bearing,
+            "policies": self.policies_json(audit.source),
             "not_yet": NOT_YET,
             "store": { "head": log.head(), "entries": log.len() },
         });
@@ -369,7 +398,7 @@ impl<'a> Findings<'a> {
         self.reach_text(&mut out, audit, checked, log);
         self.held_text(&mut out, audit);
         self.run_text(&mut out);
-        self.policies_text(&mut out);
+        self.policies_text(&mut out, audit.source);
         if let Some(labels) = &self.labels {
             labels.text(&mut out, audit.source);
         }
@@ -548,18 +577,21 @@ impl<'a> Findings<'a> {
         let _ = writeln!(out, "  → {verdict}");
     }
 
-    fn policies_text(&self, out: &mut String) {
+    fn policies_text(&self, out: &mut String, source: &str) {
         if self.bearing.is_empty() {
             return;
         }
         let _ = writeln!(out, "\npolicies");
         let mut last = "";
-        for rule in &self.bearing {
+        for (position, rule) in self.bearing.iter().enumerate() {
             if rule.policy != last {
                 let _ = writeln!(out, "  {} ({})", rule.policy, &rule.hash[..12]);
                 last = &rule.policy;
             }
             let _ = writeln!(out, "    {}\n      {}", rule.rule, rule.bears.describe());
+            if let Some(flow) = self.flows.iter().find(|flow| flow.position == position) {
+                flow.text(out, source);
+            }
         }
     }
 }

@@ -250,7 +250,7 @@ is never the same as a double, nor a boolean as a number.
 <!-- table: fields event.provenance -->
 | Field | Type | Written | Meaning |
 |---|---|---|---|
-| `operation` | `string` | always | What the program did: a capability operation (`Fs.read`), an ambient one (`env.get`), or `grant` while the runtime resolved a grant |
+| `operation` | `string` | always | What the program did: a capability operation (`Fs.read`), an ambient one (`env.get`), `grant` while the runtime resolved a grant, or `labels` while it resolved a path that a label, a clearance, or a policy's flow rule names |
 | `target` | `string` | always | What the program named: a path or URL as written, a variable's name |
 | `authority` | `list of string` | always | The capability's derivation, from the operator's grant down; empty for an ambient operation |
 | `principal` | `string` | when not empty | Who it was done as: the acting principal's chain |

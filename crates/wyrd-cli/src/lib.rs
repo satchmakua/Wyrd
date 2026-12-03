@@ -41,6 +41,7 @@ mod audit;
 mod component;
 mod durable;
 mod evidence;
+mod flows;
 mod journal;
 mod ledger;
 mod lsp;
@@ -2853,6 +2854,12 @@ fn failure_report(
                 "end_column": to.col,
             })
         });
+        if let Some(denied) = &err.denied {
+            // A flow a policy's rule denies (M34): what was being sent where, and the rule.
+            // No flag lets it go, so its one repair, where there is one, is the edit that
+            // declassifies at the sink.
+            facts.insert("denied".into(), serde_json::json!(denied));
+        }
         if let Some(flow) = &err.flow {
             // A refused flow's first repair is the operator's flag. Its second, where the
             // code at the sink holds a `Declassify` that covers it, is the edit that

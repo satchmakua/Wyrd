@@ -2899,10 +2899,186 @@ Before M32 came the four milestones of
   - Not a flow rule (M34), and not noninterference: a branch taken on labeled data
     carries no label.
 
-- [ ] **M34 — Flows in policy.** M29's rules gain `deny flow`, over the labels data
-  carries and the sink it is given to (§11.4's `NoPrivateDataToRemoteModels`), held at
-  every sink beside the clearances and recorded with the run's policies. `wyrd audit`
-  shows what each flow rule bears on.
+- [x] **M34 — Flows in policy** (§11.4; 2026-12-02).
+  - **The rule.** A policy has a fourth kind of rule: `deny flow [{label, …}] [to fs |
+    net | model] [except ["<place>", …]] [when <condition>]`, as in `deny flow {pii} to
+    model`. It denies data that carries any of the labels it names, on it or anywhere
+    inside it. A rule that names no label denies every label, and data that carries none
+    is no flow. It covers one kind of sink (a file written, a request made, a model
+    called), or all three where it names none. A place it excepts is written as a
+    `--clear` flag writes one, and its `when` is a condition over the run's facts, as on
+    every rule.
+  - **Its identity.** The canonical form writes the labels and the places in order, once
+    each, and leaves out a clause that says nothing. A policy is still the hash of
+    `wyrd.policy.v0` and its canonical text, so a policy with no flow rule has the hash
+    it had. What does not read is refused (`W7001`), with the edit that makes it read
+    wherever only one reading is plain.
+  - **Where it is held.** At every operation that sends data out of a run (`Fs.write`,
+    every `Net` operation and each redirect, `Model.complete`, `Model.extract`), before
+    the clearances are asked, and for the principal acting: the run's own, or an `as`
+    block's. A path a rule excepts is resolved as the run starts, as a clearance's is,
+    so an exception is held to where a file really is.
+  - **An exception is not a clearance.** Where a rule lets a label go, the label still
+    needs its `--clear` to go there. So a flow rule only refuses: a run under one sends
+    at most what the same run sends without it.
+  - **The refusal, `W7006`,** names the operation, the labels denied, the place, the
+    policy and its hash, the principal, and the rule, and says that no clearance lets
+    the data go there. Its repair, where the code at the sink holds a `Declassify` that
+    covers the labels, is the edit that declassifies there, with the reason left as a
+    hole. Otherwise it carries none: the remedies left are a change to the code or to
+    the policy, which no edit can choose between, and the message says so. The edit is
+    not offered where a policy denies `declassify` to the principal acting, and from
+    now on that holds for `W8001` too. The refusal ends the run, and an actor's
+    supervisor does not retry it. With `--json` the report has a `denied` object.
+  - **On the record.** A flow rule is part of its policy's text, which a journal and a
+    ledger already hold, so nothing in the format changed, and a replay, an execution,
+    and a resumption are held to the rule again. A run held to no flow rule records byte
+    for byte as it did.
+  - **`wyrd audit`** says how each flow rule bears on the entry point: it refuses flows,
+    it refuses them when its condition holds, or it does not apply. Beneath a rule it
+    lists each label the rule names that nothing declares, each place the grants let a
+    sink it covers send to with how the rule stands there (denied, denied but for the
+    part excepted, not comparable as written, or let go), and each call where the
+    checker sees a declared label the rule denies arrive. In the section on labels,
+    each place says which rules deny the label there, and no `--clear` flag is offered
+    for a place a policy denies whole. `wyrd policy` lists a flow rule with the kind
+    `deny-flow` and its parts.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/flows.rs`, 11):
+    - A write cleared for all of `out` is refused where the policy lets the label go
+      only beneath `out/reports` (`W7006`, exit 1). The report's `denied` names the
+      operation, the label, the place, the policy by the hash the report's own
+      `policies` gives, the rule, and the principal. There is no flag and no repair,
+      what carried no label was written, and the note was not. Beneath the excepted
+      directory it is written, and a path that leaves that directory through `..` is
+      refused.
+    - A recorded run resolves the excepted path as it starts, once, also where a
+      clearance names the same path, and it replays to the same interactions. Under a
+      rule that excepts no path, the record names the paths it named before.
+    - Excepted and not cleared, the write is refused for want of the clearance
+      (`W8001`), with the flag. Where the rule denies, no flag is offered. A rule over
+      a label the data does not carry, or for another kind of sink, refuses nothing.
+    - Against a stand-in server on a loopback port: a post to the excepted host goes,
+      and so does a model call under a rule for requests. A redirect is denied at the
+      host it leads to, which the run had cleared, and that request is never made. A
+      rule that names no label refuses every labeled request and model call, and what
+      carries no label is sent.
+    - A rule `when principal.kind == "agent"` lets a person's write go and refuses the
+      same write inside `as scribe { … }`, naming the agent. The journal holds the
+      policy with the rule and verifies, a replay is held to it again, and a preview
+      stops at the same write having performed nothing.
+    - Where the code holds a `Declassify` that covers the label, the refusal's one
+      repair is the edit that declassifies at the sink, in text and in `--json`.
+      Applied, the program checks and the run stops at the hole for the reason. With a
+      reason written, what is sent carries no label and the rule lets it go.
+    - An agent denied the write is offered that edit where the scope it runs in holds
+      the capability, and is offered none once a policy denies it `declassify` as well.
+    - `wyrd policy --json` gives each flow rule the kind `deny-flow` and its parts. The
+      same rules written in canonical form have the same hash. A rule that does not read
+      is refused with its repair, and no run starts under it.
+    - `wyrd audit --json` gives each rule's bearing and its `flow`: the labels nothing
+      declares, whether it applies to the run's principal, the places and how each
+      stands, and the calls the checker sees. Each label's places say which rule denies
+      it there. No flag is offered where the policy denies the whole place, and the flag
+      is offered where nothing denies. The same as text, for a person and for an agent.
+      Held to no flow rule, the audit is what it was.
+    - `examples/flows.wyp` does what its header says, on `examples/labels.wy`.
+  - The rule by itself (`crates/wyrd-check/src/policy/flow.rs`, 11): its canonical form,
+    reading back to itself, with a path written the Windows way; identity by content and
+    not by layout; eleven ways of not reading that each carry an edit, with the edit
+    applied reading clean, and eleven that say what is expected and carry none (among
+    them `unless`, a place of another kind, and an `env:` place); the labels and the
+    kinds of sink a rule covers; a rule that names no label; an excepted
+    place and no other; a `when` judged for the principal acting, where a fact not
+    stated refuses; the first rule that denies being the one named; the rule on the
+    record with its policy, reading back, and refused once changed; and how a rule
+    bears on an entry point's row. A place (`place.rs`, 2): read as a flag writes it and
+    written back the same, and each kind of sink is a capability with an operation that
+    sends.
+  - The interpreter (`crates/wyrd-eval/tests/sinks.rs`, 3 more): a flow rule is held at
+    exactly the operations the prelude lists as sinks, whatever is cleared, and at no
+    other operation; a rule for one kind of sink holds that kind alone and lets its
+    exceptions go; and a supervisor never retries a flow that a rule or a clearance
+    refused, while a behavior's own failure is still the supervisor's to answer.
+  - The audit's rules by themselves (`crates/wyrd-cli/src/flows.rs`, 3): a rule read
+    against the places granted and what the checker sees; an exception that covers a
+    place; and a `when` judged for the run's principal where one is given.
+  - Forty deliberate breaks each fail a test.
+    - In the run: a flow rule not held at a sink (ten tests fail); asked after the
+      clearances (two); denying at a place it excepts (five); let go anywhere by any
+      exception (five); a `when` judged for the run's principal and not the one acting
+      (one); a denial that names no principal (three); the report's `denied` naming the
+      policy by a shortened hash (one), and the message naming it by the whole hash
+      (one); an excepted path not resolved as the run starts (four), and a path that a
+      clearance and a rule both name resolved twice (one); the declassifying edit
+      offered though a policy denies the declassifying (one), and not offered for a flow
+      a policy denies (two); a denied flow retried by a supervisor (one); and a denied
+      flow given the code of a flow nothing cleared (ten).
+    - In the rule: a rule that names no label denying nothing (five); a rule covering
+      every kind of sink (nine); a rule refusing data that carries none of its labels
+      (five); a `when` not asked (two); the canonical form leaving out the kind of sink
+      (eleven), and keeping the places unquoted (seven); a place of another kind taken
+      (one); `unless` skipped (one); two labels, and two places, with no comma between
+      them refused with no edit (one each); what was left out written in the wrong
+      place (one); a set that was never closed given a comma (one); one place without
+      its brackets given an edit that changes nothing (one); and a rule bearing on an
+      entry point that reaches no sink it covers (one).
+    - In the reports: the run's report leaving out what was denied (five); `wyrd policy`
+      giving a flow rule the kind of an effect rule (two), and leaving out its parts
+      (one); and the audit's JSON leaving out a rule's `flow` (two), its text saying
+      nothing beneath a rule (one), counting a rule that its `when` leaves out (two),
+      saying a rule denies a place it excepts whole (one), reading an exception
+      elsewhere as excepting the place (four), listing a rule's places whatever kind it
+      covers (three), offering the flag where a policy denies the whole place (one in
+      the JSON, one in the text), and writing `denied_by` at every place (two).
+  - No diagnostic changed for a run held to no flow rule. The sixth G1 journal replays
+    (622 interactions), the recorded WyrdBench run replays through gatecheck with no
+    divergence, the flagship's transcript is as it was, and the journal's conformance
+    corpus is unchanged.
+  - `cargo test --all`: 912 passed, 0 failed, 8 ignored; clippy clean (host and
+    wasm32); fmt clean; `cargo doc` clean. No Python changed.
+
+  **How it is built** ([ADR-0043](docs/adr/0043-flows-in-policy.md)):
+  - `wyrd-check`: `place.rs` (`Place` and `Sink`: a place is read by one piece of code,
+    for a `--label`, a `--clear`, and a rule's exception); `policy/flow.rs` (`FlowRule`,
+    its reading and canonical text, and `Policies::refuse_flow`, `flows`, `flow_paths`,
+    and `denies_flows`); `policy.rs` (`What::DenyFlow`, and the bearings
+    `Bears::RefusesFlows` and `RefusesFlowsWhen`).
+  - `wyrd-syntax`: `diagnostic.rs` (`codes::POLICY_REFUSES_FLOW`).
+  - `wyrd-eval`: `lib.rs` (`within_flows`, which `flow` asks before the clearances;
+    `hold_labels`, which resolves a rule's excepted paths with the clearances';
+    `or_declassified`, which offers the edit only where no policy denies it);
+    `labels.rs` (`Held::at`, `Here::sink`); `value.rs` (`EvalError::FlowDenied`,
+    `FlowDenial`); `outcome.rs` (`Failure.denied`); `actors.rs` (a denied flow is not a
+    supervisor's to answer).
+  - `wyrd-cli`: `flows.rs` (`FlowAudit`: a rule against the places granted and what the
+    checker sees); `reach.rs` (`denied_by` at each place); `audit.rs`; `policy.rs` (the
+    kind `deny-flow` and a rule's `flow`); `lib.rs` (the report's `denied`).
+  - `examples/flows.wyp`.
+
+  **What it is not:**
+  - Not noninterference. Explicit flows only, as before: a branch taken on labeled data
+    carries no label.
+  - Not held where values carry no labels: compiled code, sessions and the Python SDK,
+    and the component. A run in which nothing can carry a label asks no flow rule.
+  - Not the run's own output: what the entry point returns and what it prints are not
+    sinks, and no flow rule bears on them.
+  - Not static. Nothing is refused before a run, `wyrd check --policy` says nothing of
+    flows, and a `--clear` flag that a rule makes useless is not refused.
+  - Not about who declassified. A rule sees the labels data carries at the sink, and
+    nothing of how it came to carry them: the design's `unless declassified_by(…)` is
+    not built, and `unless` is refused.
+  - Not about one place alone. A rule denies a kind of sink and excepts places. It
+    cannot deny one host and let every other go.
+  - Not about the data or the place in its `when`: a condition reads the run's facts
+    and the principal acting. The design's `where .locality == Remote` is not built: an
+    exception names the models that are let go.
+  - Not an order on labels: a rule names labels, and denies data that carries any of
+    them. It cannot ask for all of them.
+  - Not exact in the audit. Places are compared as written, and what the checker sees
+    arrive is what a program declares, with every limit M33 states.
+  - Not signed (M36), and a labeled payload is still in the journal in the clear (M35).
 
 - [ ] **M35 — Keyed hashes and erasure.** The ledger refers to a labeled payload by a
   keyed hash, so the hash of a short value cannot be reversed by trying (§13.4). The

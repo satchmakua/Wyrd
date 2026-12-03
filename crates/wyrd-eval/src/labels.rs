@@ -331,71 +331,9 @@ pub fn treats(receiver: &Value, name: &str) -> Treats {
 
 // --- Where data comes from and goes ------------------------------------------------
 
-/// A place a `--label` names as a source or a `--clear` as where data may go: `fs:out`,
-/// `net:api.github.com`, `model:anthropic/claude-opus-5-5`, `env:TOKEN`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Place {
-    /// A file, or a directory and what is beneath it, by its real path.
-    Fs(String),
-    /// A host, exactly.
-    Net(String),
-    /// A model, `provider/id`.
-    Model(String),
-    /// An environment variable, by name: a source only.
-    Env(String),
-}
-
-impl Place {
-    /// Read a place as a flag writes it.
-    ///
-    /// # Errors
-    ///
-    /// When it names no kind of place, or an empty one.
-    pub fn parse(text: &str) -> Result<Place, String> {
-        let Some((kind, rest)) = text.split_once(':') else {
-            return Err(format!(
-                "`{text}` is not a place: write `fs:<path>`, `net:<host>`, \
-                 `model:<provider>/<id>`, or `env:<NAME>`"
-            ));
-        };
-        let rest = rest.trim();
-        if rest.is_empty() {
-            return Err(format!("`{text}` names no {kind}"));
-        }
-        match kind.trim() {
-            "fs" => Ok(Place::Fs(rest.to_string())),
-            "net" => {
-                if rest.contains(['/', ':', '@', ' ']) {
-                    return Err(format!(
-                        "`{rest}` is not a host: `net:` takes a host alone, like \
-                         `net:api.github.com`"
-                    ));
-                }
-                Ok(Place::Net(rest.to_ascii_lowercase()))
-            }
-            "model" if rest.contains('/') => Ok(Place::Model(rest.to_string())),
-            "model" => Err(format!(
-                "`{rest}` is not a model: one is written provider/id, like \
-                 `model:anthropic/claude-opus-5-5`"
-            )),
-            "env" => Ok(Place::Env(rest.to_string())),
-            other => Err(format!(
-                "`{other}` is not a kind of place: it is `fs`, `net`, `model`, or `env`"
-            )),
-        }
-    }
-
-    /// The place as a flag writes it.
-    #[must_use]
-    pub fn written(&self) -> String {
-        match self {
-            Place::Fs(path) => format!("fs:{path}"),
-            Place::Net(host) => format!("net:{host}"),
-            Place::Model(id) => format!("model:{id}"),
-            Place::Env(name) => format!("env:{name}"),
-        }
-    }
-}
+/// A place a `--label` names as a source or a `--clear` as where data may go. The
+/// checker reads places too, in a flow rule's `except` (M34), so the type is its.
+pub use wyrd_check::place::Place;
 
 /// Whether `text` can be a label: a name, as a program writes one.
 #[must_use]
@@ -538,6 +476,21 @@ pub enum Here<'p> {
     Env(&'p str),
 }
 
+impl Here<'_> {
+    /// The kind of sink it is, where data can be sent to it: the environment is a
+    /// source only.
+    #[must_use]
+    pub fn sink(self) -> Option<wyrd_check::place::Sink> {
+        use wyrd_check::place::Sink;
+        match self {
+            Here::Fs(_) => Some(Sink::Fs),
+            Here::Net(_) => Some(Sink::Net),
+            Here::Model(_) => Some(Sink::Model),
+            Here::Env(_) => None,
+        }
+    }
+}
+
 /// The operator's rules as a run holds them, each `fs:` place resolved to where it
 /// really is, so a link cannot lead a write out of a cleared directory.
 #[derive(Clone, Debug, Default)]
@@ -553,7 +506,11 @@ impl Held {
         Held { rules, roots }
     }
 
-    fn at(&self, place: &Place, here: Here<'_>) -> bool {
+    /// Whether `here` is at `place`: a real path at or beneath where the place's path
+    /// really is, a host whatever its case, a model or a variable by its name. A
+    /// clearance, a source, and a flow rule's exception (M34) are all held this way.
+    #[must_use]
+    pub fn at(&self, place: &Place, here: Here<'_>) -> bool {
         match (place, here) {
             (Place::Fs(path), Here::Fs(real)) => self
                 .roots

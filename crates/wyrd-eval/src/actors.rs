@@ -158,6 +158,7 @@ fn supervised(error: &EvalError) -> bool {
             | EvalError::EffectOutsideRow { .. }
             | EvalError::PolicyRefused(_)
             | EvalError::FlowRefused(_)
+            | EvalError::FlowDenied(_)
             | EvalError::DeclassifyRefused(_)
             | EvalError::Halted(_)
     )

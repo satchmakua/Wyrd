@@ -70,7 +70,7 @@ pub use host::{
     dollars, Citation, Declassification, Evidence, Host, HttpRequest, HttpResponse, ModelAnswer,
     ModelCall, NoWorld, Price, Provenance,
 };
-pub use outcome::{Failure, Finished, NarrowsNothing, Outcome};
+pub use outcome::{Denied, Failure, Finished, NarrowsNothing, Outcome};
 pub use value::{EvalError, EvalResult, Key, RuntimeError, Value};
 
 /// The default budget of evaluation steps for a run.
@@ -122,7 +122,8 @@ pub struct RunConfig {
     /// effects, so what the run does in the world — and records — is the same either way.
     pub compile: Option<Compile>,
     /// The policies the run is held to (M29, ADR-0034): every effect it performs is
-    /// checked against their `deny effect` rules, for the principal acting then. `None`
+    /// checked against their `deny effect` rules, and everything labeled it sends
+    /// against their `deny flow` rules (M34), for the principal acting then. `None`
     /// holds it to none.
     pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
     /// The operator's labels and clearances (M31, ADR-0036): what each source answers is
@@ -2392,23 +2393,41 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Resolve where each path the operator's labels and clearances name really is, so
-    /// they are held to real paths, as grants are (M31). Nothing is resolved for a run
-    /// whose values cannot carry labels.
+    /// they are held to real paths, as grants are (M31), and with them each path a
+    /// policy's flow rule excepts (M34). Nothing is resolved for a run whose values
+    /// cannot carry labels.
     fn hold_labels(&mut self, span: Span) -> Result<(), Flow> {
-        let Some(rules) = self.config.labels.clone() else {
-            return Ok(());
-        };
         if !self.labels_on {
             return Ok(());
         }
+        let policies = self.config.policies.clone();
+        let excepted = policies
+            .as_ref()
+            .map(|held| held.flow_paths())
+            .unwrap_or_default();
+        if self.config.labels.is_none() && excepted.is_empty() {
+            return Ok(());
+        }
+        let rules = self.config.labels.clone().unwrap_or_default();
+        let named = rules.paths();
+        // In order, once each: a run no flow rule excepts a path for resolves what it
+        // did before there were flow rules, so its record is the same.
+        let mut paths: Vec<&str> = named.iter().chain(&excepted).copied().collect();
+        paths.sort_unstable();
+        paths.dedup();
         let mut roots = Vec::new();
-        for path in rules.paths() {
+        for path in paths {
             self.tell("labels", path, None, span)?;
             let resolved = self.host.fs_resolve(path);
             self.halt_check(span)?;
             let real = resolved.map_err(|why| {
+                let whose = if named.contains(&path) {
+                    "a label or a clearance names"
+                } else {
+                    "a policy's flow rule excepts"
+                };
                 other(
-                    format!("the path `{path}` a label or a clearance names cannot be used: {why}"),
+                    format!("the path `{path}` {whose} cannot be used: {why}"),
                     span,
                 )
             })?;
@@ -2473,7 +2492,8 @@ impl<'a> Interpreter<'a> {
 
     /// Hold what an operation sends to the clearances for where it goes (M31): each
     /// label it carries has to be cleared for `here`, or the run stops before anything
-    /// is sent. `place` is where that is, as a `--clear` names it.
+    /// is sent. `place` is where that is, as a `--clear` names it. A policy's flow rules
+    /// are asked first (M34): what one denies, no clearance lets go.
     fn flow(
         &self,
         operation: &str,
@@ -2482,6 +2502,7 @@ impl<'a> Interpreter<'a> {
         sent: &labels::Labels,
         span: Span,
     ) -> Result<(), Flow> {
+        self.within_flows(operation, here, place, sent, span)?;
         let labels = self.held.uncleared(sent, here);
         if labels.is_empty() {
             return Ok(());
@@ -2491,6 +2512,49 @@ impl<'a> Interpreter<'a> {
                 operation: operation.to_string(),
                 labels,
                 place: place.to_string(),
+            })),
+            span,
+        ))
+    }
+
+    /// Stop the run if a policy's flow rule denies sending what carries `sent` to
+    /// `here`, as the principal acting now: the run's own, or an `as` block's (M34,
+    /// ADR-0043). A rule excepts a place as a clearance clears one: by the real path, the
+    /// host, or the model. It is asked before the clearances, so a refusal for want of
+    /// a clearance never offers a flag that a policy would then refuse.
+    fn within_flows(
+        &self,
+        operation: &str,
+        here: labels::Here<'_>,
+        place: &str,
+        sent: &labels::Labels,
+        span: Span,
+    ) -> Result<(), Flow> {
+        let (Some(policies), Some(granted)) = (&self.config.policies, &self.policy_facts) else {
+            return Ok(());
+        };
+        let (Some(kind), false) = (here.sink(), sent.is_empty()) else {
+            return Ok(());
+        };
+        if !policies.denies_flows() {
+            return Ok(());
+        }
+        let carried: Vec<&str> = sent.iter().collect();
+        let mut facts = granted.clone();
+        policy::add_acting(self.acting(), &mut facts);
+        let excepted = |place: &labels::Place| self.held.at(place, here);
+        let Some(denied) = policies.refuse_flow(&carried, kind, &excepted, &facts) else {
+            return Ok(());
+        };
+        Err(fail(
+            EvalError::FlowDenied(Box::new(value::FlowDenial {
+                operation: operation.to_string(),
+                labels: denied.labels,
+                place: place.to_string(),
+                policy: denied.refusal.policy,
+                hash: denied.refusal.hash,
+                rule: denied.refusal.rule,
+                principal: self.acting().to_string(),
             })),
             span,
         ))
@@ -2708,19 +2772,26 @@ impl<'a> Interpreter<'a> {
     /// the first argument carrying a label nothing clears, declassified there to the
     /// labels that are cleared, with a hole where the reason goes. The reason is the
     /// author's to give, and a run that reaches the hole stops.
+    ///
+    /// For a flow a policy's rule denies (M34, ADR-0043) no flag lets the data go, so
+    /// this edit is the only repair there is: the labels the rule denies, taken off the
+    /// first argument that carried one. Where a policy denies declassifying to the
+    /// principal acting, the edit would only be refused in its turn, and none is offered.
     fn or_declassified(
         &self,
         failure: RuntimeError,
         args: &'a [Arg],
         carried: &[labels::Labels],
     ) -> RuntimeError {
-        let EvalError::FlowRefused(refusal) = &failure.error else {
-            return failure;
+        let stopped: &[String] = match &failure.error {
+            EvalError::FlowRefused(refusal) => &refusal.labels,
+            EvalError::FlowDenied(denial) => &denial.labels,
+            _ => return failure,
         };
-        if failure.repair.is_some() {
+        if failure.repair.is_some() || self.within_policy("declassify", failure.span).is_err() {
             return failure;
         }
-        let refused = |label: &str| refusal.labels.iter().any(|named| named == label);
+        let refused = |label: &str| stopped.iter().any(|named| named == label);
         let Some((arg, labels)) = args
             .iter()
             .zip(carried)

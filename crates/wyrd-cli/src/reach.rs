@@ -10,20 +10,27 @@
 //! what a run holds: it refuses a label at a place no `--clear` covers. An audit reads
 //! no path, so it compares places as they are written, and says so where that cannot
 //! settle it: a run resolves each to where it really is.
+//!
+//! A policy's flow rules are a third (M34, ADR-0043): what no clearance lets go. Where
+//! one denies a label at a place, the place says so, and offers no flag: see
+//! [`crate::flows`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{json, Value};
+use wyrd_check::place::Sink;
 use wyrd_check::{prelude, LabelSurvey, SinkSite};
 use wyrd_eval::labels::{Place, Rule, Rules};
 use wyrd_eval::{Grants, NetGrant};
 use wyrd_syntax::ast::{Item, Module};
 use wyrd_syntax::Span;
 
+use crate::flows::{Denies, FlowAudit};
+
 /// A place the grants let a sink send to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     /// Files at or beneath a path granted for writing.
     Fs(String),
     /// A granted host.
@@ -36,7 +43,7 @@ enum Target {
 
 impl Target {
     /// The place as `--clear` writes one. Every host is `net:*`, which no flag takes.
-    fn written(&self) -> String {
+    pub(crate) fn written(&self) -> String {
         match self {
             Target::Fs(path) => format!("fs:{path}"),
             Target::Net(host) => format!("net:{host}"),
@@ -53,11 +60,20 @@ impl Target {
             other => format!("--clear {label}={}", other.written()),
         }
     }
+
+    /// The kind of sink that sends to it.
+    pub(crate) fn kind(&self) -> Sink {
+        match self {
+            Target::Fs(_) => Sink::Fs,
+            Target::Net(_) | Target::AnyHost => Sink::Net,
+            Target::Model(_) => Sink::Model,
+        }
+    }
 }
 
 /// How a label stands at a place, by the flags as they are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Standing {
+pub(crate) enum Standing {
     /// A `--clear` covers the whole place.
     Cleared,
     /// A `--clear` covers part of it, and the rest is not cleared.
@@ -80,11 +96,32 @@ impl Standing {
     }
 }
 
-/// One label at one place: how it stands, and the `--clear` flags that bear on it.
+/// One label at one place: how it stands, the `--clear` flags that bear on it, and the
+/// flow rules that deny it there.
 struct At {
     target: Target,
     standing: Standing,
     by: Vec<String>,
+    denied: Vec<Denial>,
+}
+
+/// A flow rule that denies a label at a place (M34): which rule, how much of the place,
+/// and the places it excepts that bear on it.
+struct Denial {
+    policy: String,
+    rule: String,
+    denies: Denies,
+    except: Vec<String>,
+}
+
+impl At {
+    /// Whether a policy denies the label in the whole of the place, so that no flag
+    /// lets it go there.
+    fn denied_whole(&self) -> bool {
+        self.denied
+            .iter()
+            .any(|denial| denial.denies == Denies::Whole)
+    }
 }
 
 /// One label: where the program declares it, what the flags say of it, and where the
@@ -134,7 +171,7 @@ fn sends(row: &BTreeSet<String>, capability: &str) -> bool {
 }
 
 /// The places the grants let a sink send to, of the kinds the row can perform.
-fn targets(grants: &Grants, row: &BTreeSet<String>) -> Vec<Target> {
+pub(crate) fn targets(grants: &Grants, row: &BTreeSet<String>) -> Vec<Target> {
     let mut found = Vec::new();
     if sends(row, "Fs") {
         for grant in grants.fs.iter().filter(|grant| grant.write) {
@@ -163,7 +200,7 @@ fn targets(grants: &Grants, row: &BTreeSet<String>) -> Vec<Target> {
 
 /// How one path lies against another, as both are written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lies {
+pub(crate) enum Lies {
     /// The second is at or beneath the first.
     Covers,
     /// The first is beneath the second.
@@ -229,28 +266,36 @@ fn flag(rule: &Rule) -> String {
     format!("--clear {}", rule.written())
 }
 
-/// How `label` stands at `target` under the `--clear` flags given.
-fn standing(label: &str, target: &Target, clearances: &[Rule]) -> At {
+/// How a place, as a flag or a flow rule writes it, lies against one the grants let a
+/// sink send to.
+pub(crate) fn lies_at(place: &Place, target: &Target) -> Lies {
+    match (place, target) {
+        (Place::Fs(path), Target::Fs(granted)) => lies(path, granted),
+        (Place::Net(host), Target::Net(granted)) if host.eq_ignore_ascii_case(granted) => {
+            Lies::Covers
+        }
+        // One host of all the hosts the grant allows.
+        (Place::Net(_), Target::AnyHost) => Lies::Within,
+        (Place::Model(id), Target::Model(granted)) if id == granted => Lies::Covers,
+        _ => Lies::Apart,
+    }
+}
+
+/// How a place stands under what lies over it, each with the words that name it: covered
+/// whole by one, else in part, else by one written another way, else by none; and the
+/// ones that say so. A clearance covers a place this way, and so does a flow rule's
+/// exception.
+pub(crate) fn stands(lying: impl Iterator<Item = (Lies, String)>) -> (Standing, Vec<String>) {
     let (mut whole, mut part, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
-    for rule in clearances.iter().filter(|rule| &*rule.label == label) {
-        let lies = match (&rule.place, target) {
-            (Place::Fs(path), Target::Fs(granted)) => lies(path, granted),
-            (Place::Net(host), Target::Net(granted)) if host.eq_ignore_ascii_case(granted) => {
-                Lies::Covers
-            }
-            // One host of all the hosts the grant allows.
-            (Place::Net(_), Target::AnyHost) => Lies::Within,
-            (Place::Model(id), Target::Model(granted)) if id == granted => Lies::Covers,
-            _ => Lies::Apart,
-        };
+    for (lies, named) in lying {
         match lies {
-            Lies::Covers => whole.push(flag(rule)),
-            Lies::Within => part.push(flag(rule)),
-            Lies::Unknown => unknown.push(flag(rule)),
+            Lies::Covers => whole.push(named),
+            Lies::Within => part.push(named),
+            Lies::Unknown => unknown.push(named),
             Lies::Apart => {}
         }
     }
-    let (standing, by) = if !whole.is_empty() {
+    if !whole.is_empty() {
         (Standing::Cleared, whole)
     } else if !part.is_empty() {
         (Standing::InPart, part)
@@ -258,11 +303,22 @@ fn standing(label: &str, target: &Target, clearances: &[Rule]) -> At {
         (Standing::Unresolved, unknown)
     } else {
         (Standing::NotCleared, Vec::new())
-    };
+    }
+}
+
+/// How `label` stands at `target` under the `--clear` flags given.
+fn standing(label: &str, target: &Target, clearances: &[Rule]) -> At {
+    let (standing, by) = stands(
+        clearances
+            .iter()
+            .filter(|rule| &*rule.label == label)
+            .map(|rule| (lies_at(&rule.place, target), flag(rule))),
+    );
     At {
         target: target.clone(),
         standing,
         by,
+        denied: Vec::new(),
     }
 }
 
@@ -284,7 +340,7 @@ fn bound_name(definition: &str, parameter: Option<&str>) -> String {
 
 /// A call that sends data out, as the `labels` object names one: where it is, and what
 /// it is a call of.
-fn sink_json(sink: &SinkSite, source: &str) -> Value {
+pub(crate) fn sink_json(sink: &SinkSite, source: &str) -> Value {
     let at = sink.span.locate(source);
     json!({
         "definition": sink.definition,
@@ -296,7 +352,7 @@ fn sink_json(sink: &SinkSite, source: &str) -> Value {
 }
 
 /// `{a, b}`, as a program writes a set of labels.
-fn set(labels: &[String]) -> String {
+pub(crate) fn set(labels: &[String]) -> String {
     format!("{{{}}}", labels.join(", "))
 }
 
@@ -310,6 +366,7 @@ impl LabelAudit {
         row: &BTreeSet<String>,
         grants: Option<&Grants>,
         rules: Option<&Rules>,
+        flows: &[FlowAudit],
     ) -> Option<LabelAudit> {
         let mut survey = wyrd_check::label_survey(module);
         let flagged = rules.is_some_and(|rules| !rules.is_empty());
@@ -333,7 +390,24 @@ impl LabelAudit {
         let targets = grants.map(|grants| targets(grants, row));
         let none = Rules::default();
         let rules = rules.unwrap_or(&none);
-        let reach = Self::reach(&survey, grants, targets.as_deref(), rules);
+        let mut reach = Self::reach(&survey, grants, targets.as_deref(), rules);
+        // The flow rules that deny each label at each place (M34): none, with no policy.
+        for reach in &mut reach {
+            for at in &mut reach.places {
+                at.denied = flows
+                    .iter()
+                    .filter_map(|flow| {
+                        let (denies, except) = flow.denies(&reach.label, &at.target)?;
+                        Some(Denial {
+                            policy: flow.policy().to_string(),
+                            rule: flow.rule().to_string(),
+                            denies,
+                            except: except.to_vec(),
+                        })
+                    })
+                    .collect();
+            }
+        }
         Some(LabelAudit {
             survey,
             targets,
@@ -434,14 +508,34 @@ impl LabelAudit {
                     .places
                     .iter()
                     .map(|at| {
-                        let flag = (at.standing != Standing::Cleared)
+                        // No flag is offered where a policy denies the label: none would
+                        // let it go.
+                        let flag = (at.standing != Standing::Cleared && !at.denied_whole())
                             .then(|| at.target.clearing(&reach.label));
-                        json!({
+                        let mut place = json!({
                             "place": at.target.written(),
                             "cleared": at.standing.key(),
                             "by": at.by,
                             "flag": flag,
-                        })
+                        });
+                        // There only where a flow rule denies the label at the place, so
+                        // the audit of a run held to none is what it was.
+                        if !at.denied.is_empty() {
+                            place["denied_by"] = at
+                                .denied
+                                .iter()
+                                .map(|denial| {
+                                    json!({
+                                        "policy": denial.policy,
+                                        "rule": denial.rule,
+                                        "denied": denial.denies.key(),
+                                        "except": denial.except,
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                                .into();
+                        }
+                        place
                     })
                     .collect();
                 json!({
@@ -703,13 +797,39 @@ impl LabelAudit {
                     "{place}: {by} is written another way, so only a run, which resolves \
                      both, can say"
                 ),
+                // No flag is offered where a policy denies it: none would let it go.
+                Standing::NotCleared if at.denied_whole() => format!("{place}: not cleared"),
                 Standing::NotCleared => format!(
                     "{place}: not cleared, so a run refuses it there (W8001); `{clearing}` \
                      clears it"
                 ),
             });
+            lines.extend(at.denied.iter().map(|denial| denial.line(&place)));
         }
         lines
+    }
+}
+
+impl Denial {
+    /// What an audit says of a label a flow rule denies at `place`.
+    fn line(&self, place: &str) -> String {
+        let named = format!("policy `{}` (`{}`)", self.policy, self.rule);
+        let except = self.except.join(", ");
+        match self.denies {
+            Denies::Whole => format!(
+                "{place}: denied by {named}: no clearance lets it go there, and a run refuses \
+                 it (W7006)"
+            ),
+            Denies::InPart => format!(
+                "{place}: denied by {named}, but for {except}: elsewhere there no clearance \
+                 lets it go (W7006)"
+            ),
+            Denies::Unresolved => format!(
+                "{place}: {named} excepts {except}, written another way, so only a run, which \
+                 resolves both, can say whether it denies it there"
+            ),
+            Denies::Nowhere => format!("{place}: let go by {named}, which excepts {except}"),
+        }
     }
 }
 

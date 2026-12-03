@@ -46,6 +46,7 @@ pub mod imports;
 mod names;
 pub use names::closest;
 pub mod obligations;
+pub mod place;
 pub mod policy;
 pub use obligations::{Class, Held};
 pub mod prelude;

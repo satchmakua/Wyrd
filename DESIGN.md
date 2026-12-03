@@ -703,6 +703,20 @@ for adversarial review (§20.3). The ones that bear on early building:
   refuses, operation by operation. `wyrd-cli/src/reach.rs` is the
   audit's part: the checker's survey, the places the grants allow, and how each label
   stands at each under the `--clear` flags, compared as written.
+- **A flow rule is policy's word on labels, held where the clearances are**
+  ([ADR-0043](docs/adr/0043-flows-in-policy.md), §11.4). `deny flow` is a fourth kind of
+  rule in the same files: the labels it denies, the kind of sink it covers, and the
+  places it excepts. `wyrd-check/src/policy/flow.rs` reads it, writes its canonical form,
+  and decides it. Where a sink is (a real path, a host, a model) is the run's to say, so
+  deciding takes that as a question it asks (`Policies::refuse_flow`). The interpreter
+  asks the flow rules inside `flow`, before the clearances (`within_flows`), for the
+  principal acting, so a refusal for want of a clearance never offers a flag that a
+  policy would then refuse. An exception is not a clearance, so a flow rule can only
+  refuse, as every policy rule can. A place is read by one piece of code
+  (`wyrd-check/src/place.rs`) for a `--label`, a `--clear`, and an exception. Nothing new
+  is on the record: the rule is in its policy's canonical text, which a journal's header
+  already holds. `wyrd-cli/src/flows.rs` is the audit's part: each rule against the
+  places the grants allow and the sinks the checker's survey lists.
 - **The audit renders what exists; the gate holds what ships**
   ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1, §17). `wyrd audit`
   (`wyrd-cli/src/audit.rs`) puts the checker's row of an entry point, the capabilities

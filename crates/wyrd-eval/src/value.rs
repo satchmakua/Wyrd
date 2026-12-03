@@ -567,16 +567,62 @@ impl FlowRefusal {
     }
 
     fn labels_written(&self) -> String {
-        let names: Vec<String> = self.labels.iter().map(|l| format!("`{l}`")).collect();
-        names.join(", ")
+        labels_written(&self.labels)
     }
 
     fn them(&self) -> &'static str {
-        if self.labels.len() == 1 {
-            "it"
-        } else {
-            "them"
-        }
+        them(&self.labels)
+    }
+}
+
+/// Labels as a failure names them: `` `internal`, `pii` ``.
+fn labels_written(labels: &[String]) -> String {
+    let names: Vec<String> = labels.iter().map(|l| format!("`{l}`")).collect();
+    names.join(", ")
+}
+
+/// The word for data carrying `labels`, by how many there are.
+fn them(labels: &[String]) -> &'static str {
+    if labels.len() == 1 {
+        "it"
+    } else {
+        "them"
+    }
+}
+
+/// What a policy's flow rule stopped a run from sending, where, and to whom (M34):
+/// boxed in [`EvalError`], which every failure carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlowDenial {
+    /// The operation: `Fs.write`, `Net.post`, `Model.complete`.
+    pub operation: String,
+    /// The labels the rule denies, of those the data carried, in order.
+    pub labels: Vec<String>,
+    /// Where the data would have gone, as a clearance names it: `net:example.com`.
+    pub place: String,
+    /// The policy's name.
+    pub policy: String,
+    /// The policy's hash, whole, as the run's list of policies gives it: a report's
+    /// reader finds the policy by it. The message shows its first twelve characters.
+    pub hash: String,
+    /// The rule, in canonical form.
+    pub rule: String,
+    /// The principal acting.
+    pub principal: String,
+}
+
+impl FlowDenial {
+    fn labels_written(&self) -> String {
+        labels_written(&self.labels)
+    }
+
+    /// The policy's hash as a message shows it: its first twelve characters.
+    fn short(&self) -> &str {
+        self.hash.get(..12).unwrap_or(&self.hash)
+    }
+
+    fn them(&self) -> &'static str {
+        them(&self.labels)
     }
 }
 
@@ -638,6 +684,19 @@ pub enum EvalError {
         .0.operation, .0.labels_written(), .0.place, .0.them()
     )]
     FlowRefused(Box<FlowRefusal>),
+    /// Data a run was about to send out of it carries a label a policy's flow rule
+    /// denies to where it would go, for the principal acting (M34, ADR-0043). It is held
+    /// before the clearances, so no `--clear` lets it go. The repair, where the code at
+    /// the sink holds a `Declassify` that covers the labels, is the edit that takes them
+    /// off there; otherwise the remedy is a person's call, and there is none.
+    #[error(
+        "`{}` would send data labeled {} to `{}`, and policy `{}` ({}) denies that to `{}`: \
+         `{}`; no clearance lets {} go there, and the remedy is a declassification, or a \
+         change to the code or to the policy",
+        .0.operation, .0.labels_written(), .0.place, .0.policy, .0.short(), .0.principal,
+        .0.rule, .0.them()
+    )]
+    FlowDenied(Box<FlowDenial>),
     /// A declassification the run would not make, whatever the capability covers (M32,
     /// ADR-0041): its reason is not text, is empty, or carries a label, or the labels it
     /// keeps are not a list of names. Nothing was declassified.
@@ -935,6 +994,7 @@ impl EvalError {
             EvalError::Hole { .. } => codes::REACHED_HOLE,
             EvalError::PolicyRefused(_) => codes::POLICY_REFUSES_EFFECT,
             EvalError::FlowRefused(_) => codes::FLOW_REFUSED,
+            EvalError::FlowDenied(_) => codes::POLICY_REFUSES_FLOW,
             EvalError::DeclassifyRefused(_) => codes::DECLASSIFY_REFUSED,
             EvalError::Unbound(_)
             | EvalError::UnhandledEffect(_)

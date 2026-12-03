@@ -3,9 +3,16 @@
 //! reports the calls of them a module makes (M33, ADR-0042). This holds the list to
 //! what a run does: given labeled data, every operation of a prelude capability is
 //! refused if the list has it, and carried out if it does not.
+//!
+//! A policy's flow rules are held at the same operations (M34, ADR-0043), before the
+//! clearances: what a rule denies is refused there whatever was cleared, and nowhere
+//! else.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use wyrd_check::place::Sink;
+use wyrd_check::policy::Policies;
 use wyrd_check::prelude;
 use wyrd_eval::{
     run_in_world, Declassification, Grants, Host, HttpRequest, HttpResponse, ModelAnswer,
@@ -143,13 +150,30 @@ const CALLS: &[(&str, &str, &str, &str)] = &[
 
 const GRANTS: [&str; 3] = ["fs=.", "net=api.example", "model=anthropic/claude-opus-5-5"];
 
+/// The label cleared for each place a call in [`CALLS`] sends to.
+const CLEARS: [&str; 3] = [
+    "s=fs:out",
+    "s=net:api.example",
+    "s=model:anthropic/claude-opus-5-5",
+];
+
 /// Run one call with nothing cleared: the code the run stopped with, if it stopped, and
 /// how many times the host was asked to do anything.
 fn run(text: &str, call: &str) -> (Option<&'static str>, usize) {
+    run_held(text, call, &[], None)
+}
+
+/// Run one call under these clearances and this policy file.
+fn run_held(
+    text: &str,
+    call: &str,
+    clears: &[&str],
+    policy: Option<&str>,
+) -> (Option<&'static str>, usize) {
     let source = format!(
         "module m\n\nstruct Secret {{ text: Str @ {{s}} }}\n\n\
          fn main(fs: Fs, net: Net, model: Model) -> Str \
-         uses {{ io.fs.read, io.fs.write, io.net, io.model }} {{\n    \
+         uses {{ io.fs.read, io.fs.write, io.net, io.model, spawn }} {{\n    \
          let secret = Secret {{ text: \"{text}\" }}\n    {call}\n    \"done\"\n}}\n"
     );
     let parsed = parse(&source);
@@ -160,11 +184,24 @@ fn run(text: &str, call: &str) -> (Option<&'static str>, usize) {
         "{source}\n{:#?}",
         checked.diagnostics
     );
+    let clears: Vec<String> = clears.iter().map(ToString::to_string).collect();
     let config = RunConfig {
         grants: Grants::parse(&GRANTS).expect("well-formed grants"),
         effect_bound: checked
             .effects_of("main")
             .map(|row| row.to_vec().into_iter().collect()),
+        labels: (!clears.is_empty()).then(|| {
+            Arc::new(wyrd_eval::labels::Rules::parse(&[], &clears).expect("well-formed clearances"))
+        }),
+        policies: policy.map(|text| {
+            let read = wyrd_check::policy::read(text);
+            assert!(
+                read.diagnostics.is_empty(),
+                "{text}\n{:#?}",
+                read.diagnostics
+            );
+            Arc::new(Policies::new(read.policies).expect("one policy of each name"))
+        }),
         ..RunConfig::default()
     };
     let mut host = Open::default();
@@ -188,6 +225,114 @@ fn a_run_holds_labels_at_the_operations_the_prelude_lists_and_at_no_other() {
             assert_eq!(asked, 1, "{capability}.{operation}");
         }
     }
+}
+
+#[test]
+fn a_flow_rule_is_held_at_every_sink_whatever_is_cleared_and_at_no_other_operation() {
+    for &(capability, operation, text, call) in CALLS {
+        let named = format!("{capability}.{operation}");
+        // Cleared for where it goes, every operation is carried out.
+        assert_eq!(run_held(text, call, &CLEARS, None), (None, 1), "{named}");
+        // A rule that denies the label stops each sink before the host is asked to do
+        // anything, and no clearance lets it go.
+        let denied = run_held(text, call, &CLEARS, Some("policy P { deny flow {s} }"));
+        // So does one that names no label, which denies every label.
+        let any = run_held(text, call, &CLEARS, Some("policy P { deny flow }"));
+        if prelude::is_sink(capability, operation) {
+            assert_eq!(denied, (Some("W7006"), 0), "{named}");
+            assert_eq!(any, (Some("W7006"), 0), "{named}");
+        } else {
+            assert_eq!(denied, (None, 1), "{named}");
+            assert_eq!(any, (None, 1), "{named}");
+        }
+        // A rule over a label the data does not carry refuses nothing.
+        let other = run_held(text, call, &CLEARS, Some("policy P { deny flow {other} }"));
+        assert_eq!(other, (None, 1), "{named}");
+        // With nothing cleared, the policy still speaks first: its refusal offers no
+        // flag, where the clearances' would offer one the policy then refuses.
+        let first = run_held(text, call, &[], Some("policy P { deny flow {s} }"));
+        if prelude::is_sink(capability, operation) {
+            assert_eq!(first, (Some("W7006"), 0), "{named}");
+        }
+    }
+}
+
+#[test]
+fn a_flow_rule_covers_the_kind_of_sink_it_names_and_lets_its_exceptions_go() {
+    let sinks = CALLS
+        .iter()
+        .filter(|(capability, operation, _, _)| prelude::is_sink(capability, operation));
+    for &(capability, operation, text, call) in sinks {
+        let named = format!("{capability}.{operation}");
+        for kind in Sink::ALL {
+            let rule = format!("policy P {{ deny flow {{s}} to {} }}", kind.word());
+            let expected = if kind.capability() == capability {
+                (Some("W7006"), 0)
+            } else {
+                (None, 1)
+            };
+            assert_eq!(
+                run_held(text, call, &CLEARS, Some(&rule)),
+                expected,
+                "{named} under `{rule}`"
+            );
+        }
+        // Where the call sends, as a clearance and an exception both name it.
+        let here = CLEARS
+            .iter()
+            .filter_map(|clear| clear.strip_prefix("s="))
+            .find(|place| place.starts_with(&capability.to_lowercase()))
+            .expect("a place for each kind of sink");
+        let excepted = format!("policy P {{ deny flow {{s}} except [\"{here}\"] }}");
+        assert_eq!(
+            run_held(text, call, &CLEARS, Some(&excepted)),
+            (None, 1),
+            "{named} under `{excepted}`"
+        );
+        // An exception is not a clearance: the rule lets it go, and the label still has
+        // to be cleared.
+        assert_eq!(
+            run_held(text, call, &[], Some(&excepted)),
+            (Some("W8001"), 0),
+            "{named} under `{excepted}`, nothing cleared"
+        );
+        let elsewhere = "policy P { deny flow {s} except \
+                         [\"fs:elsewhere\", \"net:other.example\", \"model:anthropic/other\"] }";
+        assert_eq!(
+            run_held(text, call, &CLEARS, Some(elsewhere)),
+            (Some("W7006"), 0),
+            "{named} under `{elsewhere}`"
+        );
+    }
+}
+
+#[test]
+fn a_supervisor_never_retries_what_a_flow_rule_or_a_clearance_refused() {
+    // An actor does this with the labeled text it is sent, under a supervisor that
+    // restarts it five times.
+    let actor = |behavior: &str| {
+        format!(
+            "let writer = Actor.spawn(\"writer\", fn(n, text) {{\n        {behavior}\n        \
+             n + 1\n    }}, 0, Supervisor.restart(5))\n    \
+             Actor.send(writer, secret.text)\n    Actor.run()"
+        )
+    };
+    let write = actor("fs.write(\"out/a.txt\", text).unwrap()");
+    // Cleared, and held to no rule, it writes.
+    assert_eq!(run_held("words", &write, &CLEARS, None), (None, 1));
+    // What a flow rule denies ends the run there: it is no failure of the behavior's
+    // own, and a restart would only be refused again.
+    let rule = "policy P { deny flow {s} to fs }";
+    assert_eq!(
+        run_held("words", &write, &CLEARS, Some(rule)),
+        (Some("W7006"), 0)
+    );
+    // So does a refusal for want of a clearance.
+    assert_eq!(run_held("words", &write, &[], None), (Some("W8001"), 0));
+    // A failure of the behavior's own is its supervisor's to answer: the actor is
+    // restarted, and the run goes on.
+    let fails = actor("100 / n");
+    assert_eq!(run_held("words", &fails, &CLEARS, Some(rule)), (None, 0));
 }
 
 #[test]

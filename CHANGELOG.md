@@ -7,8 +7,8 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M33 of the
-[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first three milestones of
+built with them. It is everything through milestone M34 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first four milestones of
 Phase 4, and the four of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
@@ -88,6 +88,22 @@ is in an [ADR](docs/adr).
   and `W8003` (a reason or a set of labels the run will not take). The journal format
   gains the operation `declassify`; `RootCaps` gains the field `declassify` (M32,
   ADR-0041).
+- **Flow rules in policy.** A policy gains a fourth kind of rule: `deny flow [{labels}]
+  [to fs | net | model] [except ["<place>", …]] [when <condition>]`, as in `deny flow
+  {pii} to model`. A run asks the flow rules at every operation that sends data out,
+  before the clearances and for the principal acting, so data carrying a label a rule
+  denies is refused whatever was cleared (`W7006`, new). An exception is not a clearance,
+  so a policy still only refuses. The repair, where the code at the sink holds a
+  `Declassify` that covers the labels, is the edit that declassifies there; no flag is
+  offered, since none helps, and the edit is no longer offered (for `W8001` either) where
+  a policy denies `declassify` to the principal acting. In `--json` the refusal has a
+  `denied` object. The rule is in its policy's canonical text, so the journal and the
+  ledger hold it and a replay is held to it; the journal format is unchanged. A path a
+  rule excepts is resolved as the run starts, with the clearances' paths.
+  `wyrd.policy.v0` gains the rule kind `deny-flow` and a rule's `flow` parts. A rule that
+  does not read is refused (`W7001`), with the edit that makes it read wherever only one
+  reading is plain. A policy with no flow rule has the hash it had, and a run held to
+  none records as before (M34, ADR-0043).
 - **Preview and execute.** A preview makes a run's observations and only lists its
   acts. An execution makes exactly those acts, or stops before the first that differs
   (M17, ADR-0013).
@@ -142,7 +158,15 @@ labels (fields, bounds, declassifications), the calls that send data out of the 
 how each label stands at each place the grants allow: cleared, cleared in part, not
 comparable as written, or not cleared, with the flag that would clear it. That is the
 `labels` object of `wyrd.audit.v0`, present only where there is something to say; it
-never changes the audit's verdict (M33, ADR-0042).
+never changes the audit's verdict (M33, ADR-0042). Under a policy with flow rules it says
+what each bears on: the labels it names that nothing declares, how it stands at each
+place the grants allow (denied, denied but for what it excepts, not comparable as
+written, or let go), and each call where the checker sees a label it denies arrive. Each
+place in the labels section names the rules that deny the label there, and no `--clear`
+is offered for a place a policy denies whole. In `wyrd.audit.v0` that is a `flow` object
+on a flow rule's entry in `policies`, `denied_by` on a place, and the bearings
+`refuses-flows` and `refuses-flows-when`, each present only with a flow rule (M34,
+ADR-0043).
 
 `wyrd lsp` serves an editor over the Language Server Protocol: `check`'s diagnostics as
 the code changes, each repair as a quick fix, formatting, an outline, and hover, which

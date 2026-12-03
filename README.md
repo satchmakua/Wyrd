@@ -80,7 +80,10 @@ CI holds it to.
   parameter accepts and a result gives (`text: Str @ {}`). Where a label the program
   declares passes a bound, the checker says so as advice, with the repair, and rejects
   nothing; `wyrd audit` lists what a module declares of labels and where the flags given
-  let each one go ([ADR-0042](docs/adr/0042-labels-at-declared-boundaries.md)).
+  let each one go ([ADR-0042](docs/adr/0042-labels-at-declared-boundaries.md)). A policy
+  can say where a label never goes, whatever a run clears: `deny flow {pii} to model`
+  refuses personal data to every model, at the call, for every run held to the file
+  ([ADR-0043](docs/adr/0043-flows-in-policy.md)).
 - **Written down.** Every `wyrd run` writes a ledger unless told not to: what ran, and
   each interaction by what it touched and the hash of what passed. `--record` writes a
   journal that replays offline. `wyrd why` says what produced an output. `--preview`
@@ -178,8 +181,9 @@ from Phase 2, wait until something needs them. Phase 3 (Assurance) brought the
 obligation report, exhaustiveness, property tests, the ledger on every run, policy, and
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
 values carry labels, held where data leaves a run (M31); a label comes off only by a
-declassification the operator granted, journaled with its reason (M32); and a signature
-can bound the labels it accepts and gives, which the checker follows as advice (M33).
+declassification the operator granted, journaled with its reason (M32); a signature
+can bound the labels it accepts and gives, which the checker follows as advice (M33); and
+a policy can deny a label to a kind of sink across runs, whatever a run clears (M34).
 [Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) is done: the
 Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). A session cites other
 tools' evidence, such as a Kinescope bundle or a gatecheck report, by hash, and `wyrd
@@ -188,7 +192,8 @@ gatecheck suite on models from three providers and one local model, judged by G1
 code and recorded so they replay offline (M31.7; [the results](bench/gatecheck/README.md)).
 The journal format is written down ([docs/spec/journal.md](docs/spec/journal.md)), with a
 conformance corpus and a second verifier in the Python SDK, in the standard library alone,
-that checks a journal without trusting Weft (M31.8). Next is flows in policy (M34).
+that checks a journal without trusting Weft (M31.8). Next is keyed hashes and erasure
+(M35).
 Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.

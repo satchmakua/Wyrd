@@ -60,6 +60,30 @@ pub struct Failure {
     /// `--clear` flags that would let it go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Flow>,
+    /// For a flow a policy's rule denied (M34): what was being sent where, to whom, and
+    /// the policy and rule that denied it. No flag lets it go. Boxed, so that a failure
+    /// stays near the size of a run that finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied: Option<Box<Denied>>,
+}
+
+/// What a policy's flow rule stopped a run from sending, and where (M34).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Denied {
+    /// The operation: `Fs.write`, `Net.post`, `Model.complete`.
+    pub operation: String,
+    /// The labels the rule denies, of those the data carried.
+    pub labels: Vec<String>,
+    /// Where it would have gone, as a clearance names it.
+    pub place: String,
+    /// The policy's name.
+    pub policy: String,
+    /// The policy's hash, whole, as the run's list of policies gives it.
+    pub hash: String,
+    /// The rule, in canonical form.
+    pub rule: String,
+    /// The principal acting.
+    pub principal: String,
 }
 
 /// What a run was stopped from sending, and where (M31).
@@ -126,6 +150,18 @@ impl Failure {
             }),
             _ => None,
         };
+        let denied = match &err.error {
+            EvalError::FlowDenied(denial) => Some(Box::new(Denied {
+                operation: denial.operation.clone(),
+                labels: denial.labels.clone(),
+                place: denial.place.clone(),
+                policy: denial.policy.clone(),
+                hash: denial.hash.clone(),
+                rule: denial.rule.clone(),
+                principal: denial.principal.clone(),
+            })),
+            _ => None,
+        };
         Failure {
             code: err.error.code().to_string(),
             message: err.error.to_string(),
@@ -137,6 +173,7 @@ impl Failure {
             step_limit: matches!(err.error, EvalError::StepLimit(_)),
             narrows_nothing,
             flow,
+            denied,
         }
     }
 }

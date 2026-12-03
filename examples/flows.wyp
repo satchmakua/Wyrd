@@ -1,0 +1,30 @@
+// Flow rules an operator holds runs to (M34, ADR-0043): where labeled data may not be
+// sent, whatever a run's `--clear` flags say. A flow rule bears on labeled data only, and
+// like every policy rule it can only refuse.
+//
+// From the repository's root:
+//     wyrd policy examples/flows.wyp
+//     wyrd audit examples/labels.wy --grant fs.read=examples/data --grant fs.write=out
+//         --clear internal=fs:out --policy examples/flows.wyp
+//       says what each rule bears on: `internal` is cleared for `fs:out`, and denied
+//       there but for `fs:out/reports`
+//     wyrd run examples/labels.wy --grant fs.read=examples/data --grant fs.write=out
+//         --clear internal=fs:out --policy examples/flows.wyp
+//       writes out/site-ids.txt, and is refused out/site-names.txt (W7006): the clearance
+//       lets `internal` go anywhere beneath out, and the policy only beneath out/reports
+
+// Personal data is sent to no model (the design's `NoPrivateDataToRemoteModels`, §11.4).
+policy NoPiiToModels {
+    deny flow {pii} to model
+}
+
+// What is internal is written beneath out/reports and nowhere else, and goes to no host.
+policy InternalStaysHome {
+    deny flow {internal} to fs except ["fs:out/reports"]
+    deny flow {internal} to net
+}
+
+// An agent sends nothing labeled to any host but the team's own.
+policy AgentsSendHome {
+    deny flow to net except ["net:api.example.com"] when principal.kind == "agent"
+}

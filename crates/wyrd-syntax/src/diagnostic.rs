@@ -248,6 +248,12 @@ pub mod codes {
     pub const POLICY_REFUSES_EFFECT: &str = "W7004";
     /// An admission a policy refuses: nothing is written to the store.
     pub const POLICY_REFUSES_ADMISSION: &str = "W7005";
+    /// Data carrying a label that a policy's flow rule denies, about to be sent where
+    /// the rule covers, as the principal acting (M34, ADR-0043). Held at every sink,
+    /// before the clearances, so no `--clear` lets it go, and nothing is sent. The
+    /// repair, where the code at the sink holds a `Declassify` that covers the labels,
+    /// is the edit that takes them off there with a reason. Runtime.
+    pub const POLICY_REFUSES_FLOW: &str = "W7006";
 
     // --- Flow (M31, ADR-0036): met only where values carry labels ---
 

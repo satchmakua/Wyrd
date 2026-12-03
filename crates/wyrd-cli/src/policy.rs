@@ -128,6 +128,13 @@ fn held_where(rule: &policy::Rule) -> &'static str {
         }
         (policy::What::Require(_), _) => "before a run, for the run's principal",
         (policy::What::DenyAdmit, _) => "by `wyrd admit`",
+        (policy::What::DenyFlow(_), None) => {
+            "at every sink it covers, before the clearances, for data carrying a label it denies"
+        }
+        (policy::What::DenyFlow(_), Some(_)) => {
+            "at every sink it covers, before the clearances, for data carrying a label it \
+             denies, for the principal acting"
+        }
     }
 }
 
@@ -136,7 +143,22 @@ fn rule_kind(rule: &policy::Rule) -> &'static str {
         policy::What::DenyEffect(_) => "deny-effect",
         policy::What::Require(_) => "require",
         policy::What::DenyAdmit => "deny-admit",
+        policy::What::DenyFlow(_) => "deny-flow",
     }
+}
+
+/// A rule as `wyrd policy --json` lists it: its kind, its canonical text, where it is
+/// held, and for a flow rule its parts as data (M34).
+fn rule_json(rule: &policy::Rule) -> Value {
+    let mut value = json!({
+        "kind": rule_kind(rule),
+        "rule": policy::rule_text(rule),
+        "held": held_where(rule),
+    });
+    if let policy::What::DenyFlow(flow) = &rule.what {
+        value["flow"] = crate::flows::parts(flow);
+    }
+    value
 }
 
 /// `wyrd policy`: each policy in the files, in canonical form, with its hash and where
@@ -159,17 +181,7 @@ pub(crate) fn policy_report(files: &[(String, String)], json: bool) -> (String, 
         let policies: Vec<Value> = all
             .iter()
             .map(|(file, policy)| {
-                let rules: Vec<Value> = policy
-                    .rules
-                    .iter()
-                    .map(|rule| {
-                        json!({
-                            "kind": rule_kind(rule),
-                            "rule": policy::rule_text(rule),
-                            "held": held_where(rule),
-                        })
-                    })
-                    .collect();
+                let rules: Vec<Value> = policy.rules.iter().map(rule_json).collect();
                 json!({
                     "name": policy.name.text,
                     "hash": policy::hash(policy),
