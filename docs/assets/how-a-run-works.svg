@@ -1,16 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="980" height="312" viewBox="0 0 980 312" role="img" aria-label="How a run works: the checker rejects with a repair; every interaction goes through the broker, which holds it to the operator's grants and the principal; what reaches the world is written to the ledger and, when asked, the journal, which wyrd why and wyrd replay read">
 <style>
-text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; }
-.box { fill: #f6f8fa; stroke: #d0d7de; } .world { fill: #ffffff; stroke: #8c959f; stroke-dasharray: 4 3; }
-.rec { fill: #ddf4ff; stroke: #54aeff; } .line { stroke: #57606a; fill: none; stroke-width: 1.6; }
-.head { fill: #57606a; } .deny { fill: #cf222e; } .denyline { stroke: #cf222e; fill: none; stroke-width: 1.4; }
-.denyhead { fill: #cf222e; } .small { font-size: 12px; fill: #59636e; } .title { font-size: 15px; font-weight: 700; }
-.grant { fill: #1a7f37; } .grantline { stroke: #1a7f37; fill: none; stroke-width: 1.4; } .granthead { fill: #1a7f37; }
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2a2118; }
+.box { fill: #f6f1e4; stroke: #d6cab0; } .world { fill: #ffffff; stroke: #8c8471; stroke-dasharray: 4 3; }
+.rec { fill: #e4ebf6; stroke: #2c4a78; } .line { stroke: #6b6352; fill: none; stroke-width: 1.6; }
+.head { fill: #6b6352; } .deny { fill: #b0412c; } .denyline { stroke: #b0412c; fill: none; stroke-width: 1.4; }
+.denyhead { fill: #b0412c; } .small { font-size: 12px; fill: #6b6352; }
+.title { font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif; font-size: 15px; font-weight: 700; }
+.grant { fill: #4a7a2e; } .grantline { stroke: #4a7a2e; fill: none; stroke-width: 1.4; } .granthead { fill: #4a7a2e; }
 @media (prefers-color-scheme: dark) {
-  text { fill: #e6edf3; } .box { fill: #161b22; stroke: #30363d; } .world { fill: #0d1117; stroke: #6e7681; }
-  .rec { fill: #0c2d6b; stroke: #1f6feb; } .line { stroke: #8b949e; } .head { fill: #8b949e; }
-  .deny { fill: #ff7b72; } .denyline { stroke: #ff7b72; } .denyhead { fill: #ff7b72; } .small { fill: #9198a1; }
-  .grant { fill: #3fb950; } .grantline { stroke: #3fb950; } .granthead { fill: #3fb950; }
+  text { fill: #efe6cf; } .box { fill: #172a48; stroke: #2c4a78; } .world { fill: #121f36; stroke: #6f8fbf; }
+  .rec { fill: #1d3560; stroke: #6f8fbf; } .line { stroke: #b9b09a; } .head { fill: #b9b09a; }
+  .deny { fill: #e07a5f; } .denyline { stroke: #e07a5f; } .denyhead { fill: #e07a5f; }
+  .small { fill: #b9b09a; }
+  .grant { fill: #7fa864; } .grantline { stroke: #7fa864; } .granthead { fill: #7fa864; }
 }
 </style>
 <defs>

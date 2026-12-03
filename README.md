@@ -1,10 +1,15 @@
-# Wyrd + Weft
+<h1 align="center">
+  <img src="docs/assets/banner.png" width="880" alt="Wyrd + Weft. Wyrd is the language machines write and humans trust; Weft is the loom it runs on. A hobby project, built for fun and to learn.">
+</h1>
 
-> Wyrd is the language machines write and humans trust; Weft is the loom it runs on.
+<p align="center">
+  <a href="https://github.com/satchmakua/Wyrd/actions/workflows/ci.yml"><img src="https://github.com/satchmakua/Wyrd/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2c4a78" alt="License: Apache-2.0"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.96-c8513a" alt="Rust 1.96"></a>
+</p>
 
-[![CI](https://github.com/satchmakua/Wyrd/actions/workflows/ci.yml/badge.svg)](https://github.com/satchmakua/Wyrd/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Rust 1.96](https://img.shields.io/badge/rust-1.96-orange)](rust-toolchain.toml)
+> **Just for fun and learning.** Wyrd is a hobby project, not production software, and no
+> new milestones are planned.
 
 **Wyrd** is a programming language for code that models write and people have to trust.
 What a function can attempt is in its type. What a run may actually do is bounded by
@@ -45,6 +50,10 @@ CI holds it to.
 - **A durable run survives being killed.** Killed anywhere, it resumes from its journal to
   the same result, and a step costs 1.7 to 2.4 ms on one machine's disk
   ([ADR-0023](docs/adr/0023-durable-runs.md)).
+
+<p align="center">
+  <img src="docs/assets/g1.png" width="880" alt="G1, measured six times with one model, cold, one run each. Of the same twelve authoring tasks, right in the first round: 1, 0, 0, 3, 4, 4; within three rounds: 8, 9, 12, 11, 11, 10; within five: 10, 12, 12, 12, 12, 11. Repair tasks right in the first round: 35 of 38, 47 of 49, 69 of 69, 78 of 78, 82 of 82, 87 of 87.">
+</p>
 
 ## How it works
 
@@ -95,6 +104,10 @@ CI holds it to.
   destroyed it, when, and under what authority. The record still verifies, and what was
   sealed in it is not read again
   ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)).
+
+<p align="center">
+  <img src="docs/assets/audit.png" width="880" alt="wyrd audit on examples/labels.wy, under two grants, a clearance, and a policy file, before anything runs: the most it may do (uses io.fs.read and io.fs.write); that a run of it would start under the grants given; the policy InternalStaysHome denying the label internal to fs:out, so a run that writes it there is refused (W7006); and the label declared on the field Site.name.">
+</p>
 
 ## Try it
 
@@ -148,6 +161,10 @@ operator granted one, and hands `load` a copy that can only read. Each function'
 row (`uses { … }`) says what it may perform, and the checker holds it to that. Code that
 models write in the habits of other languages, such as `let mut`, `xs[i]`, `|x| x * 2`,
 or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-taste-of-the-language)).
+
+<p align="center">
+  <img src="docs/assets/repairs.png" width="880" alt="wyrd check on a program written in the habits of other languages: nine diagnostics, each W0104 with a machine-applicable repair. let mut becomes var; 0..=xs.len() - 1 becomes range(0, xs.len() - 1 + 1); xs[i] becomes xs.get(i).unwrap(); |x| x * 2 becomes fn(x) { x * 2 }; Map::new() becomes Map.new(); and four semicolons are removed.">
+</p>
 
 ## What it is not
 
@@ -206,8 +223,9 @@ gatecheck suite on models from three providers and one local model, judged by G1
 code and recorded so they replay offline (M31.7; [the results](bench/gatecheck/README.md)).
 The journal format is written down ([docs/spec/journal.md](docs/spec/journal.md)), with a
 conformance corpus and a second verifier in the Python SDK, in the standard library alone,
-that checks a journal without trusting Weft (M31.8). No milestone after M35 is
-scheduled: signed journals (M36) and Phase 4's gate (M37) are in the roadmap, not built.
+that checks a journal without trusting Weft (M31.8). Wyrd is a hobby project, built for
+fun and to learn, and no milestone after M35 is scheduled: signed journals (M36) and
+Phase 4's gate (M37) are in the roadmap, not built.
 Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.

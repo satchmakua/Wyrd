@@ -1,4 +1,4 @@
-"""Render the images the README shows, from the repository's own records.
+"""Render the SVG images the README shows, from the repository's own records.
 
     python -I scripts/render_assets.py
 
@@ -10,15 +10,18 @@ writes, under docs/assets/:
   of spaces narrowed, and a heads placeholder (`<journal>`, `<store>`, `<dir>`) is
   shown as `…`. It fails if a line it shows is no longer in the transcript.
 - how-a-run-works.svg: the path every interaction takes, in light and dark.
-- social-preview.png: the image GitHub shows for a link to the repository
-  (1280×640), when Pillow and the fonts are present.
 
-Standard library only, except Pillow for the PNG.
+The PNGs beside them are typeset from real output in the same colours, and this script
+does not write them: banner.png and social-preview.png (the image GitHub shows for a
+link to the repository); repairs.png, `wyrd check` on a program written in the habits of
+other languages; audit.png, `wyrd audit examples/labels.wy` under the flags its card
+shows; and g1.png, the measurements in bench/results/README.md.
+
+Standard library only.
 """
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -28,6 +31,87 @@ TRANSCRIPT = ROOT / "examples" / "flagship" / "transcript.txt"
 
 MONO = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace'
 SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif'
+SERIF = 'Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif'
+
+# The colours are the dyes of Wyrd's world: woad, madder and weld on undyed wool. The PNGs
+# beside these images use the same ones.
+WOAD_DEEP = "#121f36"
+WOAD = "#2c4a78"
+WOAD_LIGHT = "#6f8fbf"
+WOAD_PALE = "#8fa9d1"
+WOOL = "#efe6cf"
+WOOL_TEXT = "#ddd3bb"
+WOOL_DIM = "#b9b09a"
+MADDER = "#c8513a"
+MADDER_LIGHT = "#e07a5f"
+WELD = "#d8b44a"
+GREEN = "#7fa864"
+INK = "#2a2118"
+
+# --- the woven band -----------------------------------------------------------------------
+
+# A card's edges carry a tablet-woven band: a running lozenge, one cell a square.
+BAND_COLS, BAND_ROWS = 16, 9
+BAND_COLOURS = {"Y": WELD, "R": MADDER, "W": WOOL}
+
+
+def band_cell(col: int, row: int) -> str:
+    """The thread that shows at one cell of the band's repeating tile.
+
+    Args:
+        col: The cell's column in the tile.
+        row: The cell's row in the tile.
+
+    Returns:
+        ``Y`` (weld), ``R`` (madder), ``W`` (wool), or ``.`` for the woad ground.
+    """
+    if row in (0, BAND_ROWS - 1):
+        return "Y"
+    dy = abs(row - BAND_ROWS // 2)
+    lozenge = abs(col - 7) + dy
+    if lozenge == 0:
+        return "Y"
+    if lozenge == 1:
+        return "W"
+    if lozenge <= 3:
+        return "R"
+    cross = min((col - 15) % BAND_COLS, (15 - col) % BAND_COLS)
+    if cross + dy <= 1:
+        return "W"
+    if cross == 0 and dy == 3:
+        return "Y"
+    return "."
+
+
+def band_pattern(cell: int) -> str:
+    """The band's tile as an SVG pattern, `#band`, for a fill to repeat.
+
+    Args:
+        cell: The side of one cell, in pixels.
+
+    Returns:
+        The `<pattern>` element.
+    """
+    width, height = BAND_COLS * cell, BAND_ROWS * cell
+    out = [
+        f'<pattern id="band" width="{width}" height="{height}" patternUnits="userSpaceOnUse">',
+        f'<rect width="{width}" height="{height}" fill="{WOAD}"/>',
+    ]
+    for row in range(BAND_ROWS):
+        col = 0
+        while col < BAND_COLS:
+            thread = band_cell(col, row)
+            run = 1
+            while col + run < BAND_COLS and band_cell(col + run, row) == thread:
+                run += 1
+            if thread != ".":
+                out.append(
+                    f'<rect x="{col * cell}" y="{row * cell}" width="{run * cell}" '
+                    f'height="{cell}" fill="{BAND_COLOURS[thread]}"/>'
+                )
+            col += run
+    out.append("</pattern>")
+    return "".join(out)
 
 # --- the flagship card ----------------------------------------------------------------
 
@@ -74,7 +158,9 @@ WIDTH_CHARS = 112
 CHAR_W = 7.82  # at 13px in the usual monospace fonts
 LINE_H = 19.5
 PAD_X = 22
-TOP = 46
+BAND_CELL = 2
+BAND_H = BAND_ROWS * BAND_CELL
+TOP = BAND_H + 44
 
 
 def transcript_lines() -> list[str]:
@@ -190,27 +276,30 @@ def flagship_svg() -> str:
                 rows.append(("line", shown))
             cursor += 1
     width = round(PAD_X * 2 + WIDTH_CHARS * CHAR_W)
-    height = round(TOP + 14 + sum(10 if kind == "gap" else LINE_H for kind, _ in rows) + 18)
+    height = round(
+        TOP + 14 + sum(10 if kind == "gap" else LINE_H for kind, _ in rows) + 16 + BAND_H
+    )
     out = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" '
         'aria-label="The flagship demonstration: a change rejected by grant, repaired from the '
         'diagnostic, admitted on the record, run recorded, replayed offline, and explained by wyrd why">',
         "<style>",
-        f"text {{ font-family: {MONO}; font-size: 13px; fill: #c9d1d9; white-space: pre; }}",
-        ".prompt { fill: #7ee787; font-weight: 700; } .cmd { fill: #e6edf3; font-weight: 600; }",
-        ".bad { fill: #ff7b72; font-weight: 700; } .good { fill: #7ee787; font-weight: 700; }",
-        ".repair { fill: #d2a8ff; font-weight: 700; } .note { fill: #79c0ff; }",
-        ".caption { fill: #8b949e; font-style: italic; }",
-        f".title {{ font-family: {SANS}; font-size: 12px; fill: #8b949e; }}",
+        f"text {{ font-family: {MONO}; font-size: 13px; fill: {WOOL_TEXT}; white-space: pre; }}",
+        f".prompt {{ fill: {WELD}; font-weight: 700; }} .cmd {{ fill: {WOOL}; font-weight: 600; }}",
+        f".bad {{ fill: {MADDER_LIGHT}; font-weight: 700; }} .good {{ fill: {GREEN}; font-weight: 700; }}",
+        f".repair {{ fill: {WELD}; font-weight: 700; }} .note {{ fill: {WOAD_PALE}; }}",
+        f".caption {{ fill: {WOOL_DIM}; font-style: italic; }}",
+        f".title {{ font-family: {SERIF}; font-size: 14px; font-style: italic; fill: {WOOL_DIM}; }}",
         "</style>",
-        f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="10" '
-        'fill="#0d1117" stroke="#30363d"/>',
-        f'<path d="M0.5 32 H{width - 0.5}" stroke="#30363d"/>',
-        '<circle cx="20" cy="16" r="5.5" fill="#ff5f56"/>',
-        '<circle cx="38" cy="16" r="5.5" fill="#ffbd2e"/>',
-        '<circle cx="56" cy="16" r="5.5" fill="#27c93f"/>',
-        f'<text class="title" x="{width / 2}" y="20" text-anchor="middle">'
+        f"<defs>{band_pattern(BAND_CELL)}</defs>",
+        f'<rect width="{width}" height="{height}" fill="{WOAD_DEEP}"/>',
+        f'<rect width="{width}" height="{BAND_H}" fill="url(#band)"/>',
+        # The pattern tiles from the origin of the user space it is used in, so the bottom
+        # band is drawn in a space moved down to it, and shows whole rows.
+        f'<g transform="translate(0 {height - BAND_H})">'
+        f'<rect width="{width}" height="{BAND_H}" fill="url(#band)"/></g>',
+        f'<text class="title" x="{width / 2}" y="{BAND_H + 25}" text-anchor="middle">'
         "the flagship, end to end · abridged from examples/flagship/transcript.txt</text>",
     ]
     y: float = TOP + 14
@@ -258,17 +347,20 @@ def how_svg() -> str:
         'reaches the world is written to the ledger and, when asked, the journal, which wyrd why '
         'and wyrd replay read">',
         "<style>",
-        f"text {{ font-family: {SANS}; fill: #1f2328; }}",
-        ".box { fill: #f6f8fa; stroke: #d0d7de; } .world { fill: #ffffff; stroke: #8c959f; stroke-dasharray: 4 3; }",
-        ".rec { fill: #ddf4ff; stroke: #54aeff; } .line { stroke: #57606a; fill: none; stroke-width: 1.6; }",
-        ".head { fill: #57606a; } .deny { fill: #cf222e; } .denyline { stroke: #cf222e; fill: none; stroke-width: 1.4; }",
-        ".denyhead { fill: #cf222e; } .small { font-size: 12px; fill: #59636e; } .title { font-size: 15px; font-weight: 700; }",
-        ".grant { fill: #1a7f37; } .grantline { stroke: #1a7f37; fill: none; stroke-width: 1.4; } .granthead { fill: #1a7f37; }",
+        # Light: woad, madder and weld darkened to read on a white page; dark: as on the cards.
+        f"text {{ font-family: {SANS}; fill: {INK}; }}",
+        ".box { fill: #f6f1e4; stroke: #d6cab0; } .world { fill: #ffffff; stroke: #8c8471; stroke-dasharray: 4 3; }",
+        f".rec {{ fill: #e4ebf6; stroke: {WOAD}; }} .line {{ stroke: #6b6352; fill: none; stroke-width: 1.6; }}",
+        ".head { fill: #6b6352; } .deny { fill: #b0412c; } .denyline { stroke: #b0412c; fill: none; stroke-width: 1.4; }",
+        ".denyhead { fill: #b0412c; } .small { font-size: 12px; fill: #6b6352; }",
+        f".title {{ font-family: {SERIF}; font-size: 15px; font-weight: 700; }}",
+        ".grant { fill: #4a7a2e; } .grantline { stroke: #4a7a2e; fill: none; stroke-width: 1.4; } .granthead { fill: #4a7a2e; }",
         "@media (prefers-color-scheme: dark) {",
-        "  text { fill: #e6edf3; } .box { fill: #161b22; stroke: #30363d; } .world { fill: #0d1117; stroke: #6e7681; }",
-        "  .rec { fill: #0c2d6b; stroke: #1f6feb; } .line { stroke: #8b949e; } .head { fill: #8b949e; }",
-        "  .deny { fill: #ff7b72; } .denyline { stroke: #ff7b72; } .denyhead { fill: #ff7b72; } .small { fill: #9198a1; }",
-        "  .grant { fill: #3fb950; } .grantline { stroke: #3fb950; } .granthead { fill: #3fb950; }",
+        f"  text {{ fill: {WOOL}; }} .box {{ fill: #172a48; stroke: {WOAD}; }} .world {{ fill: {WOAD_DEEP}; stroke: {WOAD_LIGHT}; }}",
+        f"  .rec {{ fill: #1d3560; stroke: {WOAD_LIGHT}; }} .line {{ stroke: {WOOL_DIM}; }} .head {{ fill: {WOOL_DIM}; }}",
+        f"  .deny {{ fill: {MADDER_LIGHT}; }} .denyline {{ stroke: {MADDER_LIGHT}; }} .denyhead {{ fill: {MADDER_LIGHT}; }}",
+        f"  .small {{ fill: {WOOL_DIM}; }}",
+        f"  .grant {{ fill: {GREEN}; }} .grantline {{ stroke: {GREEN}; }} .granthead {{ fill: {GREEN}; }}",
         "}",
         "</style>",
         "<defs>",
@@ -334,84 +426,12 @@ def how_svg() -> str:
     return "\n".join(out) + "\n"
 
 
-# --- the social preview ---------------------------------------------------------------------
-
-
-def social_png(path: Path) -> bool:
-    """Write the image GitHub shows for a link to the repository, if Pillow is installed.
-
-    A font it needs that is missing stops the script.
-
-    Args:
-        path: Where to write it.
-
-    Returns:
-        Whether it was written.
-    """
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        print("no Pillow: social-preview.png not written", file=sys.stderr)
-        return False
-    fonts = Path("C:/Windows/Fonts")
-    candidates = {
-        "bold": [fonts / "segoeuib.ttf", Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf")],
-        "sans": [fonts / "segoeui.ttf", Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")],
-        "mono": [fonts / "consola.ttf", Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")],
-    }
-
-    def font(kind: str, size: int) -> ImageFont.FreeTypeFont:
-        """The first font of a kind that is installed, at a size.
-
-        Args:
-            kind: ``bold``, ``sans``, or ``mono``.
-            size: The size, in pixels.
-
-        Returns:
-            The font.
-
-        Raises:
-            SystemExit: If no font of the kind is installed.
-        """
-        for candidate in candidates[kind]:
-            if candidate.exists():
-                return ImageFont.truetype(str(candidate), size)
-        raise SystemExit(f"no {kind} font found for the social preview")
-
-    image = Image.new("RGB", (1280, 640), "#0d1117")
-    draw = ImageDraw.Draw(image)
-    draw.text((80, 92), "Wyrd + Weft", font=font("bold", 92), fill="#e6edf3")
-    draw.text(
-        (84, 214),
-        "The language machines write and humans can trust,",
-        font=font("sans", 36),
-        fill="#9198a1",
-    )
-    draw.text((84, 260), "and the runtime that holds every run to its grants.", font=font("sans", 36), fill="#9198a1")
-    draw.rounded_rectangle((80, 352, 1200, 556), radius=14, fill="#161b22", outline="#30363d", width=2)
-    mono = font("mono", 27)
-    rows = [
-        ("error[W0207]", "#ff7b72", ": `net` is not defined"),
-        ("  repair:", "#d2a8ff", " authority arrives as a value: add `net: Net` as a parameter"),
-        ("recorded", "#79c0ff", " run.wyj: 6 interactions · replayed offline · explained by why"),
-    ]
-    for i, (lead, colour, rest) in enumerate(rows):
-        y = 382 + i * 52
-        draw.text((112, y), lead, font=mono, fill=colour)
-        width = draw.textlength(lead, font=mono)
-        draw.text((112 + width, y), rest, font=mono, fill="#c9d1d9")
-    image.save(path, optimize=True)
-    return True
-
-
 def main() -> None:
-    """Write every image under docs/assets/."""
+    """Write the SVG images under docs/assets/."""
     ASSETS.mkdir(parents=True, exist_ok=True)
     for name, text in (("flagship.svg", flagship_svg()), ("how-a-run-works.svg", how_svg())):
         (ASSETS / name).write_bytes(text.encode("utf-8"))
         print("wrote", (ASSETS / name).relative_to(ROOT))
-    if social_png(ASSETS / "social-preview.png"):
-        print("wrote", (ASSETS / "social-preview.png").relative_to(ROOT))
 
 
 if __name__ == "__main__":

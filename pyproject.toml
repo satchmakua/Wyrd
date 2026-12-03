@@ -44,11 +44,6 @@ files = [
     "bench/gatecheck/redact_bundle.py",
 ]
 
-# Pillow is optional: render_assets.py uses it only for the PNG, and skips that without it.
-[[tool.mypy.overrides]]
-module = ["PIL", "PIL.*"]
-ignore_missing_imports = true
-
 # Kinescope ships no type information; gatecheck imports it to record and replay.
 [[tool.mypy.overrides]]
 module = ["kinescope", "kinescope.*"]

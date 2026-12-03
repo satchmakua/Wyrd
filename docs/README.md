@@ -11,7 +11,7 @@ authoritative. Everything long-form lives here.
 |---|---|
 | [`guide.md`](guide.md) | The manual: how to build and run the toolchain, every command, and each part of the language and runtime, with the examples to try it on. |
 | [`authority-safety.md`](authority-safety.md) | The authority-safety theorem, on paper: what a run's interactions with the world are contained in, a proof sketch per lemma, and the code and tests behind each. |
-| [`assets/`](assets/) | The README's images, made from the repository's own records by `scripts/render_assets.py`. |
+| [`assets/`](assets/) | The README's images: the SVGs made from the repository's own records by `scripts/render_assets.py`, and the PNGs typeset from real output in the same colours. |
 
 ## The foundational design suite (source of truth)
 
