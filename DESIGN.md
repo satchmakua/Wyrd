@@ -232,7 +232,8 @@ root `Cargo.toml`; `Cargo.lock` is committed; the toolchain is pinned in
 |---|---|---|
 | Language | **Rust** (edition 2021, pinned 1.96) | Mandated (§16.2): ownership discipline, no-GC embeddable runtime, mature FFI. |
 | CLI | **clap 4** (derive) | The toolchain is an API for agents first (§16.5); derive keeps the surface declarative. |
-| Hashing | **blake3 1.x** | Content addressing (§6.2); the journal's chain and its payload references (§13.4, [ADR-0005](docs/adr/0005-journal-format.md)). Keyed hashing of payload references arrives with labels (Phase 4). |
+| Hashing | **blake3 1.x** | Content addressing (§6.2); the journal's chain and its payload references (§13.4, [ADR-0005](docs/adr/0005-journal-format.md)). Its keyed mode names a payload that carried a label, and its key derivation makes the keys that name and seal ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)). |
+| Sealing | **ring 0.17** (ChaCha20-Poly1305, random bytes), **base64**, **zeroize** | A labeled payload is encrypted in the journal under a key kept apart from it (§13.4). All three were already in the lock file through the HTTPS client. Only `weft-host` links the cipher: the pure crates are lent it ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)). |
 | Serialization | **serde + serde_json 1.x** | Every subcommand's `--json` face has a versioned schema (§16.5). |
 | Errors | **thiserror 2** (libs), **anyhow 1** (CLI) | Structured library errors; ergonomic top-level handling. |
 | HTTP | **ureq 3.5** with **rustls** and bundled roots | Blocking, to match direct mode (§9.6); no system OpenSSL, so builds are the same on every platform. Used only by `weft-host`, one request at a time ([ADR-0004](docs/adr/0004-host-boundary-and-http-client.md)). |
@@ -407,7 +408,7 @@ The load-bearing data structures, all rooted in content addressing:
   re-derived is recorded (§13.2): the seed and virtual clock are in the header, and
   where a path points as written is recomputed
   ([ADR-0005](docs/adr/0005-journal-format.md)). The format is specified in
-  [`docs/spec/journal.md`](docs/spec/journal.md), with the 22 rules a reader checks, and a
+  [`docs/spec/journal.md`](docs/spec/journal.md), with the 28 rules a reader checks, and a
   second reader in the Python SDK is held to Weft's on a conformance corpus
   ([ADR-0040](docs/adr/0040-the-journal-format-written-down.md)). Each event also names the principal it
   was done as, and replay holds a run to it. It names, too, the calls that led to it and
@@ -426,6 +427,22 @@ The load-bearing data structures, all rooted in content addressing:
   operation that never reaches it is carried to the next that does. It reaches the disk
   before and after an act or a model call, and at the end; an act is not made unless what
   led to it is written.
+- **Sealed payloads and erasure** (`weft-journal/src/seal.rs`, `weft-host/src/seal.rs`,
+  `wyrd-cli/src/keys.rs`, §13.4;
+  [ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)) — a recorded run that has a
+  payload carrying a label to write down makes one random key, and keeps it in a file
+  apart from the record (`.wyrd/keys/<id>.key`, or beneath `--keys <dir>`) before
+  anything is sealed under it. The journal holds each such payload encrypted, in a
+  `sealed` record (ChaCha20-Poly1305, the nonce taken from the payload's name), and the
+  journal and the ledger both refer to it by a BLAKE3 hash keyed with a key derived from
+  the run's. One table, in the specification, says which side of which operation is
+  sealed, and the recorder and the reader share it. A record names its key by an id in a
+  `key` record and never holds it. A verdict takes no key, so the chain and every
+  record's form still verify once the key is gone; with the key, `journal verify` opens
+  each payload and holds it to its name. `wyrd journal shred` destroys the key file and
+  appends a `tombstone`: who destroyed it, when, under what authority, and what was
+  sealed. A replay without the key stops at the first sealed payload and says so. A run
+  that records nothing labeled makes no key, and its record is byte for byte what it was.
 - **Preview and execute** (`weft-journal`;
   [ADR-0013](docs/adr/0013-preview-and-execute.md)) — two more hosts. `Preview` passes a
   run's observations to the world and records its acts — writes, and requests other
@@ -607,7 +624,13 @@ for adversarial review (§20.3). The ones that bear on early building:
   whoever can rewrite the file can rewrite the chain, and nothing signs a journal yet
   (§13.4 wants a runtime key; journal signing is Phase 4). The file holds
   the secrets replay needs, so it is as sensitive as they are; a secret a program puts
-  in a URL, a body, or its output is recorded as ordinary text. A journal replays on
+  in a URL, a body, or its output is recorded as ordinary text. Only a payload that
+  carried a label when it was recorded is sealed
+  ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)): paths, URLs, the header,
+  label names, sizes, times, and error messages stay in the clear, and a journal recorded
+  before sealing keeps its labeled payloads in the clear. Erasure is the destruction of a
+  key file, and nothing shows that no copy of the key is left: the tombstone is the
+  operator's statement, unsigned like the rest of the record. A journal replays on
   the operating system that recorded it, and with the toolchain that recorded it: replay
   runs the program again, so a program whose computation a later interpreter answers
   differently — a harness that asks `wyrd.check` for the diagnostics it sends a model —

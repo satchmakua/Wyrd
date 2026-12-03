@@ -83,9 +83,11 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- run <file> --durable <journal>` | Run durably: record the run as `--record` does, write each act down before it is made, and sync every record to the disk, so the run can be resumed wherever it stops. A run that reaches a `durable fn` needs it (`W5001`) |
 | `cargo run --bin wyrd -- run <file> --component <wasm>` | Make the run inside Weft's WebAssembly component, under Wasmtime: every interaction crosses out to this host, the report says which component ran (by hash), what it imports, and how often the run crossed out. Build the component first (`W6001` says how) |
 | `cargo run --bin wyrd -- durable resume <journal>` | Go on with a durable run that stopped: what its journal holds is answered from it, on the code the journal pins, and the rest is made live in the same journal (`--again` sends again a request that was in flight; `--compiled`) |
-| `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence |
-| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain and every rule of its format ([docs/spec/journal.md](spec/journal.md)); exits 1 at the first record that breaks one, and `--json` names the rule. `--evidence <dir>` also hashes each file the run cited again, and exits 1 if one changed |
-| `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret |
+| `cargo run --bin wyrd -- run <file> --record <journal> --keys <dir>` | Where the run keeps its key, if it records a payload that carried a label: `<dir>/<id>.key`, in `.wyrd/keys` unless `--keys` names another directory. Such a payload is sealed in the journal and named by a keyed hash in the journal and the ledger. `replay`, `journal verify`, `journal show`, `why`, `run --execute`, and `durable resume` take `--keys <dir>` to read what was sealed |
+| `cargo run --bin wyrd -- replay <journal>` | Replay a recorded run offline; `--program <file>` replays an edited one. Exits 1 on a divergence, and where it stops at a sealed payload it has no key for |
+| `cargo run --bin wyrd -- journal verify <journal>` | Check every link of a journal's chain and every rule of its format ([docs/spec/journal.md](spec/journal.md)); exits 1 at the first record that breaks one, and `--json` names the rule. `--evidence <dir>` also hashes each file the run cited again, and exits 1 if one changed. With a sealed record's key at hand it opens every sealed payload and exits 1 if one does not open; without it the record is still checked, and the report says what was not opened |
+| `cargo run --bin wyrd -- journal show <journal>` | What a recorded run did, under which grants. Never prints a secret, or a sealed payload's text |
+| `cargo run --bin wyrd -- journal shred <journal> --as <principal> --authority <text>` | Destroy the key a record's sealed payloads are under, and append a tombstone saying who did, when, and under what authority (`wyrd.journal.shred.v0`). The record still verifies, and what was sealed is not read again. Does nothing, and says why, where there is no key to destroy |
 | `cargo run --bin wyrd -- why [<journal>] --output <file>` | Why an output is what it is: the code that ran before it and who wrote it, the authority, every observation before it, the models asked (`--event N`, `--result`; `--store`). With no journal named, from the ledgers: the run whose write the file holds now |
 | `cargo run --bin wyrd -- journal redact <journal> --drop-response-header <name> --out <copy>` | A copy fit to publish: those response headers left out, the chain linked again, the recording named. It replays as the recording does |
 | `cargo run --bin wyrd -- session` | Serve Weft to a process in any language over JSON lines (`wyrd.session.v0`): its calls brokered under `--grant`, recorded with `--record`, or replayed with `--replay`, with a T0 ledger if `--ledger <file>` names one. A process can cite another tool's file as evidence, by hash |
@@ -102,7 +104,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (882 passing) |
+| `cargo test --all` | Run the tests (956 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
 | `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
@@ -383,10 +385,11 @@ granted a `Declassify` (`W4001`). `--label` and `--clear` cannot be given with
 
 What it is not, yet: nothing static refuses a flow, so one is found when the run reaches
 the sink, or by a preview (the checker's advice at a bound,
-[below](#bounds-what-a-signature-says-of-labels), refuses nothing); and the journal
-keeps a labeled payload in the clear, which the ledger hashes unkeyed. A clearance is
+[below](#bounds-what-a-signature-says-of-labels), refuses nothing). A clearance is
 one run's. A rule about labels that holds across runs is a policy's
-[flow rule](#flow-rules-where-labeled-data-may-not-go).
+[flow rule](#flow-rules-where-labeled-data-may-not-go). A payload that carried a label
+is recorded sealed, under a key kept apart from the record
+([below](#sealed-payloads-and-erasing-them)).
 
 ### Declassifying: taking a label off
 
@@ -456,15 +459,15 @@ until someone writes why. In `--json` the edit is `declassify`, beside `repair`.
   repair is the import).
 
 Each declassification is an event of the run, in its journal and its ledger: the labels
-it took off, the labels the result carries, the reason, what was declassified (in the
-journal; by its hash in the ledger), the capability it was made under, from the
-operator's grant down, and the principal that made it.
+it took off, the labels the result carries, the reason, what was declassified (sealed
+in the journal; by its keyed hash in the ledger), the capability it was made under,
+from the operator's grant down, and the principal that made it.
 
 ```text
 $ wyrd journal show run.wyj
   …
   Declassify.declassify under #1 `Declassify` granted for internal
-     4      +1.2 ms  declassify 54 bytes (60f6dc07), taking off {internal}, leaving no label, because "a count of sites, with no name in it" → done
+     4      +1.2 ms  declassify 54 bytes (sealed, keyed:7791a8ed), taking off {internal}, leaving no label, because "a count of sites, with no name in it" → done
 ```
 
 `wyrd why` lists every declassification a run made before the output it is asked about,
@@ -867,8 +870,9 @@ with every payload named by its hash and none written:
   out/report.txt` finds the run whose write left the file as it is now, by hash, or says
   the file has changed since the newest run that wrote it.
 - **What it is not:** enough to replay, execute, or resume — `wyrd replay` refuses a
-  ledger, and names `--record`. The hash of a short payload can be found by trying
-  values (keyed hashing is Phase 4's), and a URL is kept as written.
+  ledger, and names `--record`. The hash of a short payload that carried no label can
+  be found by trying values. One that carried a label is named by a keyed hash
+  ([below](#sealed-payloads-and-erasing-them)). A URL is kept as written.
 - **When it reaches the disk:** before and after an act or a model call, and at the
   end. So no act is made unless what led to it is written, and observations in between
   cost no write of their own. A ledger that cannot be written stops the run.
@@ -894,6 +898,111 @@ workloads the ledger costs **2.8–3.9 µs** a call with no I/O underneath (a jo
 each, that is **+8.4%** (a journal +20.5%), so sub-millisecond local I/O still misses
 low single digits. HTTP over loopback was within this sitting's noise.
 
+### Sealed payloads, and erasing them
+
+A journal is append-only, and some of what a run handles has to be erasable: personal
+data, a customer's file, anything under a retention rule. Labels say which data that is,
+so a recorded run never writes a payload that carried a label in the clear (design §13.4,
+[ADR-0044](adr/0044-sealed-payloads-and-erasure.md)):
+
+- **One key for each recorded run,** 32 random bytes, made the first time the run has a
+  labeled payload to write down, and kept in a file apart from the record:
+  `.wyrd/keys/<id>.key`, or beneath `--keys <dir>`. A run that records nothing labeled
+  makes no key, and its record is what it always was.
+- **Sealed in the journal, named by a keyed hash in both records.** The journal holds the
+  payload encrypted (ChaCha20-Poly1305). The journal and the ledger refer to it by
+  `keyed:` and a hash that only the key computes, so a short value cannot be found by
+  trying values, and the same text has another name in every run.
+- **The record names its key by an id** and never holds it. Whoever has the record and
+  the key file reads everything, and whoever has lost the key file reads nothing that was
+  sealed. Keep the key directory with the care the journal gets, and apart from it:
+  `--keys <dir>` puts it on storage that deletes what it is told to.
+
+```bash
+wyrd run examples/labels.wy --grant fs.read=examples/data --grant fs.write=out \
+    --label places=fs:examples/data --clear internal=fs:out --clear places=fs:out \
+    --record run.wyj
+#   recorded run.wyj: 10 interactions, head d7667c0d…
+#   ledger .wyrd/ledger/run-1.wyl: 10 interactions
+#   sealed: what carried a label is recorded under the key fe7af6ba…, kept in .wyrd/keys/fe7af6ba….key
+wyrd journal verify run.wyj
+#   run.wyj: intact — 19 records, 10 interactions; the run finished
+#   sealed: 5 sealed payloads under the key `fe7af6ba…`; each opens with the key in `.wyrd/keys` and is what its name says
+wyrd journal verify run.wyj --keys elsewhere      # a directory that does not hold the key
+#   sealed: 5 sealed payloads under the key `fe7af6ba…`, which is not in `elsewhere`: not opened (`--keys <dir>` names the directory that holds it)
+wyrd replay run.wyj --keys elsewhere              # exit 1
+#   stopped at event 5 of run.wyj, which holds a sealed payload: it is sealed under the key `fe7af6ba…`, which is not in `elsewhere`: `--keys <dir>` names the directory that holds it
+#     the 5 interactions before it are the recorded run's; nothing after it was replayed
+```
+
+Every command that reads a record takes `--keys <dir>`, and looks in `.wyrd/keys` without
+it:
+
+- **`journal verify`** checks the chain and every record's form with or without the key.
+  With it, each sealed payload is opened and held to its name, and one that does not open
+  fails the check.
+- **`journal show`** gives a sealed payload's size and its keyed name, never its text
+  (`35 bytes (sealed, keyed:b985e93c)`), and the run's value and output only with the key.
+- **`replay`** needs the key for the whole run. Without it, it compares every interaction
+  before the first sealed payload and stops there, with exit status 1.
+- **`why`** shows a sealed result only with the key. From the ledgers, it holds a file to
+  what a run wrote by the keyed hash. Without the key it names the newest run that wrote
+  the file, and says it cannot tell whether the file is as that run left it.
+- **`run --execute` and `durable resume`** go on only with the key.
+
+A recording is strict about it. Where the key cannot be kept, the run stops at the first
+labeled payload, before it is written down and before anything is sent, and the report's
+repair is `--keys <dir>`.
+
+**Erasing.** `wyrd journal shred` destroys the key, and says so on the record:
+
+```bash
+wyrd journal shred run.wyj --as human:satchel --authority "retention policy 7"
+#   run.wyj: the key file .wyrd/keys/fe7af6ba….key was overwritten and deleted
+#   tombstone: 5 sealed payloads carrying {internal, places}, under the key `fe7af6ba…`, destroyed 2026-12-03 05:28:13 UTC by human:satchel, under: retention policy 7
+#   head b63292c1…
+#   .wyrd/ledger/run-1.wyl names the same key and does not say it was destroyed: `wyrd journal shred .wyrd/ledger/run-1.wyl` marks it
+wyrd journal verify run.wyj                       # still intact, and one record longer
+#   run.wyj: intact — 20 records, 10 interactions; the run finished
+#   sealed: 5 sealed payloads carrying {internal, places}, under the key `fe7af6ba…`, destroyed 2026-12-03 05:28:13 UTC by human:satchel, under: retention policy 7. What was sealed cannot be read again
+wyrd replay run.wyj                               # exit 1, and nothing repairs it
+#   stopped at event 5 of run.wyj, which holds a sealed payload: its key `fe7af6ba…` was destroyed 2026-12-03 05:28:13 UTC by human:satchel, under: retention policy 7. What it sealed cannot be read again
+```
+
+- **The tombstone** is the record's last line: the key's id, when it was destroyed, by
+  whom (`--as`), under what authority (`--authority`), how many payloads were sealed
+  under it, and the labels they carried. Nothing before it is rewritten, the chain covers
+  it, and both verifiers still say the record is intact.
+- **The run's other record** names the same key. `wyrd journal shred` on it writes its
+  tombstone from what was said the first time, and takes no flags.
+- **A key that comes back.** Once a tombstone says a key was destroyed, no command looks
+  for it. If a file that holds the key turns up in the key directory all the same,
+  restored from a backup, say, `journal verify` fails and names it, and `shred` destroys
+  it again.
+- **It does nothing, and says why,** where either flag is missing, the key is not in the
+  directory named, the file is broken, or the file seals nothing.
+
+**What it is not.** It is not proof that a key is gone. Overwriting and deleting a file
+does not reach a backup, a synced folder, a snapshot, or the old blocks of a filesystem
+or a device that keeps them, and whoever holds a copy of the key reads everything sealed
+under it. The tombstone is the operator's statement, unsigned like the rest of the
+record. And sealing covers the payloads that carried a label when they were recorded,
+nothing else:
+
+- Paths, URLs, hosts, and the names of environment variables stay in the clear, and so
+  does data a program writes into one.
+- So do the header (the program's source, the grants, each `--env` value as a secret
+  payload), label names, a declassification's reason, status codes, times, the size of
+  every payload, and error messages.
+- Data a program labels only after reading it from an unlabeled place was recorded
+  before it carried the label. Label the place it comes from (`--label`).
+- Values carry no labels in a session, the Python SDK, or the component, so nothing
+  recorded there is sealed.
+- A journal recorded before sealing keeps its labeled payloads in the clear, and no
+  command seals them afterwards.
+
+One key is a whole run's: no part of a run, and no one label of it, is erased by itself.
+
 ### Checking a journal without Weft
 
 The format is written down in [docs/spec/journal.md](spec/journal.md): the lines, every
@@ -916,11 +1025,13 @@ python -m weft.journal verify --json run.wyj   # weft.journal.verify.v0; exit 1 
 ```
 
 - **Held to each other.** The conformance corpus,
-  [conformance/journal/](../conformance/journal/README.md), holds 48 journals and ledgers,
+  [conformance/journal/](../conformance/journal/README.md), holds 80 journals and ledgers,
   each with the verdict it must get. The valid ones hold every kind of record, every
-  operation, and every field the specification names. The broken ones break each of its 22
-  rules: a changed byte, a dropped line, a swapped blob, an act with no intent, and a torn
-  last line among them. Both verifiers give every verdict, and the same verdict on every
+  operation, and every field the specification names, with a labeled run in both forms: as
+  one was recorded before payloads were sealed, and sealed under a test key the corpus
+  publishes. The broken ones break each of its 28 rules: a changed byte, a dropped line, a
+  swapped blob, an act with no intent, a labeled payload left in the clear beside a key,
+  and a torn last line among them. Both verifiers give every verdict, and the same verdict on every
   journal this repository publishes: the six G1 runs, the ten planner runs, and the Golem
   run.
 - **Held to the code.** A test fails when Weft writes a record kind, a field, or an
@@ -931,8 +1042,10 @@ python -m weft.journal verify --json run.wyj   # weft.journal.verify.v0; exit 1 
   12 MB, takes 13 seconds, where `wyrd journal verify` takes a quarter of one.
 - **What it checks.** The file's form: the chain, every record and its fields, their order,
   and every payload a record refers to. It does not replay the run or hash cited evidence
-  again. Neither does it make the record trustworthy: a journal is unsigned, and a rewrite
-  that computes every link again verifies, with another head.
+  again. It takes no key and opens no sealed payload: of a sealed file it says which key
+  the file names, how many payloads it refers to by a keyed name, and whether it holds a
+  tombstone. Neither does it make the record trustworthy: a journal is unsigned, and a
+  rewrite that computes every link again verifies, with another head.
 
 ### Durable runs: kill it, and resume it
 

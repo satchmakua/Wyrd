@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::chain::{Journal, Writer};
 use crate::encode::{event_blobs, is_act};
+use crate::seal::is_keyed;
 use crate::{Intent, Record, Redaction};
 
 /// What a redaction wrote.
@@ -30,6 +31,9 @@ pub struct Redacted {
     pub responses: usize,
     /// How many header lines were left out in all.
     pub headers: usize,
+    /// How many recorded responses were left as they were because their headers are
+    /// sealed (M35): what is sealed stays sealed, and is not read to be rewritten.
+    pub sealed: usize,
 }
 
 /// Write `journal` to `out`, leaving each response header named in `drop` (in any
@@ -66,8 +70,13 @@ pub fn redact<W: Write>(journal: &Journal, drop: &[String], out: W) -> io::Resul
         dropped_response_headers: dropped.clone(),
     });
     writer.write(&Record::Run(Box::new(header)))?;
+    // A journal that seals payloads names its key before the first of them (M35). The
+    // copy is sealed under the same key: it holds the same sealed payloads, as they were.
+    if let Some(id) = &journal.key {
+        writer.key(id)?;
+    }
 
-    let (mut responses, mut headers) = (0, 0);
+    let (mut responses, mut headers, mut sealed) = (0, 0, 0);
     // A durable journal keeps its intents and resumptions where they were (M22).
     let resumed_at = |at: usize| journal.resumptions.iter().filter(move |r| r.at_event == at);
     for event in &journal.events {
@@ -82,9 +91,13 @@ pub fn redact<W: Write>(journal: &Journal, drop: &[String], out: W) -> io::Resul
                 args: event.args.clone(),
             }))?;
         }
-        if let Some(left_out) = without_headers(&mut writer, journal, &mut event, &dropped)? {
-            responses += 1;
-            headers += left_out;
+        match without_headers(&mut writer, journal, &mut event, &dropped)? {
+            Left::Out(left_out) => {
+                responses += 1;
+                headers += left_out;
+            }
+            Left::Sealed => sealed += 1,
+            Left::Whole => {}
         }
         copy_blobs(&mut writer, journal, &event_blobs(&event))?;
         writer.write(&Record::Event(event))?;
@@ -96,8 +109,17 @@ pub fn redact<W: Write>(journal: &Journal, drop: &[String], out: W) -> io::Resul
         writer.write(&Record::Intent(intent.clone()))?;
     }
     if let Some(end) = &journal.end {
-        copy_blobs(&mut writer, journal, std::slice::from_ref(&end.output))?;
+        // What the run returned is a payload too, where the journal names a key.
+        let returned = end.value.as_ref().and_then(Value::as_str);
+        let returned = returned.filter(|name| journal.key.is_some() && is_keyed(name));
+        let mut refers = vec![end.output.clone()];
+        refers.extend(returned.map(str::to_string));
+        copy_blobs(&mut writer, journal, &refers)?;
         writer.write(&Record::End(end.clone()))?;
+    }
+    // A journal whose key was destroyed says so in its copy too.
+    if let Some(tombstone) = &journal.tombstone {
+        writer.write(&Record::Tombstone(tombstone.clone()))?;
     }
     writer.flush()?;
     Ok(Redacted {
@@ -106,32 +128,47 @@ pub fn redact<W: Write>(journal: &Journal, drop: &[String], out: W) -> io::Resul
         dropped,
         responses,
         headers,
+        sealed,
     })
+}
+
+/// What became of a recorded response's headers.
+enum Left {
+    /// This many header lines were left out.
+    Out(usize),
+    /// The headers are sealed, and were left as they were.
+    Sealed,
+    /// There was no response, or none of its headers was one to leave out.
+    Whole,
 }
 
 /// Leave the `dropped` headers out of `event`'s recorded response, if it has one that
 /// carries any: the kept headers are written as a new blob and the event refers to it.
-/// Returns how many header lines were left out, or `None` when none were.
+/// A response whose headers are sealed is left as it was, with or without its key: the
+/// headers of an answer that carries a label are never written out in the clear (M35).
 fn without_headers<W: Write>(
     writer: &mut Writer<W>,
     journal: &Journal,
     event: &mut crate::Event,
     dropped: &[String],
-) -> io::Result<Option<usize>> {
+) -> io::Result<Left> {
     if event.op != "http" {
-        return Ok(None);
+        return Ok(Left::Whole);
     }
     let index = event.index;
     let Some(ok) = event.result.get_mut("ok").and_then(Value::as_object_mut) else {
-        return Ok(None); // no response arrived: nothing was sent to leave out
+        return Ok(Left::Whole); // no response arrived: nothing was sent to leave out
     };
     let Some(hash) = ok
         .get("headers")
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
-        return Ok(None);
+        return Ok(Left::Whole);
     };
+    if is_keyed(&hash) {
+        return Ok(Left::Sealed);
+    }
     let text = journal.text(&hash).ok_or_else(|| {
         io::Error::other(format!(
             "event {index} refers to a blob the journal does not hold"
@@ -148,15 +185,16 @@ fn without_headers<W: Write>(
         .cloned()
         .collect();
     if kept.len() == all.len() {
-        return Ok(None);
+        return Ok(Left::Whole);
     }
     let text = serde_json::to_string(&kept).map_err(io::Error::other)?;
     let hash = writer.blob(&text, false)?;
     ok.insert("headers".to_string(), Value::String(hash));
-    Ok(Some(all.len() - kept.len()))
+    Ok(Left::Out(all.len() - kept.len()))
 }
 
-/// Write each blob `hashes` names that the journal holds, once, as it was.
+/// Write each payload `hashes` names that the journal holds, once, as it was: a blob as
+/// a blob, and a sealed payload sealed, whether or not the journal was opened.
 fn copy_blobs<W: Write>(
     writer: &mut Writer<W>,
     journal: &Journal,
@@ -165,6 +203,8 @@ fn copy_blobs<W: Write>(
     for hash in hashes {
         if let Some(blob) = journal.blobs.get(hash) {
             writer.blob(&blob.text, blob.secret)?;
+        } else if let Some(sealed) = journal.sealed.get(hash) {
+            writer.copy_sealed(sealed)?;
         }
     }
     Ok(())

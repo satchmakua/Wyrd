@@ -9,7 +9,8 @@ rules any change to the format keeps. Section references (§N) point into
 A journal is the record of one run: what the run was, and every interaction it had with the
 world, with what the world answered (§13). Anyone holding a journal can check it offline,
 and needs nothing from Weft to do it: this document, a JSON parser, and BLAKE3 are enough.
-Two readers check every journal in the conformance corpus
+Reading what a journal keeps sealed takes its key as well, and ChaCha20-Poly1305
+(section 18). Two readers check every journal in the conformance corpus
 ([`conformance/journal/`](../../conformance/journal/README.md)) and agree on every verdict:
 Weft's own (`wyrd journal verify`), and one written from this document in Python's standard
 library alone (`python -m weft.journal verify`, in [`sdk/python`](../../sdk/python/README.md)).
@@ -27,6 +28,13 @@ when Weft writes a record kind, a field, or an operation that a table does not n
 - **Head**: the last record's link. It names the whole file.
 - **Blob**: a record holding a piece of text the run read or sent: a file's contents, a
   request's body, the program's source. Other records refer to it by its hash.
+- **Sealed payload**: a record holding such a text encrypted, because it carried a label
+  (§11.3). Other records refer to it by a **keyed name**: `keyed:` and a hash of the text
+  that only the key gives (section 18).
+- **Key**: 32 random bytes made for one recorded run, under which its labeled payloads are
+  sealed and named. It is never in the file, which names it by an id.
+- **Tombstone**: the record saying a file's key was destroyed, so what the file seals can
+  no longer be read (section 18).
 - **Event**: one interaction with the world, such as a file read or an HTTP request, or a
   declassification, which a run makes on its own data and which reaches nothing (section 6).
 - **Act**: an event that changes the world: a file written, or an HTTP request whose method
@@ -132,7 +140,10 @@ is never the same as a double, nor a boolean as a number.
 | `event` | One interaction with the world | After the header, numbered from 0 |
 | `intent` | An act about to be made | In a durable journal only, before the act's event (section 8) |
 | `resumed` | Where a run that had stopped was resumed | In a durable journal only (section 8) |
-| `end` | How the run finished | Last; a journal without one is of a run that stopped before it finished |
+| `end` | How the run finished | Last, but for a tombstone; a journal without one is of a run that stopped before it finished |
+| `key` | The key the file's labeled payloads are under, by its id | Once, after the header, before the first sealed payload and the first keyed name (section 18) |
+| `sealed` | A payload that carries a label, kept encrypted by its keyed name | After the key, before the first record that refers to it; never in a ledger |
+| `tombstone` | Where the file's key was destroyed | Last, after the end if there is one; nothing follows it (section 18) |
 
 ### `blob`
 
@@ -286,12 +297,41 @@ is never the same as a double, nor a boolean as a number.
 |---|---|---|---|
 | `events` | `u64` | always | How many events the run had |
 | `status` | `string` | always | `ok`, or `error` |
-| `value` | `json or null` | always | The entry point's value, as `wyrd run --json` gives it, or `null` when it stopped with an error |
+| `value` | `json or null` | always | The entry point's value, as `wyrd run --json` gives it, or `null` when it stopped with an error. In a file that names a key, the keyed name of the value written as compact JSON (section 18) |
 | `error` | `string or null` | always | The error it stopped with, or `null` |
-| `output` | `string` | always | The blob holding what it printed: a JSON array of lines |
+| `output` | `string` | always | The blob holding what it printed: a JSON array of lines. In a file that names a key, a sealed payload's keyed name |
 | `performances` | `u64 or null` | always | How many effects it performed, or `null` when it stopped with an error |
 | `duration_us` | `u64` | always | How long it took, in microseconds |
 | `ran` | `list of string` | when not empty | The definitions that ran after the last event, in name order |
+
+### `key`
+
+<!-- table: fields key -->
+| Field | Type | Written | Meaning |
+|---|---|---|---|
+| `id` | `string` | always | The key's id: 32 lowercase hexadecimal digits derived from the key, which say nothing of it (section 18) |
+
+### `sealed`
+
+<!-- table: fields sealed -->
+| Field | Type | Written | Meaning |
+|---|---|---|---|
+| `hash` | `string` | always | The payload's keyed name: `keyed:` and 64 lowercase hexadecimal digits, the name records refer to it by |
+| `secret` | `boolean` | when true | The payload is a secret, as a blob's is (section 7) |
+| `text` | `string` | always | The payload encrypted: its ciphertext and tag, in base64 (section 18) |
+
+### `tombstone`
+
+<!-- table: fields tombstone -->
+| Field | Type | Written | Meaning |
+|---|---|---|---|
+| `key` | `string` | always | The id of the key destroyed: the file's |
+| `at_ms` | `i64` | always | When it was destroyed, in milliseconds since the Unix epoch |
+| `by` | `string` | always | Who destroyed it, as they stated: a principal's chain |
+| `authority` | `string` | always | Under what authority, as they stated |
+| `payloads` | `u64` | always | How many payloads the file named under the key when it was destroyed |
+| `labels` | `list of string` | always | The labels those payloads carried, in name order |
+| `wyrd` | `string` | always | The version of the toolchain that destroyed the key and wrote the record |
 
 ### A whole journal
 
@@ -324,7 +364,7 @@ An event's `op` names what it did. Its `result` is an object with exactly one of
 | `fs.resolve` | `path`: a path as the program wrote it | The real path it leads to, a string | no |
 | `fs.read` | `real`: the real path | A blob of the file's text | no |
 | `fs.write` | `real`; `text`: a blob of what was written | null | yes |
-| `fs.list` | `real` | The names in the directory, a list of strings | no |
+| `fs.list` | `real` | The names in the directory, a list of strings. Where the answer carries a label in a file that names a key, the keyed name of that list written as compact JSON (section 18) | no |
 | `fs.exists` | `real` | Whether it exists, a boolean | no |
 | `http` | `method`; `url`; `headers`: a secret blob of the headers sent, as a JSON list of name and value pairs; `body`: a blob, or null | An object: `status`, an integer; `headers`: a blob, as for a request; `body`: a blob | when `method` is not `GET` |
 | `model` | `provider`; `model`; `endpoint`; `system`: a blob, or null; `prompt`: a blob; `max_tokens`; `price`: input and output nanodollars a token, as a list of two integers, or null | An object: `text`: a blob; `input_tokens`; `output_tokens`; `stop`; `cost_nanodollars`: an integer, or null | no |
@@ -343,31 +383,35 @@ those labels, which the event's `provenance.authority` names, as the principal i
 intent (section 8), and a preview makes it (section 10). Its `reason` carries no label and is
 kept in the clear, in a ledger too (section 9).
 
-These are an event's references to blobs:
+These are an event's references to payloads:
 
 <!-- table: references -->
-| `op` | Blob references |
+| `op` | Payload references |
 |---|---|
 | `fs.read` | `ok` |
 | `fs.write` | `args.text` |
+| `fs.list` | `ok` |
 | `http` | `args.headers`, `args.body`, `ok.headers`, `ok.body` |
 | `model` | `args.system`, `args.prompt`, `ok.text` |
 | `env` | `ok` |
 | `tool` | `args.args`, `ok` |
 | `declassify` | `args.value` |
 
-A reference is the blob's hash as a string. Where a table above allows null, a null is no
-reference. The header refers to `program.source` and to each `env[].value` that is not null.
-The end refers to `output`.
+A reference is a string: a blob's hash, or a sealed payload's keyed name, which begins
+`keyed:` (section 18). Where a table above allows null, a null is no reference, and an
+`fs.list` answer that is a list is the names themselves and no reference. The header refers
+to `program.source` and to each `env[].value` that is not null. The end refers to `output`,
+and in a file that names a key to `value`, where that is a keyed name.
 
 ## 7. Blobs, secrets, and references
 
 1. A blob is written once, however often its text recurs, before the first record that
    refers to it. Its name is the BLAKE3 hash of its text's UTF-8 bytes, in lowercase hex.
 2. A reader checks that every reference in the header, in an event of an operation in the
-   `references` table, and in the end names a blob it has already read. It does not check an
-   intent's references: an intent is written before the act, and the act's blobs after it
-   (section 8). Nor does it check the references of an operation it does not know.
+   `references` table, and in the end names a payload it has already read: a blob, or for a
+   keyed name a sealed payload. It does not check an intent's references: an intent is
+   written before the act, and the act's payloads after it (section 8). Nor does it check
+   the references of an operation it does not know.
 3. A blob is **secret** when it holds a value the operator passed in the environment, an
    `env` answer, or the headers a program sent with a request, which can carry its
    credentials. The journal keeps a secret, because a replay answers with it. `wyrd journal
@@ -413,6 +457,12 @@ and holds no blob.
    preview observed of the world, and not the acts the preview answered itself.
 7. A `declassify` event's `removed`, `to`, and `reason` are in a ledger as they are in a
    journal. Its `value` is a reference like any other: the hash of what was declassified.
+8. A payload that carries a label is named in a ledger as it is in the run's journal: by
+   its keyed name, under the same key, which a `key` record names first (section 18). The
+   hash of a short value cannot then be found by trying values, and once the key is
+   destroyed nothing ties the name to a value. A ledger holds no sealed payload, and a
+   secret payload is still `secret`. Once a ledger names a key, its end's `value` and
+   `output` are keyed names.
 
 ## 10. Previews
 
@@ -449,6 +499,11 @@ Intents and resumptions stay where they were. A derived journal has a head of it
 verifies and replays on its own. Anyone holding the recording can check `from_head` against
 it.
 
+A derived journal is sealed as its recording is: the `key` record, every sealed payload,
+and a tombstone are copied as they are, and nothing sealed is written in the clear. A
+response whose `headers` are sealed keeps them whole, since leaving one out would take the
+key and write the rest again.
+
 ## 13. Evidence
 
 A `cite` event records a file another tool made, such as a Kinescope bundle or a gatecheck
@@ -465,13 +520,16 @@ rules of the record's kind, in this order:
 
 | The record | Rules, in order |
 |---|---|
-| Every record | `line`, `link-form`, `link`, `record`, `after-end` |
+| Every record | `line`, `link-form`, `link`, `record`, `after-tombstone`, `after-end` |
 | `blob` | `ledger-blob`, `blob-hash` |
-| `run` | `second-header`, `ledger-blob`, `missing-blob` |
-| `event` | `before-header`, `event-index`, `missing-blob`, `intent-mismatch`, `no-intent` |
-| `intent` | `before-header`, `not-durable`, `intent-pending`, `intent-index` |
+| `run` | `second-header`, `ledger-blob`, `no-key`, `missing-blob` |
+| `event` | `before-header`, `event-index`, `no-key`, `missing-blob`, `unsealed`, `intent-mismatch`, `no-intent` |
+| `intent` | `before-header`, `not-durable`, `intent-pending`, `intent-index`, `no-key` |
 | `resumed` | `before-header`, `not-durable`, `resumed-index` |
-| `end` | `before-header`, `end-count`, `end-in-doubt`, `missing-blob` |
+| `end` | `before-header`, `end-count`, `end-in-doubt`, `no-key`, `missing-blob`, `unsealed` |
+| `key` | `before-header`, `second-key`, `seal-form`, `unsealed` |
+| `sealed` | `ledger-blob`, `no-key`, `seal-form` |
+| `tombstone` | `before-header`, `no-key`, `tombstone-key` |
 | After the last record | `no-header` |
 
 <!-- table: rules -->
@@ -483,12 +541,12 @@ rules of the record's kind, in this order:
 | `link-form` | A link is not 64 hexadecimal digits |
 | `link` | A link is not the hash of the link before it and the payload (section 3) |
 | `record` | A payload is not a record (section 4) |
-| `after-end` | A record comes after the end |
-| `before-header` | An event, an intent, a resumption, or an end comes before the header |
+| `after-end` | A record other than a tombstone comes after the end |
+| `before-header` | An event, an intent, a resumption, an end, a key, or a tombstone comes before the header |
 | `second-header` | A header comes after the header |
-| `ledger-blob` | A ledger holds a blob, or a ledger's header comes after one |
+| `ledger-blob` | A ledger holds a blob or a sealed payload, or a ledger's header comes after a blob |
 | `blob-hash` | A blob's text does not hash to its `hash` |
-| `missing-blob` | A record refers to a blob no record before it holds (section 7) |
+| `missing-blob` | A record refers to a blob or a sealed payload no record before it holds (section 7) |
 | `event-index` | An event's `index` is not the number of events before it |
 | `intent-mismatch` | The event after an intent has another `op`, or `args` that are not the same |
 | `no-intent` | In a durable journal, an act has no intent before it |
@@ -499,6 +557,12 @@ rules of the record's kind, in this order:
 | `end-count` | The end's `events` is not the number of events |
 | `end-in-doubt` | The end comes while an act intended was never made |
 | `no-header` | The file ends before its header. The record named is the one after the last |
+| `no-key` | A sealed payload, a tombstone, or a keyed name in a header, an event, an intent, or an end comes before any key is named |
+| `second-key` | A key comes after the key |
+| `seal-form` | A key's `id` is not 32 lowercase hexadecimal digits; or a sealed payload's `hash` is not `keyed:` and 64 lowercase hexadecimal digits; or its `text` is not base64 of at least 16 bytes (section 18) |
+| `unsealed` | A payload that carries a label is in the clear in a file that names a key: an event's, or what the end says the run printed or returned. Or a key is named after an event that keeps one in the clear (section 18) |
+| `tombstone-key` | A tombstone's `key` is not the id the file's key record gives |
+| `after-tombstone` | A record comes after the tombstone |
 
 The **verdict** on a broken file is the record and the rule. The verdict on an intact one
 is what it holds:
@@ -514,11 +578,16 @@ is what it holds:
 | `in_doubt` | The index of the act in flight when a durable run stopped, or null |
 | `resumptions` | How many times the run was resumed |
 | `derived_from` | The head of the recording a derived journal came from, or null |
+| `key` | The id of the key the file names, or null |
+| `sealed` | How many payloads the events and the end refer to by a keyed name, each counted once |
+| `shredded` | Whether it holds a tombstone |
 
 A verdict says the file is the record it claims to be, as far as the chain and the rules
 reach. It does not replay the run, hold the principal's chain to its `id` (a replay does),
 hash the evidence again (unless asked, section 13), or judge what an event's arguments and answers
-mean beyond their references.
+mean beyond their references. It takes no key, so it does not open a sealed payload: that
+a sealed payload holds what its name says is checked only by a reader that has the key
+(section 18).
 
 ## 15. Versions and compatibility
 
@@ -534,8 +603,14 @@ The first line names the format and its version. `v0` is the only version, and a
 4. A reader reads every `v0` journal written before it. A reader may not read one written
    after it: an event of an operation it does not know is read, but its references are not
    checked, and a record of a kind it does not know breaks `record`. The `intent` and
-   `resumed` kinds came after the first `v0` journals.
-5. A change that a reader of this version would misread, rather than refuse, gets a new
+   `resumed` kinds came after the first `v0` journals, and `key`, `sealed`, and `tombstone`
+   after those. A reader from before sealing refuses a file that seals anything at its
+   `key` record, which comes before everything sealed, and so misreads none.
+5. A journal recorded before payloads were sealed names no key and keeps a payload that
+   carries a label in the clear, as a blob. It reads, verifies, and replays as it did. No
+   key is ever named in it afterwards (`unsealed`): a file seals every labeled payload or
+   none.
+6. A change that a reader of this version would misread, rather than refuse, gets a new
    first line, `wyrd.journal.v1`, which this version's readers refuse (`format`).
 
 ## 16. What a journal does not promise
@@ -543,10 +618,19 @@ The first line names the format and its version. `v0` is the only version, and a
 - **Tamper evidence, not tamper resistance** (§13.4). Anyone who can rewrite the file can
   rewrite it consistently. Only a head kept somewhere the writer cannot reach catches that.
   No record is signed. Signing journals is ROADMAP M36.
-- **Secrets in the clear.** A journal holds what the run read. Labeled payloads are in the
-  clear too, a declassified value among them, and a ledger's hashes are unkeyed, so the hash
-  of a short payload can be found by trying values. Keyed hashes and encrypted payloads are
-  ROADMAP M35.
+- **Secrets in the clear.** A journal holds what the run read. Only a payload that carries
+  a label is sealed (section 18). Everything else is in the clear, a secret blob included,
+  and a ledger names an unlabeled payload by a hash anyone can compute, so the hash of a
+  short one can be found by trying values. A journal recorded before payloads were sealed
+  keeps labeled ones in the clear too.
+- **That sealing hides everything about a payload.** Its length is plain, equal payloads
+  under one key have equal names, and what is not a payload is not sealed: paths, URLs,
+  the reason of a declassification, error messages, and the rest of section 18's list.
+- **That a key is gone.** A tombstone is the word of whoever wrote it. The format cannot
+  show that no copy of a key was kept, and a file that names an unlabeled payload by its
+  hash still does after its key is destroyed.
+- **That a sealed payload is what its name says, without the key.** A verdict checks a
+  sealed payload's form. Only a reader holding the key can open it and hold it to its name.
 - **That a declassification was right.** A `declassify` event says which labels came off
   which value, under what authority, as whom, and the reason the program gave. Whether the
   reason holds is a person's to judge: nothing checks it.
@@ -556,9 +640,143 @@ The first line names the format and its version. `v0` is the only version, and a
 ## 17. Conformance
 
 [`conformance/journal/`](../../conformance/journal/README.md) holds journals and ledgers with
-the verdict each must get (`verdicts.json`), and BLAKE3 known answers (`blake3.json`). The
-valid ones hold every kind of record and every operation, and every field the tables name.
-Each rule is broken by at least one: a changed byte, a dropped line, a swapped blob, an act
-with no intent, and a torn last line among them. A reader conforms when it gives every
-verdict there: the same record and rule for a broken file, and the same facts for an intact
-one.
+the verdict each must get (`verdicts.json`), BLAKE3 known answers (`blake3.json`), and
+sealing known answers under a published key (`seal.json`). The valid ones hold every kind
+of record and every operation, and every field the tables name. Each rule is broken by at
+least one: a changed byte, a dropped line, a swapped blob, an act with no intent, a torn
+last line, and a labeled payload in the clear beside a key among them. The journals made
+before payloads were sealed are there as they were, and get the verdicts they got. A reader
+conforms when it gives every verdict there: the same record and rule for a broken file, and
+the same facts for an intact one.
+
+## 18. Sealing and erasure
+
+A payload that carries a label (§11.3) is not written in the clear (§13.4). A journal
+keeps it encrypted, in a `sealed` record. A journal and a ledger alike refer to it by a
+keyed name, which only the key gives. Destroying the key is how what a run recorded of
+labeled data is erased: the ciphertext and the names stay in the file, and nothing reads
+the one or ties the other to a value.
+
+### The key
+
+A key is 32 random bytes, made for one recorded run the first time the run records a
+payload that carries a label. A run that records none has no key, and its file is what it
+would have been before sealing existed. A run's journal and its ledger share one key. The
+key is never in either file. It is kept somewhere else, before anything is sealed under it.
+
+Three values are derived from the key with BLAKE3's key derivation mode (`derive_key`),
+each under a context string of its own, so none says anything of another:
+
+| Derived | Context string | Used as |
+|---|---|---|
+| The id | `wyrd.journal.v0 key id` | Its first 16 bytes, in lowercase hex, are the `id` a `key` record gives |
+| The naming key | `wyrd.journal.v0 payload name` | The key of the keyed hash that names a payload |
+| The sealing key | `wyrd.journal.v0 payload seal` | The cipher's key |
+
+1. A payload's **keyed name** is `keyed:` followed by the lowercase hex of BLAKE3's keyed
+   hash, under the naming key, of the payload's UTF-8 bytes. The name is the same in the
+   journal and in the ledger.
+2. A sealed record's `text` is the payload encrypted with ChaCha20-Poly1305 (RFC 8439)
+   under the sealing key, with no associated data: the ciphertext followed by its 16-byte
+   tag, written in base64 as RFC 4648 section 4 gives it, with its padding, no line breaks,
+   and no bits set past the last byte. The nonce is the first 12 bytes of the 32-byte keyed
+   hash that names the payload.
+3. Sealing is deterministic: one payload under one key has one name and one ciphertext,
+   and is written once however often it recurs. The nonce is never used for two payloads,
+   since two payloads with one nonce would have one name and so one text.
+4. A reader that holds the key opens a sealed record by decoding its `text`, decrypting
+   it, and checking the tag. The result must be UTF-8, and its keyed name must be the
+   record's `hash`. A reader holds a key to a file by its id.
+
+`conformance/journal/seal.json` gives a key, its id, and the name and sealed text of
+several payloads under it.
+
+### What is sealed
+
+An event **sent** a label when its `provenance.labels_in` is not empty, or when it is a
+`declassify` whose `removed` or `to` is not empty. It was **answered** with a label when
+its `provenance.labels_out` is not empty. In a file that names a key, these references are
+keyed names:
+
+<!-- table: seals -->
+| `op` | When it sent a label | When it was answered with a label |
+|---|---|---|
+| `fs.read` | | `ok` |
+| `fs.write` | `args.text` | |
+| `fs.list` | | `ok` |
+| `http` | `args.headers`, `args.body` | `ok.headers`, `ok.body` |
+| `model` | `args.system`, `args.prompt` | `ok.text` |
+| `env` | | `ok` |
+| `tool` | `args.args` | `ok` |
+| `declassify` | `args.value` | |
+
+1. A null is no reference, as everywhere. In a ledger, a secret payload is still `secret`.
+2. An `fs.list` answered with a label keeps its names as a payload: the list written as
+   compact JSON, sealed, and its `ok` is that payload's keyed name. An `fs.list` answered
+   without one keeps the list in the event.
+3. A side of an event that carried no label is not sealed, so a file that names a key can
+   hold blobs and sealed payloads together.
+4. Once a file names a key, its end is sealed whole: `output` is a keyed name, and `value`,
+   when it is not null, is the keyed name of the value written as compact JSON. A run that
+   handled labeled data may print it or return it, and the format does not follow labels
+   that far.
+5. An intent names what its act will send as the event will, by a keyed name where the
+   event will. The sealed payload is written after the act, with the event.
+6. The `key` record comes before the first sealed payload and the first keyed name. A
+   reader that meets either with no key named reports `no-key`.
+7. A reader reports `unsealed` for a reference this section seals that is not a keyed name
+   in a file that names a key, for a labeled `fs.list` answer that is a list there, and for
+   an end whose `output` or `value` is in the clear there. It also reports `unsealed` for a
+   `key` record that comes after an event keeping a labeled payload in the clear: a file
+   seals every labeled payload or none (section 15).
+
+### What is not sealed
+
+Only the payloads above are sealed. These stay in the clear in a file that names a key:
+
+- every path, URL, host, and variable name, and so `provenance.target`: data a program
+  writes into a path or a URL is recorded as the path or URL;
+- the header: the program's source, the grants, labels, and clearances as written, and
+  each value the operator gave with `--env`, which is a secret blob;
+- label names, a declassification's `removed`, `to`, and `reason`, and the tombstone;
+- an `fs.exists` answer, a status code, token counts, a cost, the size and hashes a `cite`
+  records, and every time and size;
+- an error's message, in an event's `err` and in the end's `error`;
+- a sealed payload's length, which its `text` gives, and whether two sealed payloads under
+  one key are equal;
+- a payload that carried no label when it was recorded. Labels are put on by where data
+  comes from (`--label`): data read from an unlabeled place and labeled later by the
+  program was recorded in the clear when it was read, and data declassified to no label
+  and then sent is recorded in the clear when it is sent.
+
+### Where Weft keeps a key
+
+This is not part of the file format, and is given so that another tool can read a key Weft
+kept. A key file holds one line: `wyrd.key.v0`, one space, the key as 64 lowercase
+hexadecimal digits, and LF. It is named by the key's id, `<id>.key`, in a directory apart
+from the journal (`.wyrd/keys` unless the operator names another). Whoever holds the file
+reads everything sealed under it, so it is to be kept as carefully as the data was.
+
+### Erasure
+
+`wyrd journal shred` destroys a file's key and appends a **tombstone**: the key's id, when
+it was destroyed, by whom, under what authority, how many payloads the file named under
+it, and the labels they carried. The tombstone is the last record: it follows the end if
+there is one, and nothing follows it (`after-tombstone`), so a durable run cannot be
+resumed past it. Every record before it is as it was, and the chain covers the tombstone
+as it covers them, so the file's shape and links still verify. A replay stops at the first
+record that needs a sealed payload.
+
+What a tombstone does and does not say:
+
+1. It says the key was destroyed, in the words of whoever destroyed it. `by` and
+   `authority` are stated, not verified, and no record is signed (section 16).
+2. It cannot show the key is gone. A copy made before it was destroyed, a backup, a
+   synced folder, or a disk that keeps old blocks still holds it, and whoever has a copy
+   reads what was sealed.
+3. Erasure reaches what was sealed, and nothing else: everything in "What is not sealed"
+   is still in the file. A name that stays is a keyed hash, which without the key cannot
+   be tied to a value by trying values. A hash anyone can compute is never called erased:
+   an unlabeled payload's hash, in a ledger or a journal, says what it always said.
+4. A key destroyed by any other means leaves no tombstone. The file then names a key
+   nobody holds, and says nothing of why.

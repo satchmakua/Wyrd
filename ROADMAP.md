@@ -3080,13 +3080,218 @@ Before M32 came the four milestones of
     arrive is what a program declares, with every limit M33 states.
   - Not signed (M36), and a labeled payload is still in the journal in the clear (M35).
 
-- [ ] **M35 — Keyed hashes and erasure.** The ledger refers to a labeled payload by a
-  keyed hash, so the hash of a short value cannot be reversed by trying (§13.4). The
-  journal stores labeled payloads encrypted, under a key kept outside it. `wyrd journal
-  shred` destroys the key and appends a tombstone saying what was redacted, when, by
-  whom, and under what authority. The record's shape and chain still verify, and a
-  replay stops at the first payload it cannot read, saying so. Keeping the hash of
-  erased data is not called erasure.
+- [x] **M35 — Keyed hashes and erasure** (§13.4; 2026-12-02).
+  - **The key.** A recorded run makes one random key, 32 bytes from the operating
+    system, the first time it has a payload that carries a label to write down. A run
+    that records nothing labeled makes none, and its record is byte for byte what it
+    was. The key is kept in a file apart from the record: `.wyrd/keys/<id>.key`, or
+    beneath `--keys <dir>`, which is how a key is put on storage that deletes what it is
+    told to. The file is written and synced before anything is sealed under it, and is
+    never written over. A record names its key by an id derived from it and never holds
+    the key. The journal and the ledger of one run share a key, and no two runs do.
+  - **Names.** A payload that carried a label is referred to, in the journal and in the
+    ledger, by `keyed:` and a BLAKE3 hash keyed with a key derived from the run's.
+    Without the key the name cannot be computed, so it cannot be held against a guess at
+    a short value, and the same text has another name in every run.
+  - **Sealed payloads.** The journal keeps such a payload encrypted, in a `sealed`
+    record: ChaCha20-Poly1305 (RFC 8439) under a second derived key, with the nonce taken
+    from the payload's name. Sealing is deterministic, so a payload is still written
+    once, and a replay names what it sends with no nonce stored. Opening checks the tag,
+    and that the text is the one its name was made from.
+  - **What is sealed.** One table, in the specification, says which side of which
+    operation is sealed when it carried a label: a file's text read or written, a
+    listing, a request's and a response's headers and body, a model's system text,
+    prompt, and answer, a tool's arguments and result, an environment variable's value,
+    and the value a declassification changed the labels of. Once a file names a key,
+    what the run printed and the value it returned are sealed too. A side that carried
+    no label is a plain payload, as before.
+  - **Recording is strict.** No labeled payload is written in the clear. Where a key
+    cannot be kept, the recording fails at that interaction and the run stops, with
+    `--keys <dir>` as the repair. Where the interaction would have sent labeled data,
+    the key is kept before the act is made.
+  - **Reading.** Every command that reads a record takes `--keys <dir>`. `journal
+    verify` without the key checks the chain and the form of every record, a sealed
+    one's included, and says what it did not open. With the key it opens every sealed
+    payload and holds it to its name. `journal show` gives a sealed payload's size and
+    name, never its text. `replay` without the key compares every interaction before
+    the first sealed payload and stops there (status `sealed`, exit 1), naming the
+    event. `why` shows a sealed result, and holds a file to what a run wrote, only with
+    the key. `run --execute` and `durable resume` go on only with it. `journal redact`
+    copies what is sealed as it is.
+  - **Erasure.** `wyrd journal shred <file> --as <principal> --authority <text>`
+    verifies the file, holds the key file to the id the record names, writes a marker
+    in the key directory, overwrites the key file with zeros and deletes it, and appends
+    a `tombstone` record: the key's id, when it was destroyed, by whom, under what
+    authority, how many payloads were sealed under it, and the labels they carried. The
+    record is what it was and one record longer, and its chain covers the tombstone. The
+    run's other record is given its tombstone from the marker, with nothing said again.
+    A command that stopped partway is finished by running it again.
+  - **A key that comes back.** Once a tombstone or a marker says a key was destroyed, no
+    command looks for it. A file that holds that key and is found all the same makes
+    `journal verify` fail and name it, and `shred` destroys it again. A file under the
+    key's name that holds another key is never taken for it, and never destroyed.
+  - **The format** stays `wyrd.journal.v0`, with three more kinds of record (`key`,
+    `sealed`, `tombstone`) and six more rules (`no-key`, `second-key`, `seal-form`,
+    `unsealed`, `tombstone-key`, `after-tombstone`), 28 in all. A verdict takes no key,
+    and says three more things: the key's id, how many payloads are referred to by a
+    keyed name, and whether the file holds a tombstone. So a record still verifies, by
+    either verifier, after its key is destroyed. A file that names no key is read
+    exactly as before.
+  - **No diagnostic code** was added or changed. A refusal here is a report about a
+    record, like a divergence or a broken link, and where one flag would fix it the
+    `--json` report carries the flag as data. A destroyed key has no repair, by design.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/sealed.rs`, 15):
+    - A labeled run recorded with `--record`: the key file is one line, in a directory
+      that git ignores whole. Neither the journal nor the ledger holds the key or
+      anything of the labeled text. Both name the key by its id and each payload alike.
+      The journal holds each payload sealed, the ledger holds none, and the file the run
+      was cleared to write is written in full.
+    - A second run of the same program on the same data has another key, and other
+      names for the same text. The same program with nothing labeled makes no key, and
+      its report says nothing of one.
+    - `journal verify` without the key reports the record intact, with what was not
+      opened and the flag that opens it. With the key every payload opens. `journal
+      show` gives sizes and names, and the run's value and output only with the key.
+    - A replay without the key compares the five interactions before the labeled read
+      and stops there (`sealed`, exit 1), with the flag as its repair. Given the flag, it
+      runs to the end.
+    - `why` shows a sealed result only with the key. From the ledgers, with the key, it
+      finds the run that wrote a file by its keyed hash and tells a file changed since
+      from one that is not. Without the key it says it cannot tell.
+    - A run that cannot keep a key (a file is where the directory would be) stops at
+      the labeled read, before the read is written down and before anything is sent,
+      whether it records a journal or only the ledger every run writes. The report's
+      repair is `--keys`. A run that records nothing needs no key.
+    - `shred` with no `--as` or no `--authority`, or with a principal that does not
+      parse, does nothing and says which. With both, the key file is gone, and a second
+      name made for it beforehand reads only zeros, as many as the key file held. The
+      record is its old bytes and one tombstone, and a replay stops at the first payload
+      it cannot read, with no repair. What `shred` prints says what deleting a file does
+      not show.
+    - The run's ledger is marked from what was said when the key was destroyed, and
+      shredding either file again does nothing and says so.
+    - A copy of the key put back: `journal verify` fails and says where the key is, and
+      nothing is read with it. `shred` destroys the copy, through the journal and
+      through a ledger that held no tombstone yet.
+    - Another run's key under this run's key's name: the check fails, a replay does not
+      start, `shred` refuses and destroys nothing, and the other run's record still
+      reads with its own key.
+    - A record that seals nothing has no key to destroy, and its reports are what they
+      were. A file that is not a journal is refused as broken.
+    - A sealed preview is executed only with its key, and the execution is recorded
+      under a key of its own. A sealed durable run, stopped after each of its records,
+      resumes to the end it would have had, under one key. Without the key it does not
+      go on, and is left as it was.
+  - The journal (`crates/weft-journal/tests/journal.rs`, 10 more; `src/seal.rs`, 4): a
+    labeled payload is sealed and nothing of it is in the clear; it is read only with
+    its key; a run that records nothing labeled asks for no key; a recorder that cannot
+    keep a key writes nothing labeled, and an act that sends labeled data is not made;
+    a replay without the key says where it stopped; a ledger names labeled payloads by
+    keyed hashes under the run's key; a tombstone ends the file and the chain covers it;
+    a sealed durable journal resumes, and a sealed preview executes, only with the key;
+    and a redacted copy keeps what is sealed sealed. A payload that a holder of the key
+    sealed under another payload's name opens to a text its name was not made from, and
+    is refused.
+  - The cipher (`crates/weft-host/src/seal.rs`, 4): what is sealed opens under its key
+    and nonce and no other; an empty text seals to its tag alone; the ciphertext is RFC
+    8439's, on the RFC's own test vector; and no two keys are the same.
+  - The key directory (`crates/wyrd-cli/src/keys.rs`, 2): a key file is only ever made
+    new; one already at its path is not written over and keeps its bytes. On Unix the
+    test also holds the file to owner-only permissions (0600). Those lines compile only
+    on Unix, so CI's Linux build is the one that runs them. Two runs made from one set of
+    options, as a library would make them, have a key each in the same directory, while
+    one run's journal and ledger share its key.
+  - The format (`crates/weft-journal/tests/conformance.rs`, 5;
+    `crates/wyrd-cli/tests/conformance.rs`, 5 and 1 on demand;
+    `sdk/python/tests/test_journal.py`, 10):
+    - The corpus holds 80 cases: the 48 it held, byte for byte, and 32 under a published
+      test key, 10 intact and 22 that each break a rule. Weft's reader, `wyrd journal
+      verify`, and the Python verifier give every verdict.
+    - With the published key at hand, `journal verify` opens all 48 sealed payloads of
+      the cases whose key was not destroyed, reports the one payload of the rewritten
+      case that does not open, and fails each of the three shredded cases for the key
+      that was kept.
+    - A ChaCha20-Poly1305 written out in the Python test from RFC 8439 opens the 65
+      sealed payloads of the nine cases that open, and finds the one that does not.
+    - Both verifiers agree on a record that `journal shred` itself wrote. `shred`
+      refuses a journal from before sealing, labeled or not, and leaves its bytes as
+      they were.
+  - Ninety-one deliberate breaks each fail a test. By where they are, and which tests
+    catch them first:
+    - The key, the names, and the sealed form (6): the journal crate's tests, and the
+      cipher's for one.
+    - Recording (7), the reader's rules (18), and replay, resume, execute, and redact
+      (8): the journal crate's tests.
+    - The key directory (7), `shred` (11), and reading a sealed record (10): the tests
+      against the binary, and the key directory's unit tests for two.
+    - The Python verifier (24): its own tests.
+    - One was caught by no test at first: two runs made from one set of options sharing
+      a key. The key directory's second unit test is the one that catches it.
+  - No diagnostic changed. The sixth G1 journal replays (622 interactions), both
+    verifiers give the six G1 journals, the planner's, and the Golem experiment's the
+    heads they had, the recorded WyrdBench run replays through gatecheck with no
+    divergence, and the flagship's transcript is as it was.
+  - `cargo test --all`: 956 passed, 0 failed, 8 ignored; clippy clean (host and wasm32);
+    fmt clean; `cargo doc` clean; ruff, pydoclint, and mypy clean on the Python.
+
+  **How it is built** ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)):
+  - `weft-journal`: `seal.rs` (`Key`, its id and its file's one line; `Sealer`, which
+    names, seals, and opens; `Cipher`, lent by whoever records or reads, since the pure
+    crates link none; `Keyring`, where a recorder gets its key); `encode.rs` (the table
+    of what is sealed, which the recorder and the reader share); `chain.rs` (the three
+    records, the six rules, and a verdict's three facts); `record.rs` (the key made on
+    first need and kept before the act); `replay.rs` (the stop at a sealed payload);
+    `resume.rs`, `execute.rs`, `preview.rs`, `redact.rs`.
+  - `weft-host`: `seal.rs` (ChaCha20-Poly1305 and the key's random bytes, through
+    `ring`, which the lock file already held).
+  - `wyrd-cli`: `keys.rs` (the key directory, finding and opening a key, `shred` and its
+    markers, the reports `wyrd.journal.shred.v0` and `wyrd.key.shred.v0`); `journal.rs`
+    (what `verify` opens, and a replay's `sealed`); `lib.rs` (`--keys`, `journal
+    shred`); `why.rs`, `durable.rs`, `preview.rs`, `ledger.rs`.
+  - `docs/spec/journal.md` (keys, names, sealed payloads, the tombstone, the table of
+    what is sealed, and the list of what is not), `conformance/journal/` (32 cases and
+    `seal.json`), and the Python verifier (`weft/journal.py`; `weft/blake3.py` gained
+    the keyed hash and key derivation).
+  - No package was added to the lock file: `ring`, `base64`, and `zeroize` were already
+    in it, through the HTTPS client. A key's bytes, the keys derived from them to name
+    and to seal, and a key file's text are overwritten in memory once Wyrd is done with
+    them (`zeroize`). The copy the cipher library makes for one call is its own.
+
+  **What it is not:**
+  - Not proof that a key is gone. Overwriting and deleting a file does not reach a
+    backup, a synced folder, a snapshot, or the old blocks of a filesystem or a device
+    that keeps them, and whoever holds a copy of the key reads everything sealed under
+    it. The tombstone is the operator's statement, unsigned like the rest of the record
+    (M36). A key destroyed by hand, outside the command, leaves no tombstone.
+  - Not everything in a record. Paths, URLs, hosts, and the names of environment
+    variables stay in the clear, and so do the header (the program's source, the
+    grants, each `--env` value as a secret payload), label names, a declassification's
+    reason, status codes, token counts and cost, times, the size of every payload, error
+    messages, and the fact that two sealed payloads under one key are the same. Data a
+    program writes into a path or a URL is recorded as the path or the URL.
+  - Not for data that carries no label when it is recorded: data a program labels only
+    after reading it from an unlabeled place, data declassified to no label and sent on,
+    and anything recorded through a session, the Python SDK, or the component.
+  - Not for a journal recorded before M35. It keeps its labeled payloads in the clear,
+    its ledger names them by hashes anyone can compute, and no command seals them
+    afterwards: a rewrite would give the file a new head and leave the old bytes
+    wherever they were copied.
+  - Not a passphrase, an operating-system keystore, or a key service. The key is a file,
+    and the key directory wants the care the journal gets, kept apart from it. Lose the
+    key file and nothing sealed under it is read again.
+  - Not erasure of part of a run, or of one label: a key is a run's, and destroying it
+    takes every sealed payload of that run.
+  - Not hiding that two payloads of one run are the same: under one key, the same text
+    has one name and one sealed form. Across runs the names differ.
+  - Not checked by the Python verifier beyond form. It takes no key and opens nothing.
+  - Not measured. Sealing costs a keyed hash and an encryption for each labeled payload,
+    and G5 measures labels off and on (M37).
+  - Not reviewed by counsel, which the phase's gate asks for and a build cannot do
+    (M37). Keeping the hash of erased data is not called erasure here: a ledger's keyed
+    names say nothing once the key is gone, and a record from before M35 is not called
+    erased by anything.
 
 - [ ] **M36 — Signed journals.** A runtime instance key signs each segment of a journal
   and a ledger, and `wyrd journal verify` checks the signatures. The custody of the key,

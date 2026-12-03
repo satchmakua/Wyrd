@@ -22,10 +22,14 @@ Or from a shell, where the exit status is 1 for a broken journal:
 
 It checks the file's form: the chain, the records, their fields and order, and that every
 payload a record refers to is there. It does not replay the run, and it does not hash
-cited evidence again (``wyrd journal verify --evidence`` does that).
+cited evidence again (``wyrd journal verify --evidence`` does that). It takes no key, so it
+does not open a sealed payload: it checks that what carried a label is sealed and named by
+a keyed hash, and not that a sealed payload holds what its name says, which only a reader
+with the key can (``wyrd journal verify``, with the key at hand).
 """
 
 import argparse
+import base64
 import io
 import json
 import math
@@ -37,8 +41,8 @@ from typing import Any
 
 from weft import blake3
 
-__all__ = ["MAGIC", "RULES", "KINDS", "FIELDS", "OPS", "REFERENCES", "Verdict", "verify",
-           "verify_file", "main"]
+__all__ = ["MAGIC", "RULES", "KINDS", "FIELDS", "OPS", "REFERENCES", "SEALS", "Verdict",
+           "verify", "verify_file", "main"]
 
 #: The first line of every journal: the format, and its version.
 MAGIC = "wyrd.journal.v0"
@@ -52,12 +56,14 @@ RULES: dict[str, str] = {
     "link-form": "a link is not 64 hexadecimal digits",
     "link": "a link is not the hash of the link before it and the payload",
     "record": "a payload is not a record",
-    "after-end": "a record comes after the end",
-    "before-header": "an event, an intent, a resumption, or an end comes before the header",
+    "after-end": "a record other than a tombstone comes after the end",
+    "before-header": "an event, an intent, a resumption, an end, a key, or a tombstone "
+                     "comes before the header",
     "second-header": "a header comes after the header",
-    "ledger-blob": "a ledger holds a blob, or a ledger's header comes after one",
+    "ledger-blob": "a ledger holds a blob or a sealed payload, or a ledger's header comes "
+                   "after a blob",
     "blob-hash": "a blob's text does not hash to its hash",
-    "missing-blob": "a record refers to a blob no record before it holds",
+    "missing-blob": "a record refers to a blob or a sealed payload no record before it holds",
     "event-index": "an event's index is not the number of events before it",
     "intent-mismatch": "the event after an intent is not the act intended",
     "no-intent": "in a durable journal, an act has no intent before it",
@@ -68,10 +74,18 @@ RULES: dict[str, str] = {
     "end-count": "the end's events is not the number of events",
     "end-in-doubt": "the end comes while an act intended was never made",
     "no-header": "the file ends before its header",
+    "no-key": "a sealed payload, a tombstone, or a keyed name comes before any key is named",
+    "second-key": "a key comes after the key",
+    "seal-form": "a key's id, a sealed payload's name, or what a sealed payload holds is "
+                 "not of the form the format gives it",
+    "unsealed": "a payload that carries a label is in the clear in a file that names a "
+                "key, or a key is named after an event that keeps one in the clear",
+    "tombstone-key": "a tombstone's key is not the id the file's key record gives",
+    "after-tombstone": "a record comes after the tombstone",
 }
 
 #: The kinds of record.
-KINDS = ("blob", "run", "event", "intent", "resumed", "end")
+KINDS = ("blob", "run", "event", "intent", "resumed", "end", "key", "sealed", "tombstone")
 
 #: Each kind's fields, and those of the objects inside them, by table: each field's type
 #: and when the writer writes it, as the specification's tables give them. A field typed
@@ -191,23 +205,67 @@ FIELDS: dict[str, dict[str, tuple[str, str]]] = {
         "duration_us": ("u64", "always"),
         "ran": ("list of string", "when not empty"),
     },
+    "key": {
+        "id": ("string", "always"),
+    },
+    "sealed": {
+        "hash": ("string", "always"),
+        "secret": ("boolean", "when true"),
+        "text": ("string", "always"),
+    },
+    "tombstone": {
+        "key": ("string", "always"),
+        "at_ms": ("i64", "always"),
+        "by": ("string", "always"),
+        "authority": ("string", "always"),
+        "payloads": ("u64", "always"),
+        "labels": ("list of string", "always"),
+        "wyrd": ("string", "always"),
+    },
 }
 
 #: Every operation an event may name.
 OPS = ("fs.resolve", "fs.read", "fs.write", "fs.list", "fs.exists", "http", "model", "env",
        "clock", "sleep", "tool", "cite", "declassify")
 
-#: Where an event of each operation refers to blobs: ``args.<name>``, ``ok``, or
-#: ``ok.<name>``. A reference is a string; a null is none.
+#: Where an event of each operation refers to payloads: ``args.<name>``, ``ok``, or
+#: ``ok.<name>``. A reference is a string: a blob's hash, or a sealed payload's keyed
+#: name. A null is none, and neither is a listing's answer that is a list.
 REFERENCES: dict[str, tuple[str, ...]] = {
     "fs.read": ("ok",),
     "fs.write": ("args.text",),
+    "fs.list": ("ok",),
     "http": ("args.headers", "args.body", "ok.headers", "ok.body"),
     "model": ("args.system", "args.prompt", "ok.text"),
     "env": ("ok",),
     "tool": ("args.args", "ok"),
     "declassify": ("args.value",),
 }
+
+#: Which of an event's references are keyed names in a file that names a key (section 18
+#: of the specification): first those sealed when the event sent a label, then those
+#: sealed when it was answered with one.
+SEALS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "fs.read": ((), ("ok",)),
+    "fs.write": (("args.text",), ()),
+    "fs.list": ((), ("ok",)),
+    "http": (("args.headers", "args.body"), ("ok.headers", "ok.body")),
+    "model": (("args.system", "args.prompt"), ("ok.text",)),
+    "env": ((), ("ok",)),
+    "tool": (("args.args",), ("ok",)),
+    "declassify": (("args.value",), ()),
+}
+
+# What a keyed name begins with: the name of a payload kept sealed.
+_KEYED = "keyed:"
+
+# What a ledger writes in place of a secret payload: neither its text nor its hash.
+_SECRET = "secret"
+
+# How many bytes a sealed payload's tag takes, after its ciphertext.
+_TAG = 16
+
+_LOWER_HEX = frozenset("0123456789abcdef")
 
 # The deepest a payload may nest arrays and objects, counting the record itself.
 _DEEPEST = 127
@@ -245,6 +303,10 @@ class Verdict:
         in_doubt: The index of the act in flight when a durable run stopped, or None.
         resumptions: How many times the run was resumed.
         derived_from: The head of the recording a derived journal came from, or None.
+        key: The id of the key the file's labeled payloads are under, or None when it
+            names none. The key itself is never in the file.
+        sealed: How many payloads its events and its end refer to by a keyed name.
+        shredded: Whether it holds a tombstone: its key was destroyed, by its own word.
     """
 
     intact: bool
@@ -260,6 +322,9 @@ class Verdict:
     in_doubt: int | None = None
     resumptions: int = 0
     derived_from: str | None = None
+    key: str | None = None
+    sealed: int = 0
+    shredded: bool = False
 
     @property
     def line(self) -> int | None:
@@ -594,19 +659,21 @@ def _is_act(op: object, args: object) -> bool:
     return op == "fs.write" or (op == "http" and _get(args, "method") != "GET")
 
 
-def _references(event: _Object) -> list[str]:
-    """The blobs an event refers to, by the ``REFERENCES`` table.
+def _named(args: object, result: object, places: Sequence[str]) -> list[str]:
+    """The references at ``places`` of an interaction: each string found there.
 
     Args:
-        event: The event.
+        args: The interaction's arguments.
+        result: Its result, or None for an intent, which has none yet.
+        places: Where to look: ``args.<name>``, ``ok``, or ``ok.<name>``.
 
     Returns:
-        Each blob's hash.
+        Each reference, in the order of the places.
     """
     found = []
-    for place in REFERENCES.get(event["op"], ()):
+    for place in places:
         root, _, name = place.partition(".")
-        value = event["args"] if root == "args" else _get(event["result"], "ok")
+        value = args if root == "args" else _get(result, "ok")
         if name:
             value = _get(value, name)
         if type(value) is str:
@@ -614,9 +681,136 @@ def _references(event: _Object) -> list[str]:
     return found
 
 
+def _references(event: _Object) -> list[str]:
+    """The payloads an event refers to, by the ``REFERENCES`` table.
+
+    Args:
+        event: The event.
+
+    Returns:
+        Each payload's name: a blob's hash, or a sealed payload's keyed name.
+    """
+    return _named(event["args"], event["result"], REFERENCES.get(event["op"], ()))
+
+
+def _is_keyed(name: str) -> bool:
+    """Whether a reference is a keyed name: that of a payload kept sealed.
+
+    Args:
+        name: The reference.
+
+    Returns:
+        Whether it begins ``keyed:``.
+    """
+    return name.startswith(_KEYED)
+
+
+def _short(name: str) -> str:
+    """The start of a payload's name, for a message.
+
+    Args:
+        name: A blob's hash, or a keyed name.
+
+    Returns:
+        Its first eight digits, after ``keyed:`` if it is keyed.
+    """
+    return name[:len(_KEYED) + 8] if _is_keyed(name) else name[:8]
+
+
+def _is_key_id(text: str) -> bool:
+    """Whether ``text`` is a key's id as a record writes one.
+
+    Args:
+        text: The id.
+
+    Returns:
+        Whether it is 32 lowercase hexadecimal digits.
+    """
+    return len(text) == 32 and _LOWER_HEX.issuperset(text)
+
+
+def _is_keyed_name(text: str) -> bool:
+    """Whether ``text`` is a keyed name as a record writes one.
+
+    Args:
+        text: The name.
+
+    Returns:
+        Whether it is ``keyed:`` and 64 lowercase hexadecimal digits.
+    """
+    digits = text.removeprefix(_KEYED)
+    return _is_keyed(text) and len(digits) == 64 and _LOWER_HEX.issuperset(digits)
+
+
+def _is_sealed_text(text: str) -> bool:
+    """Whether ``text`` is what a sealed payload holds: a ciphertext and its tag, in base64.
+
+    The base64 is RFC 4648's, with its padding, and written one way only: a text another
+    decoder would read as the same bytes, with a line break or a bit set past the last
+    byte, is not it. What the bytes decrypt to is not checked: that takes the key.
+
+    Args:
+        text: The sealed record's ``text``.
+
+    Returns:
+        Whether it is base64 of at least the 16 bytes of a tag.
+    """
+    try:
+        held = base64.b64decode(text.encode("ascii"), validate=True)
+    except ValueError:  # not ASCII, or not base64
+        return False
+    return len(held) >= _TAG and base64.b64encode(held).decode("ascii") == text
+
+
+def _labeled(event: _Object) -> tuple[bool, bool]:
+    """Whether an event sent a label, and whether it was answered with one.
+
+    Args:
+        event: The event.
+
+    Returns:
+        The two, in that order. A declassification that took a label off, or left one
+        on, sent one, whatever its provenance says.
+    """
+    provenance = event["provenance"]
+    declassified = event["op"] == "declassify" and any(
+        isinstance(listed, list) and listed
+        for listed in (_get(event["args"], "removed"), _get(event["args"], "to")))
+    return (declassified or bool(provenance.get("labels_in")),
+            bool(provenance.get("labels_out")))
+
+
+def _in_the_clear(event: _Object, ledger: bool) -> bool:
+    """Whether an event keeps in the clear a payload that a file with a key seals.
+
+    That is a payload that carried a label, named by a hash anyone can compute, or a
+    listing's names written in the event itself. In a ledger, the word that stands for a
+    secret payload is neither.
+
+    Args:
+        event: The event.
+        ledger: Whether its file is a ledger.
+
+    Returns:
+        Whether it does.
+    """
+    def clear(name: str) -> bool:
+        return not (_is_keyed(name) or (ledger and name == _SECRET))
+
+    sent, answered = _labeled(event)
+    sends, answers = SEALS.get(event["op"], ((), ()))
+    args, result = event["args"], event["result"]
+    if sent and any(map(clear, _named(args, result, sends))):
+        return True
+    if not answered:
+        return False
+    listed = event["op"] == "fs.list" and isinstance(_get(result, "ok"), list)
+    return listed or any(map(clear, _named(args, result, answers)))
+
+
 # Each kind that comes after the header, as a message names it.
 _NOUNS = {"event": "an event", "intent": "an intent", "resumed": "a resumption",
-          "end": "the end of a run"}
+          "end": "the end of a run", "key": "a key", "tombstone": "a tombstone"}
 
 
 class _Reader:
@@ -630,6 +824,15 @@ class _Reader:
         self.records = 0
         self.pending: _Object | None = None
         self.resumptions = 0
+        # The id of the key the file names, the sealed payloads it holds, and the keyed
+        # names its events and its end refer to.
+        self.key: str | None = None
+        self.sealed: set[str] = set()
+        self.keyed: set[str] = set()
+        self.shredded = False
+        # The first event, in a file that names no key yet, that keeps in the clear a
+        # payload a key would seal.
+        self.clear: int | None = None
 
     @property
     def durable(self) -> bool:
@@ -641,21 +844,30 @@ class _Reader:
         """Whether the header, read already, says the file is a ledger."""
         return self.header is not None and self.header.get("ledger") is True
 
-    def refers(self, hashes: Sequence[str]) -> None:
-        """Checks each hash names a blob already read; none, in a ledger.
+    def refers(self, names: Sequence[str]) -> None:
+        """Holds a record's references.
+
+        One by a keyed name needs the key named before it, in a journal and a ledger
+        alike. In a journal each names a payload already read: a blob, or for a keyed
+        name a sealed payload. A ledger's are to payloads it never kept.
 
         Args:
-            hashes: The references.
+            names: The references.
 
         Raises:
-            _Broken: One names no blob read.
+            _Broken: One is keyed with no key named, or names no payload read.
         """
-        if self.ledger:
-            return
-        for name in hashes:
-            if name not in self.blobs:
-                raise _Broken("missing-blob",
-                              f"refers to blob {name[:8]}, which no record before it holds")
+        if self.key is None and any(map(_is_keyed, names)):
+            raise _Broken("no-key", "refers to a payload by a keyed hash, and no key is "
+                                    "named before it")
+        if not self.ledger:
+            for name in names:
+                held, what = ((self.sealed, "sealed payload") if _is_keyed(name)
+                              else (self.blobs, "blob"))
+                if name not in held:
+                    raise _Broken("missing-blob", f"refers to {what} {_short(name)}, which "
+                                                  "no record before it holds")
+        self.keyed.update(filter(_is_keyed, names))
 
     def add(self, number: int, record: _Object) -> None:
         """Takes the next record.
@@ -667,13 +879,19 @@ class _Reader:
         Raises:
             _Broken: It breaks a rule.
         """
-        if self.ended:
-            raise _Broken("after-end", "comes after the end of the run")
         kind = record["kind"]
+        if self.shredded:
+            raise _Broken("after-tombstone", "comes after the tombstone: nothing is written "
+                                             "once a key is destroyed")
+        # The one record that may follow the end is the tombstone of a run that ended.
+        if self.ended and kind != "tombstone":
+            raise _Broken("after-end", "comes after the end of the run")
         if kind == "blob":
             self.blob(record)
         elif kind == "run":
             self.run(record)
+        elif kind == "sealed":
+            self.sealed_payload(record)
         elif self.header is None:
             raise _Broken("before-header", f"is {_NOUNS[kind]} before the header")
         elif kind == "event":
@@ -682,6 +900,10 @@ class _Reader:
             self.intent(record)
         elif kind == "resumed":
             self.resumed(record)
+        elif kind == "key":
+            self.key_named(record)
+        elif kind == "tombstone":
+            self.tombstone(record)
         else:
             self.end(record)
         self.records = number
@@ -732,6 +954,14 @@ class _Reader:
             raise _Broken("event-index",
                           f"is event {record['index']}, where event {self.events} belongs")
         self.refers(_references(record))
+        # A payload that carries a label, by a hash anyone can compute: a file that names
+        # a key holds none, and one that names none is not given a key later.
+        if _in_the_clear(record, self.ledger):
+            if self.key is not None:
+                raise _Broken("unsealed", "keeps in the clear a payload that carries a "
+                                          "label, in a file that names a key to seal it under")
+            if self.clear is None:
+                self.clear = record["index"]
         intent, self.pending = self.pending, None
         if intent is not None:
             if intent["op"] != record["op"] or not _same(intent["args"], record["args"]):
@@ -758,6 +988,12 @@ class _Reader:
         if record["index"] != self.events:
             raise _Broken("intent-index",
                           f"intends event {record['index']}, where event {self.events} is next")
+        # What it will send is not written yet, only named: by a keyed name, only under a
+        # key the file has named.
+        sends, _ = SEALS.get(record["op"], ((), ()))
+        if self.key is None and any(map(_is_keyed, _named(record["args"], None, sends))):
+            raise _Broken("no-key", "intends an act by a keyed hash, and no key is named "
+                                    "before it")
         self.pending = record
 
     def resumed(self, record: _Object) -> None:
@@ -791,8 +1027,77 @@ class _Reader:
                                        f"and the journal holds {self.events}")
         if self.pending is not None:
             raise _Broken("end-in-doubt", "ends the run while an act it intended was not made")
-        self.refers([record["output"]])
+        # Where the file names a key, what the run returned is a payload too, sealed like
+        # what it printed: a run that handled what carries a label may give it back.
+        keyed = self.key is not None
+        value = record["value"]
+        named = value if keyed and type(value) is str and _is_keyed(value) else None
+        self.refers([record["output"]] + ([] if named is None else [named]))
+        if keyed and not _is_keyed(record["output"]):
+            raise _Broken("unsealed", "keeps what the run printed in the clear, in a file "
+                                      "that names a key to seal it under")
+        if keyed and value is not None and named is None:
+            raise _Broken("unsealed", "keeps what the run returned in the clear, in a file "
+                                      "that names a key to seal it under")
         self.ended = True
+
+    def key_named(self, record: _Object) -> None:
+        """The key the file's labeled payloads are under, by its id.
+
+        Args:
+            record: The key record.
+
+        Raises:
+            _Broken: A second key, an id that is not one, or a key named after an event
+                that keeps a labeled payload in the clear.
+        """
+        if self.key is not None:
+            raise _Broken("second-key", "names a second key: a file is sealed under one")
+        if not _is_key_id(record["id"]):
+            raise _Broken("seal-form", "names a key by an id that is not 32 hexadecimal digits")
+        if self.clear is not None:
+            raise _Broken("unsealed", f"names a key after event {self.clear}, which keeps in "
+                                      "the clear a payload that carries a label")
+        self.key = record["id"]
+
+    def sealed_payload(self, record: _Object) -> None:
+        """A payload kept sealed under the file's key. What it holds is not checked.
+
+        Args:
+            record: The sealed payload.
+
+        Raises:
+            _Broken: It is in a ledger, no key is named before it, or its name or its
+                text is not of the form the format gives it.
+        """
+        if self.ledger:
+            raise _Broken("ledger-blob", "is a sealed payload, and a ledger keeps no payload")
+        if self.key is None:
+            raise _Broken("no-key", "is a sealed payload, and no key is named before it")
+        if not _is_keyed_name(record["hash"]):
+            raise _Broken("seal-form", "is a sealed payload whose name is not `keyed:` and "
+                                       "64 hexadecimal digits")
+        if not _is_sealed_text(record["text"]):
+            raise _Broken("seal-form", f"sealed payload {_short(record['hash'])} does not "
+                                       "hold a ciphertext and its tag, in base64")
+        self.sealed.add(record["hash"])
+
+    def tombstone(self, record: _Object) -> None:
+        """Where the file's key was destroyed.
+
+        Args:
+            record: The tombstone.
+
+        Raises:
+            _Broken: The file names no key, or the tombstone is for another.
+        """
+        if self.key is None:
+            raise _Broken("no-key", "is a tombstone, and the file names no key to have "
+                                    "been destroyed")
+        if record["key"] != self.key:
+            raise _Broken("tombstone-key", f"is a tombstone for the key `{record['key']}`, "
+                                           f"and the file is sealed under `{self.key}`")
+        self.shredded = True
 
 
 def verify(data: bytes) -> Verdict:
@@ -851,6 +1156,9 @@ def verify(data: bytes) -> Verdict:
         in_doubt=None if reader.pending is None else reader.pending["index"],
         resumptions=reader.resumptions,
         derived_from=redacted["from_head"] if isinstance(redacted, dict) else None,
+        key=reader.key,
+        sealed=len(reader.keyed),
+        shredded=reader.shredded,
     )
 
 
@@ -888,7 +1196,7 @@ def _as_json(path: str, verdict: Verdict) -> dict[str, Any]:
                 "broken": broken}
     shown = {name: facts[name] for name in (
         "complete", "records", "events", "head", "derived_from", "durable", "ledger",
-        "in_doubt", "resumptions")}
+        "in_doubt", "resumptions", "key", "sealed", "shredded")}
     return {"schema": "weft.journal.verify.v0", "journal": path, "ok": True, **shown,
             "broken": None}
 
@@ -923,6 +1231,12 @@ def _as_text(path: str, verdict: Verdict) -> str:
         out += f"derived from {verdict.derived_from}\n"
     if verdict.ledger:
         out += "a ledger: each payload by its hash; it does not replay\n"
+    if verdict.key:
+        payloads = "payload" if verdict.sealed == 1 else "payloads"
+        out += (f"sealed: {verdict.sealed} {payloads} under the key `{verdict.key}`; not "
+                "opened: this checks a sealed payload's form, and takes no key\n")
+    if verdict.shredded:
+        out += "a tombstone says the key was destroyed\n"
     return out
 
 

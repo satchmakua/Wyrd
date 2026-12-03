@@ -35,6 +35,8 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+# Wiping a key's bytes once its file is written or read (M35).
+zeroize.workspace = true
 
 [lints]
 workspace = true

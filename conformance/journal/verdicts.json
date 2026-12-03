@@ -4,82 +4,82 @@
     {
       "file": "smallest.wyj",
       "about": "The smallest whole journal: a run that touched nothing. Its source, its header, what it printed, and its end.",
-      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
     },
     {
       "file": "base.wyj",
       "about": "A read and two acts: the journal most broken cases here are made from.",
-      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "72a8d5fdc412bf624871c68892f6a54d0e9c53c0a0fdfc1c6cd4d645eea83118"}
+      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "72a8d5fdc412bf624871c68892f6a54d0e9c53c0a0fdfc1c6cd4d645eea83118"}
     },
     {
       "file": "every-operation.wyj",
       "about": "Every operation answered, every header field set, and every part of provenance.",
-      "verdict": {"intact": true, "records": 32, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed"}
+      "verdict": {"intact": true, "records": 32, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed"}
     },
     {
       "file": "every-failure.wyj",
       "about": "Every operation the world can refuse refused, and a run that stopped with an error.",
-      "verdict": {"intact": true, "records": 28, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "aa6324b32bf0d16d8a322cd4010486659af50f314a04abc8210e00f90ab15b5c"}
+      "verdict": {"intact": true, "records": 28, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "aa6324b32bf0d16d8a322cd4010486659af50f314a04abc8210e00f90ab15b5c"}
     },
     {
       "file": "durable.wyj",
       "about": "A durable run: each act's intent before it.",
-      "verdict": {"intact": true, "records": 16, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "78c0b3ac3138dd9df601f9f8eb2038dda06b2a5d66c8fd9ffc2d77b26a36b53a"}
+      "verdict": {"intact": true, "records": 16, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "78c0b3ac3138dd9df601f9f8eb2038dda06b2a5d66c8fd9ffc2d77b26a36b53a"}
     },
     {
       "file": "durable-in-doubt.wyj",
       "about": "A durable run killed while its last act was in flight: it ends with that act's intent, and the act is in doubt.",
-      "verdict": {"intact": true, "records": 9, "events": 2, "complete": false, "durable": true, "ledger": false, "in_doubt": 2, "resumptions": 0, "derived_from": null, "head": "dcd327b6a8fdab49d01f6b138bbff3a2aa29afdb56b2664ac3c2ba45e1b36aa5"}
+      "verdict": {"intact": true, "records": 9, "events": 2, "complete": false, "durable": true, "ledger": false, "in_doubt": 2, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "dcd327b6a8fdab49d01f6b138bbff3a2aa29afdb56b2664ac3c2ba45e1b36aa5"}
     },
     {
       "file": "durable-resumed.wyj",
       "about": "The run of durable-in-doubt.wyj, resumed: where it went on, the act made again, and its end.",
-      "verdict": {"intact": true, "records": 18, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 1, "derived_from": null, "head": "199a9426bc6f7190886b2c6040e755d9fe1e7262b7d0d75e2130dc8b37e800fe"}
+      "verdict": {"intact": true, "records": 18, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 1, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "199a9426bc6f7190886b2c6040e755d9fe1e7262b7d0d75e2130dc8b37e800fe"}
     },
     {
       "file": "preview.wyj",
       "about": "A preview: its acts written down and not made, a wait not waited, and its own write read back.",
-      "verdict": {"intact": true, "records": 20, "events": 8, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d031373126844ab8018f5a45196857e91b3bd4b1df7983ec4319bc35a08607f9"}
+      "verdict": {"intact": true, "records": 20, "events": 8, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "d031373126844ab8018f5a45196857e91b3bd4b1df7983ec4319bc35a08607f9"}
     },
     {
       "file": "ledger.wyl",
       "about": "A ledger of every-operation.wyj's run: every payload by its hash, a secret as `secret`, and no blob.",
-      "verdict": {"intact": true, "records": 16, "events": 14, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "e1a67d727aab8178eb8d36ebedde489830adb9d78b551c8870b5b5d6bf833185"}
+      "verdict": {"intact": true, "records": 16, "events": 14, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "e1a67d727aab8178eb8d36ebedde489830adb9d78b551c8870b5b5d6bf833185"}
     },
     {
       "file": "process.wyj",
       "about": "A process's journal, as a session records it: the SDK and its ceiling, a tool call, and a citation.",
-      "verdict": {"intact": true, "records": 10, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "4ab45b70d4e5cecf459479052b4989d4dafb27070178ede0e91e6cf151e24bba"}
+      "verdict": {"intact": true, "records": 10, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "4ab45b70d4e5cecf459479052b4989d4dafb27070178ede0e91e6cf151e24bba"}
     },
     {
       "file": "redacted.wyj",
       "about": "every-operation.wyj without the response header x-account-id: a derived journal, naming the recording's head.",
-      "verdict": {"intact": true, "records": 31, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed", "head": "11894a4fd2b6c80a13d670111717b9180083368339a479d400e20b85e70607dd"}
+      "verdict": {"intact": true, "records": 31, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "d0e818e0d29dc08b51acf0336ad3fe788d9476995a2ce2fa08e2f5e2c53f89ed", "key": null, "sealed": 0, "shredded": false, "head": "11894a4fd2b6c80a13d670111717b9180083368339a479d400e20b85e70607dd"}
     },
     {
       "file": "cut-short.wyj",
       "about": "A recording that stops before the run finished: intact as far as it goes.",
-      "verdict": {"intact": true, "records": 29, "events": 13, "complete": false, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "2814f79358ac3c138604a79048b9d6fd4e9659e4bcc3afc7701826c88ecebd43"}
+      "verdict": {"intact": true, "records": 29, "events": 13, "complete": false, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "2814f79358ac3c138604a79048b9d6fd4e9659e4bcc3afc7701826c88ecebd43"}
     },
     {
       "file": "crlf.wyj",
       "about": "smallest.wyj with CRLF line ends: the same records, and the same head.",
-      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
     },
     {
       "file": "no-final-newline.wyj",
       "about": "smallest.wyj without the LF after its last record: a verifier reads it whole.",
-      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "d25e140def6470f9598ecb085a0bb83ba2f10e867acfab67e1257b7ff1c9ffd1"}
     },
     {
       "file": "unknown-field.wyj",
       "about": "An event with a field the format does not name: ignored, though its link covers it.",
-      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "966d10420b8abaff2b2fe09f113509e265ce5df9b4dc55a53a487b34d25a0789"}
+      "verdict": {"intact": true, "records": 14, "events": 3, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "966d10420b8abaff2b2fe09f113509e265ce5df9b4dc55a53a487b34d25a0789"}
     },
     {
       "file": "rewritten.wyj",
       "about": "smallest.wyj with its end's value changed and every link computed again: intact, with another head. Only a head kept elsewhere tells a consistent rewrite apart.",
-      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "head": "752c1c5021f5fed154279a131c19b3c3f1a9a9100f06441872d75cdbedb738f5"}
+      "verdict": {"intact": true, "records": 4, "events": 0, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": null, "sealed": 0, "shredded": false, "head": "752c1c5021f5fed154279a131c19b3c3f1a9a9100f06441872d75cdbedb738f5"}
     },
     {
       "file": "changed-byte.wyj",
@@ -240,6 +240,166 @@
       "file": "no-header.wyj",
       "about": "Blobs, and no header.",
       "verdict": {"intact": false, "record": 3, "rule": "no-header"}
+    },
+    {
+      "file": "sealed.wyj",
+      "about": "every-operation.wyj's run as Weft records it now: each payload that carries a label kept sealed, under a key the journal names by its id, and referred to by a keyed name. What carried no label is a blob, as before.",
+      "verdict": {"intact": true, "records": 35, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 15, "shredded": false, "head": "5bfbdb4bc7b6f7a8276a04e88c7933315954f460c842aa3ca74e0fdb637bab90"}
+    },
+    {
+      "file": "sealed.wyl",
+      "about": "The ledger of sealed.wyj's run: the same key, the same keyed names, and no payload.",
+      "verdict": {"intact": true, "records": 17, "events": 14, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 13, "shredded": false, "head": "4a87af9ccc22ec5b38b057a441ae01d961510baa65a5167293d484b1feb9b488"}
+    },
+    {
+      "file": "sealed-durable.wyj",
+      "about": "A sealed durable run: an intent names what its act will send by the keyed name its event will.",
+      "verdict": {"intact": true, "records": 18, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 8, "shredded": false, "head": "20fdf3a78c364ac36a64bfc9c4f2b8d2082342aaf20d0fa8de8f3dceeddf4a7a"}
+    },
+    {
+      "file": "sealed-in-doubt.wyj",
+      "about": "sealed-durable.wyj killed while its last act was in flight: its last intent names a sealed payload that no record holds yet.",
+      "verdict": {"intact": true, "records": 10, "events": 2, "complete": false, "durable": true, "ledger": false, "in_doubt": 2, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 2, "shredded": false, "head": "04e34111674c84688e9c165d4c922ee608dae72a92070b037cb43da6617d74a5"}
+    },
+    {
+      "file": "sealed-resumed.wyj",
+      "about": "The run of sealed-in-doubt.wyj, resumed with its key: what it went on to record is sealed under the same one.",
+      "verdict": {"intact": true, "records": 20, "events": 3, "complete": true, "durable": true, "ledger": false, "in_doubt": null, "resumptions": 1, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 8, "shredded": false, "head": "07c795803c7cf59150b5ca8ac4dd1e54fb67541be7eded0bb5fb99a60bafb9e9"}
+    },
+    {
+      "file": "sealed-redacted.wyj",
+      "about": "sealed.wyj derived without the response header x-account-id: every sealed payload is copied as it is, and a response whose headers are sealed keeps them whole.",
+      "verdict": {"intact": true, "records": 35, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": "5bfbdb4bc7b6f7a8276a04e88c7933315954f460c842aa3ca74e0fdb637bab90", "key": "727e04892470351ae869653ede91582f", "sealed": 15, "shredded": false, "head": "69ee99866d93ff988485a7828814d672d6a408375da28c7a2a9ae74db18a1c43"}
+    },
+    {
+      "file": "sealed-rewritten.wyj",
+      "about": "sealed.wyj with one sealed payload's text swapped for another's, every link computed again: intact, since a verdict takes no key. A reader with the key finds that the payload does not open.",
+      "verdict": {"intact": true, "records": 35, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 15, "shredded": false, "head": "9d3e090335d0dce52415109f5cb03d706e52e403b8059c2e5643c23fdeaea614"}
+    },
+    {
+      "file": "shredded.wyj",
+      "about": "sealed.wyj after its key was destroyed: the same records, and a tombstone after the end.",
+      "verdict": {"intact": true, "records": 36, "events": 14, "complete": true, "durable": false, "ledger": false, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 15, "shredded": true, "head": "81a988f3a63a9f9141e049f1b8a8b865921e4e7e92b0e5776aa721802fd5e47f"}
+    },
+    {
+      "file": "shredded.wyl",
+      "about": "sealed.wyl after the key was destroyed: the same records, and a tombstone.",
+      "verdict": {"intact": true, "records": 18, "events": 14, "complete": true, "durable": false, "ledger": true, "in_doubt": null, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 13, "shredded": true, "head": "3f5ccdd9e0debd47c9db3b9bd429bac24972b3ebf60575342849e8c0bb8da910"}
+    },
+    {
+      "file": "shredded-in-doubt.wyj",
+      "about": "sealed-in-doubt.wyj after its key was destroyed: the tombstone is its last record, with no end before it, and the act is still in doubt.",
+      "verdict": {"intact": true, "records": 11, "events": 2, "complete": false, "durable": true, "ledger": false, "in_doubt": 2, "resumptions": 0, "derived_from": null, "key": "727e04892470351ae869653ede91582f", "sealed": 2, "shredded": true, "head": "c1ce336ea924ec21f82d1c018fec148fb980d63c0b7bf5c07d8103f3028bcbcd"}
+    },
+    {
+      "file": "sealed-without-key.wyj",
+      "about": "sealed.wyj without its key record: its first sealed payload has no key named before it.",
+      "verdict": {"intact": false, "record": 5, "rule": "no-key"}
+    },
+    {
+      "file": "keyed-without-key.wyl",
+      "about": "sealed.wyl without its key record: an event names a payload by a keyed name with no key named before it.",
+      "verdict": {"intact": false, "record": 3, "rule": "no-key"}
+    },
+    {
+      "file": "tombstone-without-key.wyj",
+      "about": "smallest.wyj with a tombstone: the file names no key to have been destroyed.",
+      "verdict": {"intact": false, "record": 5, "rule": "no-key"}
+    },
+    {
+      "file": "intent-without-key.wyj",
+      "about": "durable.wyj with an intent that names what it will write by a keyed name: no key is named before it.",
+      "verdict": {"intact": false, "record": 6, "rule": "no-key"}
+    },
+    {
+      "file": "end-without-key.wyj",
+      "about": "smallest.wyj with an end that names what the run printed by a keyed name: no key is named before it.",
+      "verdict": {"intact": false, "record": 4, "rule": "no-key"}
+    },
+    {
+      "file": "second-key.wyj",
+      "about": "sealed.wyj with its key record written twice.",
+      "verdict": {"intact": false, "record": 6, "rule": "second-key"}
+    },
+    {
+      "file": "key-id-in-capitals.wyj",
+      "about": "sealed.wyj with its key's id in capitals: an id is 32 lowercase hexadecimal digits.",
+      "verdict": {"intact": false, "record": 5, "rule": "seal-form"}
+    },
+    {
+      "file": "key-before-header.wyj",
+      "about": "sealed.wyj with its key record moved before its header.",
+      "verdict": {"intact": false, "record": 3, "rule": "before-header"}
+    },
+    {
+      "file": "key-after-clear.wyj",
+      "about": "base.wyj, recorded before payloads were sealed, with a key record after its first event: that event keeps a payload that carries a label in the clear, and a file seals all of them or none.",
+      "verdict": {"intact": false, "record": 6, "rule": "unsealed"}
+    },
+    {
+      "file": "sealed-name-short.wyj",
+      "about": "sealed.wyj with a sealed payload's name one digit short.",
+      "verdict": {"intact": false, "record": 6, "rule": "seal-form"}
+    },
+    {
+      "file": "sealed-text-short.wyj",
+      "about": "sealed.wyj with a sealed payload holding 3 bytes: less than the 16 of a tag.",
+      "verdict": {"intact": false, "record": 6, "rule": "seal-form"}
+    },
+    {
+      "file": "sealed-text-not-base64.wyj",
+      "about": "sealed.wyj with a character outside base64's alphabet in a sealed payload.",
+      "verdict": {"intact": false, "record": 6, "rule": "seal-form"}
+    },
+    {
+      "file": "sealed-text-trailing-bit.wyj",
+      "about": "sealed.wyj with a bit set past the last byte of a sealed payload's base64: a lenient decoder reads the same bytes, and the format writes one text for them.",
+      "verdict": {"intact": false, "record": 9, "rule": "seal-form"}
+    },
+    {
+      "file": "missing-sealed.wyj",
+      "about": "sealed.wyj without a sealed payload an event refers to, linked.",
+      "verdict": {"intact": false, "record": 6, "rule": "missing-blob"}
+    },
+    {
+      "file": "sealed-in-ledger.wyl",
+      "about": "sealed.wyl with a sealed payload after its key record: a ledger keeps no payload.",
+      "verdict": {"intact": false, "record": 4, "rule": "ledger-blob"}
+    },
+    {
+      "file": "unsealed-answer.wyj",
+      "about": "sealed.wyj with a read's answer, which carried a label, referred to as a blob: by a hash anyone can compute.",
+      "verdict": {"intact": false, "record": 10, "rule": "unsealed"}
+    },
+    {
+      "file": "unsealed-listing.wyj",
+      "about": "sealed.wyj with a listing's names, which carried a label, written in its event.",
+      "verdict": {"intact": false, "record": 7, "rule": "unsealed"}
+    },
+    {
+      "file": "unsealed-output.wyj",
+      "about": "sealed.wyj with what the run printed referred to as a blob: a file that names a key seals its end.",
+      "verdict": {"intact": false, "record": 35, "rule": "unsealed"}
+    },
+    {
+      "file": "unsealed-value.wyj",
+      "about": "sealed.wyj with what the run returned written in its end.",
+      "verdict": {"intact": false, "record": 35, "rule": "unsealed"}
+    },
+    {
+      "file": "unsealed-answer.wyl",
+      "about": "sealed.wyl with a read's answer, which carried a label, named by a hash anyone can compute.",
+      "verdict": {"intact": false, "record": 6, "rule": "unsealed"}
+    },
+    {
+      "file": "tombstone-of-another-key.wyj",
+      "about": "shredded.wyj with a tombstone for a key that is not the file's.",
+      "verdict": {"intact": false, "record": 36, "rule": "tombstone-key"}
+    },
+    {
+      "file": "after-tombstone.wyj",
+      "about": "shredded.wyj with a record after its tombstone: nothing is written once a key is destroyed.",
+      "verdict": {"intact": false, "record": 37, "rule": "after-tombstone"}
     }
   ]
 }

@@ -68,18 +68,39 @@
 //!   the events before it were answered from this journal, and those after it were made
 //!   live, by the toolchain it names, at the time it names.
 //!
+//! The journal of a run that recorded a payload carrying a label (M35, §13.4, ADR-0044)
+//! has three more, and its ledger the first and the last of them:
+//!
+//! - `key` — the key those payloads are under, by its id, before the first of them. The
+//!   key itself is never in the file: a [`Keyring`] gives it to the recorder, and keeps
+//!   it somewhere else.
+//! - `sealed` — a payload that carried a label, kept encrypted under that key and
+//!   referred to by a *keyed* hash of its text ([`KEYED`]). Without the key the text
+//!   cannot be read, and the name cannot be computed or held against a guess. A ledger
+//!   refers to such a payload by the same name, and holds none.
+//! - `tombstone` — last of all, where the key was destroyed: what was sealed under it,
+//!   when it was destroyed, by whom, and under what authority.
+//!
 //! # What this does and does not promise
 //!
 //! A hash chain gives tamper *evidence*, not tamper *resistance* (§13.4): anyone who can
 //! rewrite the file can rewrite it consistently, from any record onward. `verify` finds
 //! every change made without recomputing the links, and a consistent rewrite is caught
-//! only by comparing the head with one kept elsewhere. Signing journals is later work
-//! (Phase 4). A journal *derived* from a recording — by [`redact`], to publish it
+//! only by comparing the head with one kept elsewhere. Journals are not signed (M36). A
+//! journal *derived* from a recording — by [`redact`], to publish it
 //! without the account identifiers a server put in its responses — is a different
 //! journal with a different head, and its header names the recording's head and what
 //! was left out. The journal holds what replay needs, so it holds what the run read —
 //! including secrets passed in the environment — and has to be kept as carefully as
 //! they are.
+//!
+//! A payload that carried a label is sealed, so the file holds it only for someone who
+//! has the key as well, and destroying the key is how it is erased: the chain and every
+//! record's form still verify, and a replay stops at the first payload it cannot read.
+//! Sealing does not hide everything. Paths, URLs, sizes, times, label names, and error
+//! messages stay in the clear, a journal recorded before M35 keeps its labeled payloads
+//! in the clear for good, and destroying a key file does not show that no copy of the
+//! key is left (`docs/spec/journal.md`, section 18, lists all of it).
 
 mod chain;
 mod encode;
@@ -89,6 +110,12 @@ mod record;
 mod redact;
 mod replay;
 mod resume;
+mod seal;
+
+pub use seal::{
+    is_key_id, is_keyed, is_keyed_name, sealed_len, Cipher, Key, Keyring, Open, Seal, Sealer,
+    KEYED, KEY_MAGIC,
+};
 
 pub use chain::{
     blob_hash, read, read_bytes, read_tail, Broken, Journal, Rule, Writer, MAGIC, NO_HEADER,
@@ -120,6 +147,58 @@ pub enum Record {
     Resumed(Resumed),
     /// How the run finished.
     End(End),
+    /// The key the payloads after it are sealed under, by its id (M35).
+    Key(KeyNote),
+    /// A payload that carries a label, kept sealed under the key.
+    Sealed(Sealed),
+    /// Where the key was destroyed: what was sealed can no longer be read.
+    Tombstone(Tombstone),
+}
+
+/// The key a file's labeled payloads are under (M35, §13.4, ADR-0044): its id, which is
+/// derived from the key and says nothing of it. The key itself is never in the file. It
+/// is written once, after the header and before the first payload sealed under it, or in
+/// a ledger before the first record that names a payload by a keyed hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyNote {
+    /// The key's id: 32 hexadecimal digits.
+    pub id: String,
+}
+
+/// A payload that carries a label, as a journal keeps it: encrypted under the file's
+/// key, by the keyed hash of its text. Whoever holds the key reads it; once the key is
+/// destroyed, nobody does, and nothing ties what it held to its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealed {
+    /// Its name: `keyed:` and the keyed BLAKE3 hash of its text.
+    pub hash: String,
+    /// Kept for replay, never shown, as a blob's is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// The payload, sealed: its ciphertext and tag, in base64.
+    pub text: String,
+}
+
+/// Where a file's key was destroyed (`wyrd journal shred`, §13.4): what was redacted,
+/// when, by whom, and under what authority. Who and why are the operator's word,
+/// written down and not verified. It is the last record, after the end if the run had
+/// one, so the chain covers it as it covers everything before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    /// The id of the key destroyed: the file's.
+    pub key: String,
+    /// When, in milliseconds since the Unix epoch.
+    pub at_ms: i64,
+    /// Who destroyed it, as stated: a principal's chain.
+    pub by: String,
+    /// Under what authority, as stated.
+    pub authority: String,
+    /// How many payloads the file named under the key when it was destroyed.
+    pub payloads: usize,
+    /// The labels those payloads carried, in name order.
+    pub labels: Vec<String>,
+    /// The toolchain that destroyed the key and wrote this.
+    pub wyrd: String,
 }
 
 /// In a durable journal, an act about to be made: written down, and synced, before the

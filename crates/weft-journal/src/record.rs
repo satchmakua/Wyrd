@@ -13,7 +13,8 @@ use wyrd_eval::{
 };
 
 use crate::chain::{blob_hash, Journal, Writer};
-use crate::encode::{Answer, Call, HashOnly, Payloads};
+use crate::encode::{Answer, Call, Named, Payloads};
+use crate::seal::{Keyring, Sealer};
 use crate::{
     Clock, CredentialNote, Definition, End, EnvVar, Event, Header, Intent, PrincipalRecord,
     ProcessNote, Program, Record, Resumed,
@@ -23,16 +24,40 @@ use crate::{
 /// hash, since a hash of a short secret can be undone by trying every value (§13.4).
 pub const SECRET: &str = "secret";
 
-/// Payloads as a ledger keeps them: by hash alone, and a secret one not at all.
-struct Ledgered;
+/// Where a recording's key comes from, and the key once it has one (M35).
+#[derive(Debug, Default)]
+struct Keys {
+    /// Where the key is made and kept. A recording given none cannot write down a
+    /// payload that carries a label, and stops its run at the first.
+    ring: Option<Box<dyn Keyring>>,
+    /// The key, from the first payload sealed: the record names it then, and not before.
+    sealer: Option<Sealer>,
+}
 
-impl Payloads for Ledgered {
-    fn put(&mut self, text: &str, secret: bool) -> String {
-        if secret {
-            SECRET.to_string()
-        } else {
-            blob_hash(text)
+impl Keys {
+    /// The key to seal under, named in the record before anything is sealed under it.
+    /// The first call asks the keyring for it, which keeps it before giving it.
+    fn sealer<W: Write>(&mut self, writer: &mut Writer<W>, kind: &str) -> Result<&Sealer, String> {
+        if let Some(sealer) = self.sealer.take() {
+            return Ok(self.sealer.insert(sealer));
         }
+        let Some(ring) = &mut self.ring else {
+            return Err(
+                "a payload that carries a label has to be recorded sealed, and this \
+                 recording was given nowhere to keep a key"
+                    .to_string(),
+            );
+        };
+        let sealer = ring.sealer().map_err(|why| {
+            format!(
+                "a payload that carries a label has to be recorded sealed, and no key could \
+                 be kept: {why}"
+            )
+        })?;
+        writer
+            .key(&sealer.key().id())
+            .map_err(|error| format!("its {kind} could not be written: {error}"))?;
+        Ok(self.sealer.insert(sealer))
     }
 }
 
@@ -160,24 +185,79 @@ pub struct Recorder<H: Host, W: Write> {
     /// was doing. A ledger beneath a preview never sees what the preview answers itself,
     /// so what ran before it is carried to the next interaction that does reach it.
     noted: bool,
+    /// Where the key comes from, and the key once a payload has been sealed (M35).
+    keys: Keys,
 }
 
-/// Payloads written to the journal as they are met. A write that fails is kept, to
-/// stop the run with.
-struct Stored<'w, W: Write> {
-    writer: &'w mut Writer<W>,
-    error: Option<io::Error>,
+/// Payloads written down as they are met: a journal stores each, a ledger keeps its
+/// name alone, and a secret one not at all. One that carries a label is sealed (M35):
+/// stored encrypted in a journal, and named by a keyed hash in both. What fails is
+/// kept, to stop the run with: a payload that could not be sealed is never written.
+struct Stored<'r, W: Write> {
+    writer: &'r mut Writer<W>,
+    keys: &'r mut Keys,
+    ledger: bool,
+    /// Whether the payloads put now carry a label: one side of an interaction at a time.
+    seal: bool,
+    error: Option<String>,
+}
+
+impl<W: Write> Stored<'_, W> {
+    /// What this record is called in a message.
+    fn kind(&self) -> &'static str {
+        if self.ledger {
+            "ledger"
+        } else {
+            "journal"
+        }
+    }
+
+    /// The name of a payload that carries a label, sealed under the key.
+    fn sealed(&mut self, text: &str, secret: bool) -> Result<String, String> {
+        let kind = self.kind();
+        let sealer = self.keys.sealer(self.writer, kind)?;
+        if self.ledger {
+            return Ok(sealer.name(text));
+        }
+        self.writer
+            .sealed(text, secret, sealer)
+            .map_err(|error| format!("its {kind} could not be written: {error}"))
+    }
+
+    /// The name of a payload that carries none, as records always kept one.
+    fn plain(&mut self, text: &str, secret: bool) -> Result<String, String> {
+        if self.ledger {
+            return Ok(blob_hash(text));
+        }
+        self.writer
+            .blob(text, secret)
+            .map_err(|error| format!("its journal could not be written: {error}"))
+    }
 }
 
 impl<W: Write> Payloads for Stored<'_, W> {
     fn put(&mut self, text: &str, secret: bool) -> String {
-        match self.writer.blob(text, secret) {
-            Ok(hash) => hash,
-            Err(error) => {
-                self.error.get_or_insert(error);
-                blob_hash(text)
+        // A ledger keeps nothing of a secret payload, sealed or not.
+        if self.ledger && secret {
+            return SECRET.to_string();
+        }
+        let named = if self.seal {
+            self.sealed(text, secret)
+        } else {
+            self.plain(text, secret)
+        };
+        match named {
+            Ok(name) => name,
+            Err(failure) => {
+                self.error.get_or_insert(failure);
+                // The event this would have named is not written.
+                String::new()
             }
         }
+    }
+
+    fn listed_by_name(&self) -> bool {
+        self.ledger || self.seal
     }
 }
 
@@ -331,7 +411,19 @@ impl<H: Host, W: Write> Recorder<H, W> {
             durable: recording.durable,
             ledger,
             noted: true,
+            keys: Keys::default(),
         })
+    }
+
+    /// Give the recording where its key comes from (M35, ADR-0044). It asks the first
+    /// time it meets a payload that carries a label, and not before, so a run that
+    /// records nothing labeled makes no key and its record is what it always was. A
+    /// recording given no keyring writes no labeled payload down: it stops its run at
+    /// the first. A run going on with a journal that names a key seals under that one.
+    #[must_use]
+    pub fn with_keys(mut self, keyring: Box<dyn Keyring>) -> Self {
+        self.keys.ring = Some(keyring);
+        self
     }
 
     /// Go on with the journal of a durable run that stopped (M22): what comes next is
@@ -341,8 +433,30 @@ impl<H: Host, W: Write> Recorder<H, W> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the journal's head is not a link.
+    /// Returns an error if the journal's head is not a link, or if what the run goes on
+    /// to record could not be sealed as the format requires (M35): the journal names a
+    /// key it was not opened with, its key was destroyed, or it was recorded before
+    /// payloads were sealed and keeps one that carries a label in the clear.
     pub fn resume(inner: H, out: W, journal: &Journal, at_ms: i64) -> io::Result<Self> {
+        if journal.tombstone.is_some() {
+            return Err(io::Error::other(
+                "the journal's key was destroyed: what it sealed cannot be read, so the run \
+                 cannot go on from it",
+            ));
+        }
+        if journal.locked() {
+            return Err(io::Error::other(
+                "the journal is sealed under a key it was not opened with, so the run cannot \
+                 go on from it",
+            ));
+        }
+        if let (None, Some(event)) = (&journal.key, journal.in_the_clear()) {
+            return Err(io::Error::other(format!(
+                "the journal was recorded before payloads that carry a label were sealed: \
+                 event {event} keeps one in the clear, and a journal seals all of them or \
+                 none"
+            )));
+        }
         let mut watch: Box<dyn Stopwatch> = Box::new(Monotonic::new());
         let began = watch.now_us();
         let writer = Writer::continuing(out, journal)?;
@@ -360,6 +474,12 @@ impl<H: Host, W: Write> Recorder<H, W> {
             durable: true,
             ledger: false,
             noted: true,
+            // The key the journal names, which it was opened with: what comes next is
+            // sealed under the same one.
+            keys: Keys {
+                ring: None,
+                sealer: journal.sealer().cloned(),
+            },
         })
     }
 
@@ -401,16 +521,22 @@ impl<H: Host, W: Write> Recorder<H, W> {
     /// whose journal cannot take the intent does not make the act.
     fn intend(&mut self, call: &Call) -> Result<(), String> {
         self.reaching()?;
+        self.keyed_for(call)?;
         if !self.durable {
             return Ok(());
         }
         let began = self.watch.now_us();
+        // What the act will send is named as its event will name it: by a keyed hash
+        // where it carries a label (M35). Nothing of it is written yet.
+        let sealed = call.seals(&self.provenance).sent;
+        let key = self.keys.sealer.as_ref().map(Sealer::key);
+        let args = call.args(&mut Named(key.filter(|_| sealed)));
         let written = self
             .writer
             .write(&Record::Intent(Intent {
                 index: self.events,
                 op: call.op().to_string(),
-                args: call.args(&mut HashOnly),
+                args,
             }))
             .and_then(|()| self.writer.flush());
         let spent = self.since(began);
@@ -420,6 +546,24 @@ impl<H: Host, W: Write> Recorder<H, W> {
             self.failure = Some(failure.clone());
             failure
         })
+    }
+
+    /// Before a call that sends what carries a label past the run: its key is kept, and
+    /// named in the record, before anything is sent (M35). A run whose record cannot
+    /// seal what it sends does not send it.
+    fn keyed_for(&mut self, call: &Call) -> Result<(), String> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        if !call.seals(&self.provenance).sent {
+            return Ok(());
+        }
+        let began = self.watch.now_us();
+        let kind = self.kind();
+        let keyed = self.keys.sealer(&mut self.writer, kind).map(|_| ());
+        let spent = self.since(began);
+        self.writing += spent;
+        keyed.inspect_err(|failure| self.failure = Some(failure.clone()))
     }
 
     /// Before an act or a model call: a ledger holds the observations before it in
@@ -455,25 +599,21 @@ impl<H: Host, W: Write> Recorder<H, W> {
         }
         let began = self.watch.now_us();
         let at_us = self.elapsed_us();
-        let (args, result, error) = if self.ledger {
-            let args = call.args(&mut Ledgered);
-            let mut result = answer.to_json(&mut Ledgered);
-            // A listing's names are what the world answered, kept by their hash too.
-            if call.op() == "fs.list" {
-                if let Some(names) = result.get_mut("ok") {
-                    *names = serde_json::Value::String(blob_hash(&names.to_string()));
-                }
-            }
-            (args, result, None)
-        } else {
-            let mut stored = Stored {
-                writer: &mut self.writer,
-                error: None,
-            };
-            let args = call.args(&mut stored);
-            let result = answer.to_json(&mut stored);
-            (args, result, stored.error)
+        // What the interaction sent and what it was answered are sealed apart: each
+        // where it carries a label (M35). A ledger keeps a listing's names by their
+        // hash, as it keeps every answer.
+        let seals = call.seals(&self.provenance);
+        let mut stored = Stored {
+            writer: &mut self.writer,
+            keys: &mut self.keys,
+            ledger: self.ledger,
+            seal: seals.sent,
+            error: None,
         };
+        let args = call.args(&mut stored);
+        stored.seal = seals.answered;
+        let result = answer.to_json(&mut stored);
+        let error = stored.error;
         // The interaction reaches the operating system before the program is handed
         // its answer, so the record never trails what the program acted on. A ledger
         // holds an observation until something reaches past the run, or a label comes
@@ -484,7 +624,7 @@ impl<H: Host, W: Write> Recorder<H, W> {
             || call.op() == "declassify";
         let waits = self.ledger && !passes;
         let written = match error {
-            Some(error) => Err(error),
+            Some(failure) => Err(failure),
             None => self
                 .writer
                 .write(&Record::Event(Event {
@@ -496,16 +636,15 @@ impl<H: Host, W: Write> Recorder<H, W> {
                     result,
                     previewed,
                 }))
-                .and_then(|()| if waits { Ok(()) } else { self.writer.flush() }),
+                .and_then(|()| if waits { Ok(()) } else { self.writer.flush() })
+                .map_err(|error| format!("its {} could not be written: {error}", self.kind())),
         };
         match written {
             Ok(()) => {
                 self.events += 1;
                 self.noted = true;
             }
-            Err(error) => {
-                self.failure = Some(format!("its {} could not be written: {error}", self.kind()));
-            }
+            Err(failure) => self.failure = Some(failure),
         }
         let spent = self.since(began);
         self.writing += spent;
@@ -530,12 +669,25 @@ impl<H: Host, W: Write> Recorder<H, W> {
         if let Some(failure) = self.failure.take() {
             return Err(io::Error::other(failure));
         }
+        let began = self.watch.now_us();
+        // Once the record names a key, what the run printed and what it gave back are
+        // sealed too (M35): a run that handled what carries a label may print it, or
+        // return it. A record that names none keeps both as it always did.
+        let keyed = self.writer.keyed();
+        let mut stored = Stored {
+            writer: &mut self.writer,
+            keys: &mut self.keys,
+            ledger: self.ledger,
+            seal: keyed,
+            error: None,
+        };
         let (status, value, error, output, performances) = match outcome {
             Ok(run) => {
                 let value = serde_json::to_value(&run.value).map_err(io::Error::other)?;
-                // What the run gave back is a payload too: a ledger keeps its hash.
-                let value = if self.ledger {
-                    serde_json::Value::String(blob_hash(&value.to_string()))
+                // What the run gave back is a payload too: a ledger keeps its hash, and
+                // a journal that seals keeps it sealed, by reference.
+                let value = if stored.ledger || keyed {
+                    serde_json::Value::String(stored.put(&value.to_string(), false))
                 } else {
                     value
                 };
@@ -549,13 +701,11 @@ impl<H: Host, W: Write> Recorder<H, W> {
                 None,
             ),
         };
-        let began = self.watch.now_us();
         let lines = serde_json::to_string(output).map_err(io::Error::other)?;
-        let output = if self.ledger {
-            blob_hash(&lines)
-        } else {
-            self.writer.blob(&lines, false)?
-        };
+        let output = stored.put(&lines, false);
+        if let Some(failure) = stored.error {
+            return Err(io::Error::other(failure));
+        }
         let duration_us = self.elapsed_us();
         self.writer.write(&Record::End(End {
             events: self.events,
@@ -628,7 +778,10 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
     fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
         let call = Call::Http(request);
         // A GET observes; every other kind of request acts, and is intended first.
-        if request.method != "GET" {
+        // Either way, what it sends that carries a label has its key kept first.
+        if request.method == "GET" {
+            self.keyed_for(&call)?;
+        } else {
             self.intend(&call)?;
         }
         let answer = self.inner.http(request);
@@ -638,6 +791,7 @@ impl<H: Host, W: Write> Host for Recorder<H, W> {
 
     fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
         self.reaching()?;
+        self.keyed_for(&Call::Model(call))?;
         let answer = self.inner.model(call);
         // What it cost, at the price the operator gave for the model, if they gave one.
         let cost = match (&answer, call.price) {

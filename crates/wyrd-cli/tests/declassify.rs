@@ -281,24 +281,45 @@ fn it_is_journaled_with_its_reason_its_labels_and_who_made_it() {
         json!(["#1 `Declassify` granted for internal"])
     );
     assert!(event.get("previewed").is_none(), "{event}");
-    // It comes before the write of what it released, and what was declassified is in
-    // the journal, with the label it carried.
+    // It comes before the write of what it released. What was declassified is in the
+    // journal sealed, under the key the run kept apart from it (M35): the value with
+    // the label it carried is nowhere in the clear, and the record that holds it is
+    // the one the event names.
     let write = events.iter().find(|e| e["op"] == "fs.write").unwrap();
     assert!(event["index"].as_u64().unwrap() < write["index"].as_u64().unwrap());
     let journal = fs::read_to_string(dir.join("run.wyj")).unwrap();
     assert!(
-        journal.contains(r#"\"value\":\"2 sites\",\"labels\":[\"internal\"]"#),
+        !journal.contains(r#"\"labels\":[\"internal\"]"#),
         "{journal}"
     );
+    let name = event["args"]["value"]["sealed"].as_str().unwrap();
+    assert!(name.starts_with("keyed:"), "{event}");
+    assert!(
+        journal.contains(&format!(r#""kind":"sealed","hash":"{name}""#)),
+        "{journal}"
+    );
+    assert_eq!(shown["key"], json!(key_of(&journal)), "{shown}");
+}
+
+/// The id of the key a journal or a ledger names, from its `key` record.
+fn key_of(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|line| line.contains(r#""kind":"key""#))
+        .expect("the file names a key");
+    let record: Value = serde_json::from_str(line.split_once(' ').unwrap().1).unwrap();
+    record["id"].as_str().unwrap().to_string()
 }
 
 #[test]
 fn the_ledger_holds_it_and_why_lists_it() {
     let dir = recorded("declassify-ledger");
-    // The ledger, written beside the run: the same event, the value by its hash, the
-    // reason in the clear, and no payload at all.
+    // The ledger, written beside the run: the same event, the value by a keyed hash
+    // (M35: the hash of a value this short is not found by trying), the reason in the
+    // clear, and no payload at all.
     let ledger = fs::read_to_string(dir.join(".wyrd/ledger/run-1.wyl")).unwrap();
     assert!(!ledger.contains(r#""kind":"blob""#), "{ledger}");
+    assert!(!ledger.contains(r#""kind":"sealed""#), "{ledger}");
     assert!(!ledger.contains("2 sites"), "{ledger}");
     let line = ledger
         .lines()
@@ -308,11 +329,17 @@ fn the_ledger_holds_it_and_why_lists_it() {
     assert_eq!(record["args"]["reason"], "a count, with no name in it");
     assert_eq!(record["args"]["removed"], json!(["internal"]));
     assert_eq!(record["provenance"]["principal"], "human:satchel");
-    let hash = record["args"]["value"].as_str().unwrap();
+    let name = record["args"]["value"].as_str().unwrap();
+    let digits = name.strip_prefix("keyed:").expect("a keyed hash");
     assert!(
-        hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()),
-        "{hash}"
+        digits.len() == 64 && digits.chars().all(|c| c.is_ascii_hexdigit()),
+        "{name}"
     );
+    // The journal and the ledger of one run are under one key, so the value has one
+    // name in both.
+    let journal = fs::read_to_string(dir.join("run.wyj")).unwrap();
+    assert_eq!(key_of(&ledger), key_of(&journal));
+    assert!(journal.contains(name), "{journal}");
     let verified = wyrd(&dir, &["journal", "verify", ".wyrd/ledger/run-1.wyl"]);
     assert!(verified.status.success(), "{}", stdout(&verified));
 

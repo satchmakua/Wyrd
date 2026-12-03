@@ -13,11 +13,16 @@ The input is split into chunks of 1024 bytes, each chunk into blocks of 64. A ch
 blocks are compressed in turn into its chaining value. The chunks' chaining values are
 then merged in pairs, as a binary tree, into one. The compression that makes the final
 value carries the ``ROOT`` flag, and its first 32 bytes are the hash.
+
+BLAKE3 has two more modes, which a journal uses for the payloads it keeps sealed (section
+18 of the format's specification): the keyed hash (``keyed_digest``), which names a sealed
+payload, and key derivation (``derive_key``), which makes a key's id and the keys it names
+and seals with. Each is the same tree with other starting words and a flag of its own.
 """
 
 import struct
 
-__all__ = ["digest", "hexdigest"]
+__all__ = ["digest", "hexdigest", "keyed_digest", "derive_key"]
 
 # The initial chaining value: the first 32 bits of the fractional parts of the square roots
 # of the first eight primes, as SHA-256 has them.
@@ -40,6 +45,10 @@ _CHUNK_START = 1
 _CHUNK_END = 2
 _PARENT = 4
 _ROOT = 8
+# The mode's flag, on every compression of a hash made in it: none for the default hash.
+_KEYED_HASH = 16
+_DERIVE_KEY_CONTEXT = 32
+_DERIVE_KEY_MATERIAL = 64
 
 _BLOCK_LEN = 64
 _CHUNK_LEN = 1024
@@ -131,7 +140,8 @@ def _compress(cv: _Words, m: _Words, counter: int, length: int, flags: int) -> _
     return (s0 ^ s8, s1 ^ s9, s2 ^ s10, s3 ^ s11, s4 ^ s12, s5 ^ s13, s6 ^ s14, s7 ^ s15)
 
 
-def _chunk(data: bytes, start: int, end: int, counter: int, root: int) -> _Words:
+def _chunk(data: bytes, start: int, end: int, counter: int, root: int, key: _Words,
+           mode: int) -> _Words:
     """A chunk's chaining value: its blocks compressed in turn.
 
     Args:
@@ -141,34 +151,71 @@ def _chunk(data: bytes, start: int, end: int, counter: int, root: int) -> _Words
             empty input.
         counter: The chunk's index.
         root: ``_ROOT`` when the chunk is the whole input, else 0.
+        key: The words the chunk starts from: ``_IV``, or a key's.
+        mode: The mode's flag, 0 for the default hash.
 
     Returns:
         The chunk's chaining value, or the hash's words when ``root`` is ``_ROOT``.
     """
-    cv: _Words = _IV
-    flags = _CHUNK_START
+    cv = key
+    flags = _CHUNK_START | mode
     offset = start
     while end - offset > _BLOCK_LEN:
         cv = _compress(cv, _WORDS.unpack_from(data, offset), counter, _BLOCK_LEN, flags)
-        flags = 0
+        flags = mode
         offset += _BLOCK_LEN
     last = data[offset:end]
     block = _WORDS.unpack(last.ljust(_BLOCK_LEN, b"\0"))
     return _compress(cv, block, counter, len(last), flags | _CHUNK_END | root)
 
 
-def _parent(left: _Words, right: _Words, root: int) -> _Words:
+def _parent(left: _Words, right: _Words, root: int, key: _Words, mode: int) -> _Words:
     """A parent's chaining value: its children's, compressed as one block.
 
     Args:
         left: The left child's chaining value.
         right: The right child's.
         root: ``_ROOT`` when the parent is the tree's root, else 0.
+        key: The words a parent starts from: ``_IV``, or a key's.
+        mode: The mode's flag, 0 for the default hash.
 
     Returns:
         The parent's chaining value, or the hash's words at the root.
     """
-    return _compress(_IV, left + right, 0, _BLOCK_LEN, _PARENT | root)
+    return _compress(key, left + right, 0, _BLOCK_LEN, _PARENT | mode | root)
+
+
+def _hash(data: bytes, key: _Words, mode: int) -> bytes:
+    """The hash of ``data`` in one of BLAKE3's modes.
+
+    Args:
+        data: The input.
+        key: The words every chunk and parent starts from: ``_IV``, or a key's.
+        mode: The mode's flag, 0 for the default hash.
+
+    Returns:
+        The hash: 32 bytes.
+    """
+    data = bytes(data)
+    if len(data) <= _CHUNK_LEN:
+        return struct.pack("<8I", *_chunk(data, 0, len(data), 0, _ROOT, key, mode))
+    chunks = (len(data) + _CHUNK_LEN - 1) // _CHUNK_LEN
+    # Every chunk but the last, each merged with the subtrees it completes: after chunk
+    # ``n``, the stack holds one subtree for each bit set in ``n + 1``.
+    stack: list[_Words] = []
+    for index in range(chunks - 1):
+        cv = _chunk(data, index * _CHUNK_LEN, (index + 1) * _CHUNK_LEN, index, 0, key, mode)
+        done = index + 1
+        while done & 1 == 0:
+            cv = _parent(stack.pop(), cv, 0, key, mode)
+            done >>= 1
+        stack.append(cv)
+    # The last chunk, merged with every subtree left, from the nearest; the last merge is
+    # the root.
+    cv = _chunk(data, (chunks - 1) * _CHUNK_LEN, len(data), chunks - 1, 0, key, mode)
+    while len(stack) > 1:
+        cv = _parent(stack.pop(), cv, 0, key, mode)
+    return struct.pack("<8I", *_parent(stack.pop(), cv, _ROOT, key, mode))
 
 
 def digest(data: bytes) -> bytes:
@@ -180,26 +227,42 @@ def digest(data: bytes) -> bytes:
     Returns:
         The hash: 32 bytes.
     """
-    data = bytes(data)
-    if len(data) <= _CHUNK_LEN:
-        return struct.pack("<8I", *_chunk(data, 0, len(data), 0, _ROOT))
-    chunks = (len(data) + _CHUNK_LEN - 1) // _CHUNK_LEN
-    # Every chunk but the last, each merged with the subtrees it completes: after chunk
-    # ``n``, the stack holds one subtree for each bit set in ``n + 1``.
-    stack: list[_Words] = []
-    for index in range(chunks - 1):
-        cv = _chunk(data, index * _CHUNK_LEN, (index + 1) * _CHUNK_LEN, index, 0)
-        done = index + 1
-        while done & 1 == 0:
-            cv = _parent(stack.pop(), cv, 0)
-            done >>= 1
-        stack.append(cv)
-    # The last chunk, merged with every subtree left, from the nearest; the last merge is
-    # the root.
-    cv = _chunk(data, (chunks - 1) * _CHUNK_LEN, len(data), chunks - 1, 0)
-    while len(stack) > 1:
-        cv = _parent(stack.pop(), cv, 0)
-    return struct.pack("<8I", *_parent(stack.pop(), cv, _ROOT))
+    return _hash(data, _IV, 0)
+
+
+def keyed_digest(key: bytes, data: bytes) -> bytes:
+    """The BLAKE3 keyed hash of ``data`` under ``key``.
+
+    Args:
+        key: The key: 32 bytes.
+        data: The input.
+
+    Returns:
+        The hash: 32 bytes.
+
+    Raises:
+        ValueError: The key is not 32 bytes.
+    """
+    if len(key) != 32:
+        raise ValueError("a BLAKE3 key is 32 bytes")
+    return _hash(data, struct.unpack("<8I", key), _KEYED_HASH)
+
+
+def derive_key(context: str, material: bytes) -> bytes:
+    """A key derived from ``material`` for the purpose ``context`` names.
+
+    The context is hashed first, in a mode of its own, and the material is then hashed
+    with what that gives as its key. Two contexts give keys that say nothing of each other.
+
+    Args:
+        context: What the key is for: a string fixed in the program that derives it.
+        material: What it is derived from.
+
+    Returns:
+        The derived key: 32 bytes.
+    """
+    of_context = _hash(context.encode("utf-8"), _IV, _DERIVE_KEY_CONTEXT)
+    return _hash(material, struct.unpack("<8I", of_context), _DERIVE_KEY_MATERIAL)
 
 
 def hexdigest(data: bytes) -> str:

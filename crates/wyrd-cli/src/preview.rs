@@ -22,6 +22,7 @@ use wyrd_syntax::parse;
 
 use crate::durable::JournalFile;
 use crate::journal::{open, plural, record_run};
+use crate::keys::Keys;
 use crate::ledger::{self, LedgerAt};
 use crate::{credentials, outcome_report, run_facts, RunOptions};
 
@@ -226,27 +227,61 @@ fn not_executed(path: &str, reason: &str, json: bool) -> (String, bool) {
     (format!("not executed — {reason}\nnothing was done\n"), true)
 }
 
+/// The same, with the flag that would let it be executed, as data, where there is one.
+fn not_executed_for(path: &str, reason: &str, repair: &Value, json: bool) -> (String, bool) {
+    let (report, failed) = not_executed(path, reason, json);
+    if json && !repair.is_null() {
+        if let Ok(Value::Object(mut facts)) = serde_json::from_str(&report) {
+            facts.insert("repair".into(), repair.clone());
+            return (Value::Object(facts).to_string(), failed);
+        }
+    }
+    (report, failed)
+}
+
+/// Where an execution is written down, and where keys are kept: the journal `--record`
+/// names, if it names one; the ledger, if it writes one; and the key directory, where
+/// the preview's key is looked for and the execution's own is made (M35).
+#[derive(Clone, Debug)]
+pub struct Keeping<'a> {
+    /// The journal to record the execution to, if it is recorded.
+    pub record: Option<&'a Path>,
+    /// Where the execution's ledger goes, if it writes one.
+    pub ledger: Option<LedgerAt>,
+    /// The key directory.
+    pub keys: Keys,
+}
+
 /// Execute a preview: run the program again — the previewed one, or `program` in its
 /// place — under what the preview ran under, with every observation answered from the
 /// preview's journal and every act performed through `host` only if it is the act the
 /// preview recorded next. Returns the report and whether the execution fell short.
+///
+/// A preview that sealed payloads (M35) is executed only with its key, found in
+/// `keeping.keys`. The execution is a run of its own: what it records that carries a label
+/// is sealed under a key of its own, kept in the same directory.
 #[must_use]
 pub fn execute_report(
     path: &str,
     bytes: &[u8],
     program: Option<(&str, &str)>,
     host: &mut (dyn Host + Send),
-    record: Option<&Path>,
-    ledger: Option<&LedgerAt>,
+    keeping: &Keeping,
     json: bool,
 ) -> (String, bool) {
-    let journal = match open(bytes) {
+    let (record, ledger) = (keeping.record, keeping.ledger.as_ref());
+    let mut journal = match open(bytes) {
         Ok(journal) => journal,
         Err(broken) => {
             let reason = format!("`{path}` is broken at {broken}");
             return not_executed(path, &reason, json);
         }
     };
+    let sealing = crate::journal::Sealing::of(&mut journal, &keeping.keys);
+    if let Some((why, repair)) = sealing.locked(&journal, &keeping.keys) {
+        let reason = format!("`{path}`: {why}");
+        return not_executed_for(path, &reason, &repair, json);
+    }
     if journal.header.process.is_some() {
         let reason = format!("`{path}` is the journal of a process, not of a Wyrd run");
         return not_executed(path, &reason, json);
@@ -293,6 +328,8 @@ pub fn execute_report(
     options.credentials.clone_from(&header.credentials);
     options.policies.clone_from(&config.policies);
     options.labels.clone_from(&config.labels);
+    // An execution is a run of its own, with a key of its own (M35).
+    options.keys = Some(keeping.keys.fresh());
     if let Some(first) = wyrd_eval::ungranted(&parsed.module, &header.entry, &config.grants).first()
     {
         let reason = format!(
@@ -317,6 +354,7 @@ pub fn execute_report(
     };
     let ledgered = done.ledgered.take();
     let (report, failed) = done.report(path, held, &options, &journal, json);
+    let report = crate::keys::with_key(report, json, options.keys.as_ref());
     match (ledger_path, ledgered) {
         (Some(at), Some(Ok(summary))) => (ledger::with_ledger(report, json, &at, &summary), failed),
         (Some(at), Some(Err(problem))) => (ledger::unfinished(report, json, &at, &problem), true),
@@ -393,12 +431,13 @@ fn execute_on<'r>(
                 options,
                 config.clock_start_ms,
             );
-            let mut written = weft_journal::Recorder::ledger(
+            let written = weft_journal::Recorder::ledger(
                 &mut execute,
                 JournalFile::new(file, false),
                 recording,
             )
             .map_err(|e| format!("its ledger could not be written: {e}"))?;
+            let mut written = crate::keys::lend(written, options.keys.as_ref());
             let (outcome, recorded) = run_held(held, options, config, &mut written, kept.record)?;
             let summary = written
                 .finish(&outcome)

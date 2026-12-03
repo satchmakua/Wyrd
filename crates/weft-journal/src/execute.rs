@@ -76,6 +76,19 @@ impl<'j, H: Host> Execute<'j, H> {
                     .to_string(),
             );
         }
+        // An execution answers from what the preview saw and makes the acts it
+        // recorded, so it has to read them: a preview that sealed any of it is executed
+        // with its key, or not at all (M35).
+        if let (true, Some(key)) = (preview.locked(), &preview.key) {
+            let why = if preview.tombstone.is_some() {
+                "and the key was destroyed"
+            } else {
+                "which was not given"
+            };
+            return Err(format!(
+                "it is sealed under the key `{key}`, {why}: what it previewed cannot be read"
+            ));
+        }
         match &preview.end {
             Some(end) if end.status == "ok" => {}
             Some(end) => {

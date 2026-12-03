@@ -25,6 +25,7 @@
 mod fs;
 mod http;
 mod model;
+pub mod seal;
 
 pub use http::{Credential, DEFAULT_TIMEOUT};
 pub use model::DEFAULT_MODEL_TIMEOUT;

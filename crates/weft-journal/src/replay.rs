@@ -21,7 +21,8 @@ use wyrd_eval::{
 };
 
 use crate::chain::Journal;
-use crate::encode::{self, describe, describe_provenance, Call, HashOnly};
+use crate::encode::{self, describe, describe_provenance, event_blobs, Call, Named};
+use crate::seal::is_keyed;
 use crate::Event;
 
 /// Where a replay parted from its record.
@@ -44,6 +45,9 @@ pub struct Replay<'j> {
     next: usize,
     provenance: Provenance,
     divergence: Option<Divergence>,
+    /// The event the replay stopped at for want of the journal's key (M35): the first
+    /// that holds a sealed payload, which can be neither compared nor answered from.
+    sealed: Option<usize>,
 }
 
 /// What a diverged replay answers while the interpreter stops.
@@ -135,6 +139,7 @@ impl<'j> Replay<'j> {
             next: 0,
             provenance: Provenance::default(),
             divergence: None,
+            sealed: None,
         }
     }
 
@@ -142,6 +147,32 @@ impl<'j> Replay<'j> {
     #[must_use]
     pub fn answered(&self) -> usize {
         self.next
+    }
+
+    /// Where the replay stopped because the journal is sealed under a key it was not
+    /// opened with (M35), if it did: at the first event that holds a sealed payload, or
+    /// at the end of a run whose result is sealed. Everything before it was replayed
+    /// and compared, and nothing after it can be. This is not a divergence: the run did
+    /// not part from its record, the record could not be read. Ask before
+    /// [`Replay::finish`], which has nothing to say of a replay that stopped here.
+    #[must_use]
+    pub fn sealed(&self) -> Option<String> {
+        if let Some(event) = self.sealed {
+            return Some(format!("event {event}"));
+        }
+        let over = self.divergence.is_none() && self.next == self.journal.events.len();
+        (self.journal.locked() && over && self.journal.end.is_some()).then(|| "the end".to_string())
+    }
+
+    /// How a call's payloads are named, as its record names them: by a keyed hash where
+    /// the record seals what a call like it sends, under the key the journal was opened
+    /// with (M35), and otherwise by the hash anyone can compute. A journal that names no
+    /// key seals nothing, whatever labels its run carried.
+    pub(crate) fn named(&self, call: &Call) -> Named<'j> {
+        match self.journal.sealer() {
+            Some(sealer) if call.seals(&self.provenance).sent => Named(Some(sealer.key())),
+            _ => Named(None),
+        }
     }
 
     fn diverge(&mut self, at: String, recorded: String, replayed: String) {
@@ -172,7 +203,7 @@ impl<'j> Replay<'j> {
 
     /// The recorded event this call should be, if it is.
     pub(crate) fn expect(&mut self, call: &Call) -> Option<&'j Event> {
-        if self.divergence.is_some() {
+        if self.divergence.is_some() || self.sealed.is_some() {
             return None;
         }
         let at = format!("event {}", self.next);
@@ -183,13 +214,19 @@ impl<'j> Replay<'j> {
             );
             let replayed = format!(
                 "{}, for {}",
-                call.describe(),
+                call.describe(&mut self.named(call)),
                 describe_provenance(&self.provenance)
             );
             self.diverge(at, recorded, replayed);
             return None;
         };
-        if event.op != call.op() || event.args != call.args(&mut HashOnly) {
+        // A payload sealed under a key that is not here can be neither compared with
+        // what this run sends nor answered from: the replay stops, and says so (M35).
+        if self.journal.locked() && event_blobs(event).iter().any(|name| is_keyed(name)) {
+            self.sealed = Some(self.next);
+            return None;
+        }
+        if event.op != call.op() || event.args != call.args(&mut self.named(call)) {
             let recorded = format!(
                 "{}, for {}",
                 describe(event, self.journal),
@@ -197,7 +234,7 @@ impl<'j> Replay<'j> {
             );
             let replayed = format!(
                 "{}, for {}",
-                call.describe(),
+                call.describe(&mut self.named(call)),
                 describe_provenance(&self.provenance)
             );
             self.diverge(at, recorded, replayed);
@@ -229,17 +266,22 @@ impl<'j> Replay<'j> {
             self.diverge(
                 format!("event {}", event.index),
                 "an answer this toolchain cannot read".to_string(),
-                call.describe(),
+                call.describe(&mut self.named(call)),
             );
         }
         decoded
     }
 
-    /// After the run: the first place it parted from its record, if it did.
+    /// After the run: the first place it parted from its record, if it did. A replay
+    /// that stopped for want of the journal's key parted nowhere, and what it left
+    /// uncompared is what [`Replay::sealed`] names.
     #[must_use]
     pub fn finish(&self, outcome: &Result<Run, RuntimeError>) -> Option<Divergence> {
         if let Some(divergence) = &self.divergence {
             return Some(divergence.clone());
+        }
+        if self.sealed.is_some() {
+            return None;
         }
         if let Some(event) = self.journal.events.get(self.next) {
             return Some(Divergence {
@@ -253,6 +295,11 @@ impl<'j> Replay<'j> {
             });
         }
         let end = self.journal.end.as_ref()?;
+        // What the run printed and returned is sealed too, in a journal that names a
+        // key: without the key there is nothing here to compare them with.
+        if self.journal.locked() {
+            return None;
+        }
         let recorded_output = self.journal.output().unwrap_or_default();
         let (status, value, error, output) = match outcome {
             Ok(run) => (
@@ -289,7 +336,8 @@ impl<'j> Replay<'j> {
             ),
             _ => format!("stopped: {}", error.map_or("", String::as_str)),
         };
-        let recorded = ending(&end.status, end.value.as_ref(), end.error.as_ref());
+        let returned = self.journal.value();
+        let recorded = ending(&end.status, returned.as_ref(), end.error.as_ref());
         let replayed = ending(status, value.as_ref(), error.as_ref());
         (recorded != replayed).then(|| Divergence {
             at: "the result".to_string(),
@@ -385,6 +433,12 @@ impl Host for Replay<'_> {
     }
 
     fn halted(&mut self) -> Option<String> {
+        if let Some(event) = self.sealed {
+            return Some(format!(
+                "the replay stopped at event {event}, which holds a payload sealed under a key \
+                 that was not given"
+            ));
+        }
         self.divergence
             .as_ref()
             .map(|divergence| format!("the replay diverged from its record at {}", divergence.at))

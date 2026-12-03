@@ -60,6 +60,14 @@ impl<H: Host, W: Write> Preview<H, W> {
         })
     }
 
+    /// Give the preview where its key comes from (M35): what it records that carries a
+    /// label is sealed, as a recording's is, and the run that executes it needs the key.
+    #[must_use]
+    pub fn with_keys(mut self, keyring: Box<dyn crate::Keyring>) -> Self {
+        self.recorder = self.recorder.with_keys(keyring);
+        self
+    }
+
     /// How many acts the program has asked for so far, none of them performed.
     #[must_use]
     pub fn acts(&self) -> usize {

@@ -7,8 +7,8 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M34 of the
-[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first four milestones of
+built with them. It is everything through milestone M35 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first five milestones of
 Phase 4, and the four of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
@@ -104,6 +104,29 @@ is in an [ADR](docs/adr).
   does not read is refused (`W7001`), with the edit that makes it read wherever only one
   reading is plain. A policy with no flow rule has the hash it had, and a run held to
   none records as before (M34, ADR-0043).
+- **Sealed payloads and erasure.** A recorded run that writes down a payload carrying a
+  label makes one random key and keeps it in a file apart from the record
+  (`.wyrd/keys/<id>.key`, or beneath `--keys <dir>`). Every such payload is sealed under
+  it: encrypted in the journal with ChaCha20-Poly1305, and named in the journal and the
+  ledger by a BLAKE3 hash keyed with the key, so the name of a short value cannot be
+  found by trying values. No labeled payload is recorded in the clear: a run that cannot
+  keep its key stops there, with `--keys` as the repair. `wyrd journal shred <file> --as
+  <principal> --authority <text>` (new, `wyrd.journal.shred.v0`) destroys the key file
+  and appends a tombstone that says who did, when, under what authority, and what was
+  sealed. The record still verifies, and a replay stops at the first payload it cannot
+  read (status `sealed`, exit 1). `replay`, `journal verify`, `journal show`, `why`,
+  `run --execute`, and `durable resume` take `--keys <dir>`. With the key at hand
+  `journal verify` opens every sealed payload and fails where one does not open, or
+  where a copy of a destroyed key is found. `wyrd.journal.verify.v0` gains `key`,
+  `sealed`, `shredded`, `tombstone`, `opened`, `unopened`, `key_destroyed`, and
+  `key_kept`; the Python verifier's verdict gains the first three. The journal format
+  stays `wyrd.journal.v0`, and gains the record kinds `key`, `sealed`, and `tombstone`
+  and six rules a reader checks, 28 in all. The corpus holds 80 cases, with a labeled
+  run sealed under a published test key. A run that records nothing labeled makes no
+  key and records byte for byte as before, and no diagnostic code changed. Destroying a
+  key file does not show that no copy of the key is left; paths, URLs, sizes, times,
+  and error messages are not sealed; and a journal recorded before this keeps its
+  labeled payloads in the clear (M35, ADR-0044).
 - **Preview and execute.** A preview makes a run's observations and only lists its
   acts. An execution makes exactly those acts, or stops before the first that differs
   (M17, ADR-0013).
@@ -130,9 +153,9 @@ is in an [ADR](docs/adr).
   gain fields (M31.6, ADR-0038).
 - **The journal format, written down.** [docs/spec/journal.md](docs/spec/journal.md), a
   draft until 1.0, specifies a journal and a ledger: the lines, every record and field,
-  the chain, blobs and secrets, redaction, versions, and 22 named rules a reader checks in
-  order. `wyrd journal verify --json` names the rule a broken journal breaks
-  (`broken.rule`). A conformance corpus, `conformance/journal/`, holds 48 journals and
+  the chain, blobs and secrets, redaction, versions, and the named rules a reader checks
+  in order. `wyrd journal verify --json` names the rule a broken journal breaks
+  (`broken.rule`). A conformance corpus, `conformance/journal/`, holds journals and
   ledgers with the verdict each must get. A second verifier in the Python SDK,
   `weft.journal`, was written from the specification in the standard library alone, with
   BLAKE3 written out in Python (`weft.blake3`). It gives every verdict in the corpus, and
@@ -142,7 +165,7 @@ is in an [ADR](docs/adr).
 
 `wyrd` has `check`, `run`, `build`, `fmt`, `elaborate`, `effects`, `defs`, `holes`,
 `policy`, `audit`, `verify`, `test`, `admit`, `authors`, `replay`, `why`,
-`journal verify|show|redact`, `durable resume`, `session`, `lsp`, `bench`, `hash`,
+`journal verify|show|redact|shred`, `durable resume`, `session`, `lsp`, `bench`, `hash`,
 `tokens`, `parse`, and `version`.
 Each has a `--json` face with a versioned schema, tested by round-tripping it, except
 `lsp`, whose interface is the protocol it speaks. `wyrd fmt`
@@ -223,6 +246,8 @@ it is planned again.
 
 - Types are gradual, with no soundness claim.
 - The journal and the ledger are tamper-evident, not signed.
+- Erasure destroys a key file, and nothing shows that no copy of the key is left. Only
+  payloads that carried a label when recorded are sealed.
 - Labels follow explicit flows only: control flow carries none. The checker's advice at
   a bound sees only the labels a program declares and refuses nothing, so the check that
   holds is the run's, at each sink. Nothing checks that a declassification's reason

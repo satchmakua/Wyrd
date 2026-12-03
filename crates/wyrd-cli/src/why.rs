@@ -16,10 +16,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{json, Value};
-use weft_journal::{blob_hash, describe, describe_provenance, shown, Event, Journal};
+use weft_journal::{blob_hash, describe, describe_provenance, is_keyed, shown, Event, Journal};
 use wyrd_store::authorship::{Admission, Log};
 
-use crate::journal::{open, plural};
+use crate::journal::{open, plural, returned_json};
+use crate::keys::Keys;
 
 /// What `wyrd why` is asked about.
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +74,8 @@ struct Ran<'j> {
 
 /// Answer `wyrd why` about `asked` in the journal `bytes`, with authors from the store's
 /// log `store` (the text of `<store_dir>/store.wys`, if there is one). The flag on the
-/// result says whether it was refused.
+/// result says whether it was refused. A result that was sealed (M35) is shown where the
+/// run's key is in `keys`, and said to be sealed where it is not.
 #[must_use]
 pub fn why_report(
     path: &str,
@@ -81,9 +83,10 @@ pub fn why_report(
     asked: Asked<'_>,
     store: Option<&str>,
     store_dir: &str,
+    keys: &Keys,
     json: bool,
 ) -> (String, bool) {
-    let journal = match open(bytes) {
+    let mut journal = match open(bytes) {
         Ok(journal) => journal,
         Err(broken) => {
             let reason =
@@ -91,6 +94,9 @@ pub fn why_report(
             return refuse(path, &reason, None, json);
         }
     };
+    // An answer says what is known without the key, so a key that is not at hand, or is
+    // not this file's, is no refusal.
+    let _ = keys.open(&mut journal);
     let store = match store.map(Log::read) {
         None => Store::None,
         Some(Ok(log)) => Store::Read(log),
@@ -115,12 +121,17 @@ pub fn why_report(
 /// answer is the run whose last write of it left it as it is now, by hash; when it has
 /// changed since every run that wrote it, the newest run that wrote it, and the answer
 /// says the file has changed. For an interaction or the result, the newest run.
+///
+/// A write that carried a label is in its ledger by a keyed hash (M35), and the file is
+/// held to it with the run's key, from `keys`. Where the key is not there, whether the
+/// file is as that run left it cannot be told, and the answer says so.
 #[must_use]
 pub fn from_ledgers(
     dir: &Path,
     asked: Asked<'_>,
     store: Option<&str>,
     store_dir: &str,
+    keys: &Keys,
     json: bool,
 ) -> (String, bool) {
     let shown_dir = dir.display().to_string();
@@ -136,6 +147,7 @@ pub fn from_ledgers(
                 asked,
                 store,
                 store_dir,
+                keys,
                 json,
             ),
             Err(e) => refuse(
@@ -146,11 +158,11 @@ pub fn from_ledgers(
             ),
         };
     };
-    // What the file holds now, by the name a ledger knows it by.
-    let now = std::fs::read_to_string(file)
-        .ok()
-        .map(|text| blob_hash(&text));
-    let mut newest_writer: Option<(String, Vec<u8>)> = None;
+    // What the file holds now, to be named as a ledger names what was written.
+    let now = std::fs::read_to_string(file).ok();
+    // The newest run that wrote the file, and whether what it wrote can be held to the
+    // file at all.
+    let mut newest_writer: Option<(String, Vec<u8>, Option<&'static str>)> = None;
     for ledger in &ledgers {
         let Ok(bytes) = std::fs::read(ledger) else {
             continue;
@@ -162,34 +174,49 @@ pub fn from_ledgers(
         let Ok(Some(index)) = locate(&journal, asked) else {
             continue;
         };
-        let wrote = journal.events[index].args["text"]
-            .as_str()
-            .map(str::to_string);
+        let wrote = journal.events[index].args["text"].as_str();
+        let same = now
+            .as_deref()
+            .zip(wrote)
+            .map(|(now, wrote)| same_text(&journal, keys, now, wrote));
         let path = ledger.display().to_string();
-        if now.is_some() && wrote == now {
+        if same == Some(Some(true)) {
             let found = Found {
                 file,
                 ledgers: ledgers.len(),
                 state: "as-written",
             };
             return found.add(
-                why_report(&path, &bytes, asked, store, store_dir, json),
+                why_report(&path, &bytes, asked, store, store_dir, keys, json),
                 json,
             );
         }
         if newest_writer.is_none() {
-            newest_writer = Some((path, bytes));
+            // Why what it wrote cannot be held to the file, where it cannot: its key is
+            // not at hand, or was destroyed.
+            let untold = (same == Some(None)).then(|| {
+                if keys.gone(&journal).is_some() {
+                    "shredded"
+                } else {
+                    "sealed"
+                }
+            });
+            newest_writer = Some((path, bytes, untold));
         }
     }
     match newest_writer {
-        Some((path, bytes)) => {
+        Some((path, bytes, untold)) => {
             let found = Found {
                 file,
                 ledgers: ledgers.len(),
-                state: if now.is_some() { "changed" } else { "missing" },
+                state: match (&now, untold) {
+                    (None, _) => "missing",
+                    (Some(_), Some(untold)) => untold,
+                    (Some(_), None) => "changed",
+                },
             };
             found.add(
-                why_report(&path, &bytes, asked, store, store_dir, json),
+                why_report(&path, &bytes, asked, store, store_dir, keys, json),
                 json,
             )
         }
@@ -202,6 +229,21 @@ pub fn from_ledgers(
             refuse(&shown_dir, &reason, None, json)
         }
     }
+}
+
+/// Whether `now`, a file's text, is what a ledger says a run wrote, by the name `wrote`.
+/// `None` where it cannot be told: the write carried a label, so it is named by a keyed
+/// hash (M35), and the run's key is not in `keys`, or was destroyed.
+fn same_text(ledger: &Journal, keys: &Keys, now: &str, wrote: &str) -> Option<bool> {
+    if !is_keyed(wrote) {
+        return Some(blob_hash(now) == wrote);
+    }
+    // A ledger whose key was destroyed is not read with one, whatever is in `keys`.
+    if keys.gone(ledger).is_some() {
+        return None;
+    }
+    let sealer = keys.find(ledger.key.as_deref()?).ok()??;
+    Some(sealer.name(now) == wrote)
 }
 
 /// Why there is nothing to ask.
@@ -219,7 +261,9 @@ struct Found<'a> {
     /// How many ledgers there were to search.
     ledgers: usize,
     /// `as-written`: the file holds what this run wrote. `changed`: it holds something
-    /// else now. `missing`: it is not there, or is not text.
+    /// else now. `missing`: it is not there, or is not text. `sealed`: what this run
+    /// wrote is named by a keyed hash, and its key is not at hand, so which of the first
+    /// two it is cannot be told (M35). `shredded`: the same, and the key was destroyed.
     state: &'static str,
 }
 
@@ -245,6 +289,21 @@ impl Found<'_> {
             "changed" => format!(
                 "the newest of {} that wrote `{}`; it has changed since: what it holds now \
                  is not what this run wrote",
+                plural(self.ledgers, "ledger"),
+                self.file
+            ),
+            "sealed" => format!(
+                "the newest of {} that wrote `{}`; what it wrote carried a label, so its \
+                 ledger names it by a keyed hash, and the run's key is not at hand: whether \
+                 the file is as this run left it cannot be told (`--keys <dir>` names the \
+                 directory that holds the key)",
+                plural(self.ledgers, "ledger"),
+                self.file
+            ),
+            "shredded" => format!(
+                "the newest of {} that wrote `{}`; what it wrote carried a label, so its \
+                 ledger names it by a keyed hash, and the run's key was destroyed: whether \
+                 the file is as this run left it cannot be told",
                 plural(self.ledgers, "ledger"),
                 self.file
             ),
@@ -514,7 +573,7 @@ impl<'j> Answer<'j> {
         let result = match (self.event, &self.journal.end) {
             (None, Some(end)) => json!({
                 "status": end.status,
-                "value": end.value,
+                "value": returned_json(self.journal),
                 "error": end.error,
                 "output": self.journal.output(),
                 "output_hash": end.output,
@@ -615,23 +674,33 @@ impl<'j> Answer<'j> {
                 let _ = writeln!(out, "\nthe result");
                 let _ = writeln!(
                     out,
-                    "  {ending}; what it printed, by hash {}",
-                    crate::ledger::short(&end.output)
+                    "  {ending}; what it printed, {}",
+                    crate::ledger::by_hash(&end.output)
                 );
             }
             (None, Some(end)) => {
+                // What a run that sealed payloads returned and printed is sealed too, and
+                // is read only with its key (M35).
+                let locked = self.journal.locked();
                 let ending = match end.status.as_str() {
+                    "ok" if locked && end.value.is_some() => {
+                        "returned a value that is sealed".to_string()
+                    }
                     "ok" => format!(
                         "returned {}",
-                        end.value
-                            .as_ref()
-                            .map_or_else(|| "nothing".to_string(), Value::to_string)
+                        self.journal
+                            .value()
+                            .map_or_else(|| "nothing".to_string(), |value| value.to_string())
                     ),
                     _ => format!("stopped: {}", end.error.as_deref().unwrap_or_default()),
                 };
-                let lines = self.journal.output().map_or(0, |output| output.len());
+                let printed = match self.journal.output() {
+                    Some(output) => format!("printed {}", plural(output.len(), "line")),
+                    None if locked => "what it printed is sealed".to_string(),
+                    None => "printed 0 lines".to_string(),
+                };
                 let _ = writeln!(out, "\nthe result");
-                let _ = writeln!(out, "  {ending}; printed {}", plural(lines, "line"));
+                let _ = writeln!(out, "  {ending}; {printed}");
             }
             (None, None) => {}
         }

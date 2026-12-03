@@ -117,7 +117,7 @@ pub(crate) fn returned(value: Option<&Value>) -> String {
     let unit = blob_hash(&json!({ "kind": "unit" }).to_string());
     match value.and_then(Value::as_str) {
         Some(hash) if hash == unit => "()".to_string(),
-        Some(hash) => format!("a value, by hash {}", short(hash)),
+        Some(hash) => format!("a value, {}", by_hash(hash)),
         None => "nothing".to_string(),
     }
 }
@@ -125,6 +125,16 @@ pub(crate) fn returned(value: Option<&Value>) -> String {
 /// A hash, as a report shows it.
 pub(crate) fn short(hash: &str) -> &str {
     hash.get(..16).unwrap_or(hash)
+}
+
+/// What a ledger names a payload by, in words: `by hash 1a2b…`, or, for one that carried
+/// a label (M35), `by keyed hash keyed:1a2b…`, which nobody without the run's key can
+/// hold a guess against.
+pub(crate) fn by_hash(name: &str) -> String {
+    match name.strip_prefix(weft_journal::KEYED) {
+        Some(digits) => format!("by keyed hash {}{}", weft_journal::KEYED, short(digits)),
+        None => format!("by hash {}", short(name)),
+    }
 }
 
 /// Add to a run's report the ledger it wrote.

@@ -88,6 +88,13 @@ CI holds it to.
   each interaction by what it touched and the hash of what passed. `--record` writes a
   journal that replays offline. `wyrd why` says what produced an output. `--preview`
   shows a run's acts before any is made, and `--durable` makes a run resumable.
+- **Erasable.** A record is append-only, and some of what a run handles has to be
+  erasable. So a recorded run keeps every payload that carried a label encrypted, under
+  a key of its own held in a file apart from the record, and names it by a hash keyed
+  with that key. `wyrd journal shred` destroys the key and appends a tombstone: who
+  destroyed it, when, and under what authority. The record still verifies, and what was
+  sealed in it is not read again
+  ([ADR-0044](docs/adr/0044-sealed-payloads-and-erasure.md)).
 
 ## Try it
 
@@ -149,8 +156,13 @@ or `1..=n`, is answered with one exact repair each ([the guide](docs/guide.md#a-
   is on paper, with every lemma citing the code and tests that hold it, and is not yet
   mechanized.
 - **Not signed.** Journals and ledgers are tamper-evident through their hash chains, not
-  signed. A ledger keeps hashes, and the hash of a short payload can be found by trying
-  values.
+  signed. A ledger keeps hashes, and the hash of a short payload that carried no label
+  can be found by trying values.
+- **Not proof of erasure.** Destroying a key file does not reach a backup, a synced
+  folder, or a snapshot, and whoever kept a copy of the key reads what was sealed under
+  it. Only payloads that carried a label when they were recorded are sealed: paths,
+  URLs, sizes, times, label names, and error messages stay in the clear, and a journal
+  recorded before sealing keeps its labeled payloads in the clear for good.
 - **Not noninterference.** Labels follow a value through what a program computes and are
   held where data leaves a run, but control flow carries none: a branch taken on labeled
   data is not labeled. A declassification is granted, recorded, and given a reason, and
@@ -182,8 +194,10 @@ obligation report, exhaustiveness, property tests, the ledger on every run, poli
 `wyrd audit` ([its gate](ROADMAP.md#phase-3--assurance)). Phase 4 (Flow) has begun:
 values carry labels, held where data leaves a run (M31); a label comes off only by a
 declassification the operator granted, journaled with its reason (M32); a signature
-can bound the labels it accepts and gives, which the checker follows as advice (M33); and
-a policy can deny a label to a kind of sink across runs, whatever a run clears (M34).
+can bound the labels it accepts and gives, which the checker follows as advice (M33); a
+policy can deny a label to a kind of sink across runs, whatever a run clears (M34); and
+a record keeps labeled payloads sealed under a key held apart from it, which `wyrd
+journal shred` destroys (M35).
 [Weft in the toolkit](ROADMAP.md#weft-in-the-toolkit-alongside-phase-4) is done: the
 Python SDK installs with pip, and its wheel carries `wyrd` (M31.5). A session cites other
 tools' evidence, such as a Kinescope bundle or a gatecheck report, by hash, and `wyrd
@@ -192,8 +206,8 @@ gatecheck suite on models from three providers and one local model, judged by G1
 code and recorded so they replay offline (M31.7; [the results](bench/gatecheck/README.md)).
 The journal format is written down ([docs/spec/journal.md](docs/spec/journal.md)), with a
 conformance corpus and a second verifier in the Python SDK, in the standard library alone,
-that checks a journal without trusting Weft (M31.8). Next is keyed hashes and erasure
-(M35).
+that checks a journal without trusting Weft (M31.8). No milestone after M35 is
+scheduled: signed journals (M36) and Phase 4's gate (M37) are in the roadmap, not built.
 Built in Rust: a Cargo
 workspace of thirteen crates, with Cranelift for native code and Wasmtime for the
 component target.

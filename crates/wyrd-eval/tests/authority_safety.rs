@@ -1207,6 +1207,10 @@ fn the_component_is_built_from_crates_that_reach_nothing_but_its_imports() {
                 .join("Cargo.toml"),
         )
         .unwrap();
+        // The last two came with sealed payloads (M35). `base64` turns bytes into text
+        // and back, and `zeroize` overwrites memory it is handed: neither opens a file,
+        // a socket, a clock, or a source of randomness. The cipher and the key's random
+        // bytes are the host's, lent to the journal, and are not on this list.
         let known: &[&str] = &[
             "wyrd-eval",
             "wyrd-check",
@@ -1215,6 +1219,8 @@ fn the_component_is_built_from_crates_that_reach_nothing_but_its_imports() {
             "serde",
             "serde_json",
             "blake3",
+            "base64",
+            "zeroize",
         ];
         for name in dependencies_in(&manifest, "[dependencies]") {
             assert!(

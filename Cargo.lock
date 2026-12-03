@@ -1623,6 +1623,7 @@ name = "weft-host"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "ring",
  "serde_json",
  "sha2",
  "ureq",
@@ -1633,6 +1634,7 @@ dependencies = [
 name = "weft-journal"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "blake3",
  "serde",
  "serde_json",
@@ -1640,6 +1642,7 @@ dependencies = [
  "wyrd-check",
  "wyrd-eval",
  "wyrd-syntax",
+ "zeroize",
 ]
 
 [[package]]
@@ -1884,6 +1887,7 @@ dependencies = [
  "wyrd-native",
  "wyrd-store",
  "wyrd-syntax",
+ "zeroize",
 ]
 
 [[package]]

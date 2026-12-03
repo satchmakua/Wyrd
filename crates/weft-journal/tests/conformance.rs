@@ -9,6 +9,14 @@
 //! `WYRD_BLESS=1 cargo test -p weft-journal --test conformance` and read the difference.
 //! The specification is held both ways: Weft writes nothing it does not name, and the
 //! corpus holds everything it names.
+//!
+//! The corpus holds two forms of a run that handled labeled data (M35). The cases whose
+//! names begin `sealed` or `shredded` are as Weft records one now: each payload that
+//! carries a label sealed under a key, here a published one. The others are as Weft
+//! recorded one before payloads were sealed, with those payloads in the clear. Weft no
+//! longer writes that form, so they are made by recording the run without its labels and
+//! putting the labels back on its events ([`BeforeSealing`]). They are byte for byte what
+//! the corpus held before sealing, and a reader gives them the verdicts it gave.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -18,9 +26,10 @@ use std::sync::OnceLock;
 
 use serde_json::Value as Json;
 use weft_journal::{
-    read, read_bytes, redact, Blob, Ceiling, Clock, CredentialNote, Definition, End, EnvVar, Event,
-    Header, Intent, Journal, Preview, PrincipalRecord, ProcessNote, Program, Record, Recorder,
-    Recording, Redaction, Resume, Resumed, Rule, Writer, MAGIC,
+    read, read_bytes, redact, Blob, Ceiling, Cipher, Clock, CredentialNote, Definition, End,
+    EnvVar, Event, Header, Intent, Journal, Key, KeyNote, Preview, PrincipalRecord, ProcessNote,
+    Program, Record, Recorder, Recording, Redaction, Resume, Resumed, Rule, Sealed, Sealer,
+    Tombstone, Writer, MAGIC,
 };
 use wyrd_eval::{
     ActorStats, Citation, Declassification, EvalError, Evidence, Host, HttpRequest, HttpResponse,
@@ -483,6 +492,171 @@ fn relinked(payloads: &[String]) -> String {
     out
 }
 
+// --- Before sealing ----------------------------------------------------------------------
+
+/// The labels one interaction carried: what it sent, what it was answered with, and, of
+/// a declassification, what it took off and left on.
+#[derive(Clone, Debug, Default)]
+struct Carried {
+    labels_in: Vec<String>,
+    labels_out: Vec<String>,
+    declassified: Option<(Vec<String>, Vec<String>)>,
+}
+
+/// A host that hands a recorder each interaction without its labels, and keeps them, in
+/// order. A recorder writes no payload that carries a label in the clear (M35), and a
+/// journal from before sealing held exactly that: the same records, the labels on their
+/// events, the payloads plain. So such a journal is made by recording the run without
+/// its labels, and writing them back on the events they belong to ([`labeled`]).
+struct BeforeSealing<'h> {
+    inner: &'h mut dyn Host,
+    /// What the interaction being made carries.
+    next: Carried,
+    /// What each interaction carried, by its event's index.
+    carried: Vec<Carried>,
+}
+
+impl BeforeSealing<'_> {
+    /// Note that the interaction being made is an event, and what it carried.
+    fn made(&mut self) {
+        self.carried.push(self.next.clone());
+    }
+}
+
+impl Host for BeforeSealing<'_> {
+    fn fs_locate(&mut self, path: &str) -> PathBuf {
+        self.inner.fs_locate(path)
+    }
+
+    fn fs_resolve(&mut self, path: &str) -> Result<PathBuf, String> {
+        self.made();
+        self.inner.fs_resolve(path)
+    }
+
+    fn fs_read(&mut self, real: &Path) -> Result<String, String> {
+        self.made();
+        self.inner.fs_read(real)
+    }
+
+    fn fs_write(&mut self, real: &Path, text: &str) -> Result<(), String> {
+        self.made();
+        self.inner.fs_write(real, text)
+    }
+
+    fn fs_list(&mut self, real: &Path) -> Result<Vec<String>, String> {
+        self.made();
+        self.inner.fs_list(real)
+    }
+
+    fn fs_exists(&mut self, real: &Path) -> bool {
+        self.made();
+        self.inner.fs_exists(real)
+    }
+
+    fn http(&mut self, request: &HttpRequest) -> Result<HttpResponse, String> {
+        self.made();
+        self.inner.http(request)
+    }
+
+    fn model(&mut self, call: &ModelCall) -> Result<ModelAnswer, String> {
+        self.made();
+        self.inner.model(call)
+    }
+
+    fn env(&mut self, name: &str) -> Option<String> {
+        self.made();
+        self.inner.env(name)
+    }
+
+    fn now_ms(&mut self) -> i64 {
+        self.made();
+        self.inner.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.made();
+        self.inner.sleep_ms(ms);
+    }
+
+    fn tool(
+        &mut self,
+        name: &str,
+        args: &str,
+        run: &mut dyn FnMut() -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.made();
+        self.inner.tool(name, args, run)
+    }
+
+    fn cite(&mut self, citation: &Citation) -> Result<Evidence, String> {
+        self.made();
+        self.inner.cite(citation)
+    }
+
+    fn declassify(&mut self, act: &Declassification) {
+        self.next.declassified = Some((act.removed.clone(), act.to.clone()));
+        self.made();
+        self.inner.declassify(&Declassification {
+            removed: Vec::new(),
+            to: Vec::new(),
+            ..act.clone()
+        });
+    }
+
+    fn provenance(&mut self, provenance: &Provenance) {
+        self.next = Carried {
+            labels_in: provenance.labels_in.clone(),
+            labels_out: provenance.labels_out.clone(),
+            declassified: None,
+        };
+        self.inner.provenance(&Provenance {
+            labels_in: Vec::new(),
+            labels_out: Vec::new(),
+            ..provenance.clone()
+        });
+    }
+
+    fn halted(&mut self) -> Option<String> {
+        self.inner.halted()
+    }
+}
+
+/// Drive a run into `host` as one was recorded before sealing, and give what each of its
+/// interactions carried.
+fn before_sealing(host: &mut dyn Host, drive: impl FnOnce(&mut dyn Host)) -> Vec<Carried> {
+    let mut plain = BeforeSealing {
+        inner: host,
+        next: Carried::default(),
+        carried: Vec::new(),
+    };
+    drive(&mut plain);
+    plain.carried
+}
+
+/// A journal recorded through [`BeforeSealing`], with what each event carried written
+/// back on it, and the chain linked again: the journal as it was before sealing, its
+/// labeled payloads in the clear.
+fn labeled(text: &str, carried: &[Carried]) -> String {
+    let records = records_of(text)
+        .into_iter()
+        .map(|record| match record {
+            Record::Event(mut event) => {
+                let carried = &carried[event.index];
+                event.provenance.labels_in.clone_from(&carried.labels_in);
+                event.provenance.labels_out.clone_from(&carried.labels_out);
+                if let Some((removed, to)) = &carried.declassified {
+                    assert_eq!(event.op, "declassify");
+                    event.args["removed"] = serde_json::json!(removed);
+                    event.args["to"] = serde_json::json!(to);
+                }
+                Record::Event(event)
+            }
+            other => other,
+        })
+        .collect::<Vec<_>>();
+    chained(&records)
+}
+
 fn recorded(drive: impl FnOnce(&mut dyn Host), outcome: &Result<Run, RuntimeError>) -> String {
     recorded_as(recording(), false, drive, outcome)
 }
@@ -493,25 +667,42 @@ fn recorded_as(
     drive: impl FnOnce(&mut dyn Host),
     outcome: &Result<Run, RuntimeError>,
 ) -> String {
+    let (text, carried) = recorded_plain(recording, fail, drive, outcome);
+    labeled(&text, &carried)
+}
+
+/// A run recorded without its labels, and what each of its interactions carried.
+fn recorded_plain(
+    recording: Recording,
+    fail: bool,
+    drive: impl FnOnce(&mut dyn Host),
+    outcome: &Result<Run, RuntimeError>,
+) -> (String, Vec<Carried>) {
     let mut out = Vec::new();
     let mut recorder = Recorder::start(Scripted::new(fail), &mut out, recording).unwrap();
-    drive(&mut recorder);
+    let carried = before_sealing(&mut recorder, drive);
     the_end(&mut recorder);
     recorder.finish(outcome).unwrap();
-    fixed(&String::from_utf8(out).unwrap())
+    (fixed(&String::from_utf8(out).unwrap()), carried)
+}
+
+/// A durable run, without its labels, and what each of its interactions carried.
+fn durable_plain() -> (String, Vec<Carried>) {
+    let mut recording = recording();
+    recording.durable = true;
+    recorded_plain(recording, false, durable_run, &Ok(finished()))
 }
 
 fn durable() -> String {
-    let mut recording = recording();
-    recording.durable = true;
-    recorded_as(recording, false, durable_run, &Ok(finished()))
+    let (text, carried) = durable_plain();
+    labeled(&text, &carried)
 }
 
-/// `durable`, as a run killed while its last act was in flight leaves it: everything up
-/// to and including that act's intent, which was synced before the act was made.
-fn durable_in_doubt() -> String {
-    let text = durable();
-    let lines: Vec<&str> = text.lines().collect();
+/// A durable journal as a run killed while its last act was in flight leaves it:
+/// everything up to and including that act's intent, which was synced before the act
+/// was made.
+fn stopped_in_flight(durable: &str) -> String {
+    let lines: Vec<&str> = durable.lines().collect();
     let intent = lines
         .iter()
         .rposition(|line| line.contains("{\"kind\":\"intent\""))
@@ -519,14 +710,15 @@ fn durable_in_doubt() -> String {
     lines_of(&lines[..=intent])
 }
 
-/// `durable_in_doubt`, resumed: the act in flight made again, and the run finished.
-fn durable_resumed() -> String {
-    let stopped = durable_in_doubt();
-    let journal = read(&stopped).unwrap();
-    let mut out = Vec::new();
-    let recorder = Recorder::resume(Scripted::new(false), &mut out, &journal, NOW_MS).unwrap();
-    let resumed = Resumed {
-        at_event: journal.events.len(),
+/// `durable`, killed while its last act was in flight.
+fn durable_in_doubt() -> String {
+    stopped_in_flight(&durable())
+}
+
+/// Where a run that stopped at `at_event` was resumed.
+fn resumption(at_event: usize) -> Resumed {
+    Resumed {
+        at_event,
         at_ms: NOW_MS + 60_000,
         wyrd: WYRD.to_string(),
         again: Some(
@@ -534,18 +726,29 @@ fn durable_resumed() -> String {
              again as the operator said to"
                 .to_string(),
         ),
-    };
-    let mut resume = Resume::new(&journal, recorder, resumed);
-    durable_run(&mut resume);
+    }
+}
+
+/// `durable_in_doubt`, resumed: the act in flight made again, and the run finished.
+fn durable_resumed() -> String {
+    let stopped = stopped_in_flight(&durable_plain().0);
+    let journal = read(&stopped).unwrap();
+    let mut out = Vec::new();
+    let recorder = Recorder::resume(Scripted::new(false), &mut out, &journal, NOW_MS).unwrap();
+    let mut resume = Resume::new(&journal, recorder, resumption(journal.events.len()));
+    let carried = before_sealing(&mut resume, durable_run);
     the_end(&mut resume);
     let (_, resumption) = resume.finish(&Ok(finished())).unwrap();
     assert!(resumption.parted.is_none(), "{:?}", resumption.parted);
-    fixed(&(stopped + &String::from_utf8(out).unwrap()))
+    labeled(
+        &fixed(&(stopped + &String::from_utf8(out).unwrap())),
+        &carried,
+    )
 }
 
-fn preview() -> String {
-    let mut out = Vec::new();
-    let mut preview = Preview::start(Scripted::new(false), &mut out, recording()).unwrap();
+/// What a preview's run does: a read, a declassification, a write, and what it reads
+/// back of its own write.
+fn previewed_run(preview: &mut dyn Host) {
     let report = Path::new("/work/out/report.txt");
     preview.provenance(&provenance("Fs.read", "data/issues.tsv"));
     let _ = preview.fs_read(Path::new("/work/data/issues.tsv"));
@@ -574,18 +777,111 @@ fn preview() -> String {
         "https://api.github.com/repos/satchmakua/Wyrd/issues/1/labels",
         "{\"labels\":[\"bug\"]}",
     ));
+}
+
+fn preview() -> String {
+    let mut out = Vec::new();
+    let mut preview = Preview::start(Scripted::new(false), &mut out, recording()).unwrap();
+    let carried = before_sealing(&mut preview, previewed_run);
     the_end(&mut preview);
     preview.finish(&Ok(finished())).unwrap();
-    fixed(&String::from_utf8(out).unwrap())
+    labeled(&fixed(&String::from_utf8(out).unwrap()), &carried)
 }
 
 fn ledger() -> String {
     let mut out = Vec::new();
     let mut ledger = Recorder::ledger(Scripted::new(false), &mut out, recording()).unwrap();
+    let carried = before_sealing(&mut ledger, every_operation);
+    the_end(&mut ledger);
+    ledger.finish(&Ok(finished())).unwrap();
+    labeled(&fixed(&String::from_utf8(out).unwrap()), &carried)
+}
+
+// --- Sealed ------------------------------------------------------------------------------
+
+/// The key every sealed case is under: 32 bytes of 7. It is published (`seal.json`), so
+/// that a second reader can open what the corpus seals. Nothing real is recorded under it.
+const KEY_BYTE: u8 = 7;
+
+/// The corpus's key, with the host's cipher.
+fn sealer() -> Sealer {
+    let cipher = Cipher {
+        seal: weft_host::seal::seal,
+        open: weft_host::seal::open,
+    };
+    Sealer::new(Key::from_bytes([KEY_BYTE; 32]), cipher)
+}
+
+/// A run recorded as Weft records one now: what carries a label sealed under the key.
+fn sealed_as(recording: Recording, drive: impl FnOnce(&mut dyn Host)) -> String {
+    let mut out = Vec::new();
+    let mut recorder = Recorder::start(Scripted::new(false), &mut out, recording)
+        .unwrap()
+        .with_keys(Box::new(sealer()));
+    drive(&mut recorder);
+    the_end(&mut recorder);
+    recorder.finish(&Ok(finished())).unwrap();
+    fixed(&String::from_utf8(out).unwrap())
+}
+
+fn sealed_durable() -> String {
+    let mut recording = recording();
+    recording.durable = true;
+    sealed_as(recording, durable_run)
+}
+
+/// A sealed durable run, killed while its last act was in flight and resumed with its
+/// key: what it goes on to record is sealed under the same one.
+fn sealed_resumed() -> String {
+    let stopped = stopped_in_flight(&sealed_durable());
+    let mut journal = read(&stopped).unwrap();
+    journal.open(&sealer()).unwrap();
+    let mut out = Vec::new();
+    let recorder = Recorder::resume(Scripted::new(false), &mut out, &journal, NOW_MS).unwrap();
+    let mut resume = Resume::new(&journal, recorder, resumption(journal.events.len()));
+    durable_run(&mut resume);
+    the_end(&mut resume);
+    let (_, resumption) = resume.finish(&Ok(finished())).unwrap();
+    assert!(resumption.parted.is_none(), "{:?}", resumption.parted);
+    fixed(&(stopped + &String::from_utf8(out).unwrap()))
+}
+
+fn sealed_ledger() -> String {
+    let mut out = Vec::new();
+    let mut ledger = Recorder::ledger(Scripted::new(false), &mut out, recording())
+        .unwrap()
+        .with_keys(Box::new(sealer()));
     every_operation(&mut ledger);
     the_end(&mut ledger);
     ledger.finish(&Ok(finished())).unwrap();
     fixed(&String::from_utf8(out).unwrap())
+}
+
+/// The tombstone of `text`'s key: destroyed a day after the run, by a person, under an
+/// authority they stated.
+fn tombstone_of(text: &str) -> Tombstone {
+    let journal = read(text).unwrap();
+    Tombstone {
+        key: journal.key.clone().expect("the file names a key"),
+        at_ms: NOW_MS + 86_400_000,
+        by: "human:satchel".to_string(),
+        authority: "retention policy 7, request 41".to_string(),
+        payloads: journal.keyed,
+        labels: journal.sealed_labels(),
+        wyrd: WYRD.to_string(),
+    }
+}
+
+/// `text` with its key destroyed: the same records, and then the tombstone.
+fn shredded(text: &str) -> String {
+    let mut records = records_of(text);
+    records.push(Record::Tombstone(tombstone_of(text)));
+    chained(&records)
+}
+
+/// A record's payload, as Weft writes it.
+fn payload_of(record: &Record) -> String {
+    serde_json::to_string(record).unwrap()
 }
 
 fn process() -> String {
@@ -706,6 +1002,9 @@ enum Verdict {
         in_doubt: Option<usize>,
         resumptions: usize,
         derived_from: Option<String>,
+        key: Option<String>,
+        sealed: usize,
+        shredded: bool,
     },
     Broken {
         record: usize,
@@ -729,6 +1028,9 @@ impl Verdict {
                 .redacted
                 .as_ref()
                 .map(|r| r.from_head.clone()),
+            key: journal.key.clone(),
+            sealed: journal.keyed,
+            shredded: journal.tombstone.is_some(),
         }
     }
 
@@ -749,13 +1051,18 @@ impl Verdict {
                 in_doubt,
                 resumptions,
                 derived_from,
+                key,
+                sealed,
+                shredded,
             } => format!(
                 "{{\"intact\": true, \"records\": {records}, \"events\": {events}, \
                  \"complete\": {complete}, \"durable\": {durable}, \"ledger\": {ledger}, \
                  \"in_doubt\": {}, \"resumptions\": {resumptions}, \"derived_from\": {}, \
+                 \"key\": {}, \"sealed\": {sealed}, \"shredded\": {shredded}, \
                  \"head\": \"{head}\"}}",
                 in_doubt.map_or_else(|| "null".to_string(), |at| at.to_string()),
                 text(derived_from),
+                text(key),
             ),
             Verdict::Broken { record, rule } => {
                 format!("{{\"intact\": false, \"record\": {record}, \"rule\": \"{rule}\"}}")
@@ -1218,7 +1525,479 @@ fn cases() -> Vec<Case> {
         relinked(&payloads(&base)[..header_at - 1]).into_bytes(),
         (header_at, Rule::NoHeader),
     ));
+    cases.extend(sealed_cases(&base, &durable, &smallest));
     cases
+}
+
+/// The records of `text` of one kind, counting from 1.
+fn records_of_kind(text: &str, kind: &str) -> Vec<usize> {
+    let opening = format!("{{\"kind\":\"{kind}\"");
+    payloads(text)
+        .iter()
+        .enumerate()
+        .filter(|(_, payload)| payload.starts_with(&opening))
+        .map(|(at, _)| at + 1)
+        .collect()
+}
+
+/// The one event of `text` that is the operation `op`: its record, and the event.
+fn event_of(text: &str, op: &str) -> (usize, Event) {
+    let at = record_with(text, &format!("\"op\":\"{op}\""));
+    match serde_json::from_str(&payloads(text)[at - 1]).unwrap() {
+        Record::Event(event) => (at, event),
+        other => panic!("not an event: {other:?}"),
+    }
+}
+
+/// A sealed payload's record, as read.
+fn sealed_record(payload: &str) -> Sealed {
+    match serde_json::from_str(payload).unwrap() {
+        Record::Sealed(sealed) => sealed,
+        other => panic!("not a sealed payload: {other:?}"),
+    }
+}
+
+/// The base64 alphabet (RFC 4648 section 4), in order.
+const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Padded base64 with a bit set past its last byte: the same bytes to a decoder that
+/// ignores those bits, and not what a sealed payload writes.
+fn with_a_trailing_bit(text: &str) -> String {
+    let at = text.find('=').expect("a padded text") - 1;
+    let mut bytes = text.as_bytes().to_vec();
+    let digit = BASE64.iter().position(|c| *c == bytes[at]).unwrap();
+    bytes[at] = BASE64[digit + 1];
+    String::from_utf8(bytes).unwrap()
+}
+
+/// The cases of sealing and erasure (M35): a run that handled labeled data as Weft
+/// records it now, its key destroyed, and each rule of sealing broken.
+#[allow(clippy::too_many_lines)]
+fn sealed_cases(base: &str, durable: &str, smallest: &str) -> Vec<Case> {
+    let sealed = sealed_as(recording(), every_operation);
+    let ledger = sealed_ledger();
+    let sealed_durable = sealed_durable();
+    let stopped = stopped_in_flight(&sealed_durable);
+    let gone = shredded(&sealed);
+    let all = payloads(&sealed);
+    let seals = records_of_kind(&sealed, "sealed");
+    let (first, second) = (
+        sealed_record(&all[seals[0] - 1]),
+        sealed_record(&all[seals[1] - 1]),
+    );
+
+    let mut cases = vec![
+        intact(
+            "sealed.wyj",
+            "every-operation.wyj's run as Weft records it now: each payload that carries a \
+             label kept sealed, under a key the journal names by its id, and referred to by a \
+             keyed name. What carried no label is a blob, as before.",
+            &sealed,
+        ),
+        intact(
+            "sealed.wyl",
+            "The ledger of sealed.wyj's run: the same key, the same keyed names, and no \
+             payload.",
+            &ledger,
+        ),
+        intact(
+            "sealed-durable.wyj",
+            "A sealed durable run: an intent names what its act will send by the keyed name \
+             its event will.",
+            &sealed_durable,
+        ),
+        intact(
+            "sealed-in-doubt.wyj",
+            "sealed-durable.wyj killed while its last act was in flight: its last intent \
+             names a sealed payload that no record holds yet.",
+            &stopped,
+        ),
+        intact(
+            "sealed-resumed.wyj",
+            "The run of sealed-in-doubt.wyj, resumed with its key: what it went on to record \
+             is sealed under the same one.",
+            &sealed_resumed(),
+        ),
+        intact(
+            "sealed-redacted.wyj",
+            "sealed.wyj derived without the response header x-account-id: every sealed \
+             payload is copied as it is, and a response whose headers are sealed keeps them \
+             whole.",
+            &redacted(&sealed),
+        ),
+        intact(
+            "sealed-rewritten.wyj",
+            "sealed.wyj with one sealed payload's text swapped for another's, every link \
+             computed again: intact, since a verdict takes no key. A reader with the key \
+             finds that the payload does not open.",
+            &rewritten(&sealed, seals[0], |payload| {
+                replaced(payload, &first.text, &second.text)
+            }),
+        ),
+        intact(
+            "shredded.wyj",
+            "sealed.wyj after its key was destroyed: the same records, and a tombstone after \
+             the end.",
+            &gone,
+        ),
+        intact(
+            "shredded.wyl",
+            "sealed.wyl after the key was destroyed: the same records, and a tombstone.",
+            &shredded(&ledger),
+        ),
+        intact(
+            "shredded-in-doubt.wyj",
+            "sealed-in-doubt.wyj after its key was destroyed: the tombstone is its last \
+             record, with no end before it, and the act is still in doubt.",
+            &shredded(&stopped),
+        ),
+    ];
+
+    // No key named before what needs one.
+    let key_at = record_with(&sealed, "\"kind\":\"key\"");
+    let mut unnamed = all.clone();
+    unnamed.remove(key_at - 1);
+    assert!(unnamed[key_at - 1].starts_with("{\"kind\":\"sealed\""));
+    cases.push(broken(
+        "sealed-without-key.wyj",
+        "sealed.wyj without its key record: its first sealed payload has no key named \
+         before it.",
+        relinked(&unnamed).into_bytes(),
+        (key_at, Rule::NoKey),
+    ));
+    let ledger_key = record_with(&ledger, "\"kind\":\"key\"");
+    let mut unnamed = payloads(&ledger);
+    unnamed.remove(ledger_key - 1);
+    assert!(unnamed[ledger_key - 1].starts_with("{\"kind\":\"event\""));
+    cases.push(broken(
+        "keyed-without-key.wyl",
+        "sealed.wyl without its key record: an event names a payload by a keyed name with \
+         no key named before it.",
+        relinked(&unnamed).into_bytes(),
+        (ledger_key, Rule::NoKey),
+    ));
+    let mut marked = payloads(smallest);
+    marked.push(payload_of(&Record::Tombstone(Tombstone {
+        payloads: 0,
+        labels: Vec::new(),
+        ..tombstone_of(&sealed)
+    })));
+    cases.push(broken(
+        "tombstone-without-key.wyj",
+        "smallest.wyj with a tombstone: the file names no key to have been destroyed.",
+        relinked(&marked).into_bytes(),
+        (marked.len(), Rule::NoKey),
+    ));
+    let written = "1 bug, 1 question\n";
+    let intent_at = record_with(durable, "\"kind\":\"intent\",\"index\":1");
+    cases.push(broken(
+        "intent-without-key.wyj",
+        "durable.wyj with an intent that names what it will write by a keyed name: no key \
+         is named before it.",
+        rewritten(durable, intent_at, |payload| {
+            replaced(
+                payload,
+                &weft_journal::blob_hash(written),
+                &sealer().name(written),
+            )
+        })
+        .into_bytes(),
+        (intent_at, Rule::NoKey),
+    ));
+    let smallest_end = record_with(smallest, "\"kind\":\"end\"");
+    cases.push(broken(
+        "end-without-key.wyj",
+        "smallest.wyj with an end that names what the run printed by a keyed name: no key \
+         is named before it.",
+        rewritten(smallest, smallest_end, |payload| {
+            replaced(
+                payload,
+                &weft_journal::blob_hash("[]"),
+                &sealer().name("[]"),
+            )
+        })
+        .into_bytes(),
+        (smallest_end, Rule::NoKey),
+    ));
+
+    // The key record itself.
+    let mut twice = all.clone();
+    twice.insert(key_at, twice[key_at - 1].clone());
+    cases.push(broken(
+        "second-key.wyj",
+        "sealed.wyj with its key record written twice.",
+        relinked(&twice).into_bytes(),
+        (key_at + 1, Rule::SecondKey),
+    ));
+    let id = sealer().key().id();
+    assert_ne!(id, id.to_ascii_uppercase());
+    cases.push(broken(
+        "key-id-in-capitals.wyj",
+        "sealed.wyj with its key's id in capitals: an id is 32 lowercase hexadecimal \
+         digits.",
+        rewritten(&sealed, key_at, |payload| {
+            replaced(payload, &id, &id.to_ascii_uppercase())
+        })
+        .into_bytes(),
+        (key_at, Rule::SealForm),
+    ));
+    let header_at = record_with(&sealed, "\"kind\":\"run\"");
+    let mut early = all.clone();
+    let key = early.remove(key_at - 1);
+    early.insert(header_at - 1, key);
+    cases.push(broken(
+        "key-before-header.wyj",
+        "sealed.wyj with its key record moved before its header.",
+        relinked(&early).into_bytes(),
+        (header_at, Rule::BeforeHeader),
+    ));
+    let read_at = record_with(base, "\"op\":\"fs.read\"");
+    let mut late = payloads(base);
+    late.insert(read_at, all[key_at - 1].clone());
+    cases.push(broken(
+        "key-after-clear.wyj",
+        "base.wyj, recorded before payloads were sealed, with a key record after its first \
+         event: that event keeps a payload that carries a label in the clear, and a file \
+         seals all of them or none.",
+        relinked(&late).into_bytes(),
+        (read_at + 1, Rule::Unsealed),
+    ));
+
+    // A sealed payload's form. What it holds is not checked: that takes the key.
+    cases.push(broken(
+        "sealed-name-short.wyj",
+        "sealed.wyj with a sealed payload's name one digit short.",
+        rewritten(&sealed, seals[0], |payload| {
+            replaced(payload, &first.hash, &first.hash[..first.hash.len() - 1])
+        })
+        .into_bytes(),
+        (seals[0], Rule::SealForm),
+    ));
+    cases.push(broken(
+        "sealed-text-short.wyj",
+        "sealed.wyj with a sealed payload holding 3 bytes: less than the 16 of a tag.",
+        rewritten(&sealed, seals[0], |payload| {
+            replaced(payload, &first.text, "AAAA")
+        })
+        .into_bytes(),
+        (seals[0], Rule::SealForm),
+    ));
+    cases.push(broken(
+        "sealed-text-not-base64.wyj",
+        "sealed.wyj with a character outside base64's alphabet in a sealed payload.",
+        rewritten(&sealed, seals[0], |payload| {
+            replaced(payload, &first.text, &format!("*{}", &first.text[1..]))
+        })
+        .into_bytes(),
+        (seals[0], Rule::SealForm),
+    ));
+    let padded = seals
+        .iter()
+        .map(|at| (*at, sealed_record(&all[at - 1])))
+        .find(|(_, sealed)| sealed.text.ends_with('='))
+        .expect("a sealed payload whose base64 is padded");
+    cases.push(broken(
+        "sealed-text-trailing-bit.wyj",
+        "sealed.wyj with a bit set past the last byte of a sealed payload's base64: a \
+         lenient decoder reads the same bytes, and the format writes one text for them.",
+        rewritten(&sealed, padded.0, |payload| {
+            replaced(
+                payload,
+                &padded.1.text,
+                &with_a_trailing_bit(&padded.1.text),
+            )
+        })
+        .into_bytes(),
+        (padded.0, Rule::SealForm),
+    ));
+    let mut unheld = all.clone();
+    unheld.remove(seals[0] - 1);
+    assert!(unheld[seals[0] - 1].contains(&first.hash));
+    cases.push(broken(
+        "missing-sealed.wyj",
+        "sealed.wyj without a sealed payload an event refers to, linked.",
+        relinked(&unheld).into_bytes(),
+        (seals[0], Rule::MissingBlob),
+    ));
+    let mut kept = payloads(&ledger);
+    kept.insert(ledger_key, all[seals[0] - 1].clone());
+    cases.push(broken(
+        "sealed-in-ledger.wyl",
+        "sealed.wyl with a sealed payload after its key record: a ledger keeps no payload.",
+        relinked(&kept).into_bytes(),
+        (ledger_key + 1, Rule::LedgerBlob),
+    ));
+
+    // A payload that carries a label, in the clear beside a key.
+    let source = weft_journal::blob_hash(SOURCE);
+    let (read_at, read) = event_of(&sealed, "fs.read");
+    let read_name = read.result["ok"].as_str().unwrap().to_string();
+    cases.push(broken(
+        "unsealed-answer.wyj",
+        "sealed.wyj with a read's answer, which carried a label, referred to as a blob: by \
+         a hash anyone can compute.",
+        rewritten(&sealed, read_at, |payload| {
+            replaced(payload, &read_name, &source)
+        })
+        .into_bytes(),
+        (read_at, Rule::Unsealed),
+    ));
+    let (list_at, list) = event_of(&sealed, "fs.list");
+    let list_name = list.result["ok"].as_str().unwrap().to_string();
+    cases.push(broken(
+        "unsealed-listing.wyj",
+        "sealed.wyj with a listing's names, which carried a label, written in its event.",
+        rewritten(&sealed, list_at, |payload| {
+            replaced(
+                payload,
+                &format!("\"{list_name}\""),
+                "[\"1.txt\",\"2.txt\"]",
+            )
+        })
+        .into_bytes(),
+        (list_at, Rule::Unsealed),
+    ));
+    let end_at = record_with(&sealed, "\"kind\":\"end\"");
+    let end = match serde_json::from_str(&all[end_at - 1]).unwrap() {
+        Record::End(end) => end,
+        other => panic!("not an end: {other:?}"),
+    };
+    cases.push(broken(
+        "unsealed-output.wyj",
+        "sealed.wyj with what the run printed referred to as a blob: a file that names a \
+         key seals its end.",
+        rewritten(&sealed, end_at, |payload| {
+            replaced(payload, &end.output, &source)
+        })
+        .into_bytes(),
+        (end_at, Rule::Unsealed),
+    ));
+    let value_name = end.value.as_ref().and_then(Json::as_str).unwrap();
+    cases.push(broken(
+        "unsealed-value.wyj",
+        "sealed.wyj with what the run returned written in its end.",
+        rewritten(&sealed, end_at, |payload| {
+            replaced(
+                payload,
+                &format!("\"{value_name}\""),
+                "{\"kind\":\"str\",\"value\":\"1 bug, 1 question\"}",
+            )
+        })
+        .into_bytes(),
+        (end_at, Rule::Unsealed),
+    ));
+    let (ledger_read_at, ledger_read) = event_of(&ledger, "fs.read");
+    let ledger_read_name = ledger_read.result["ok"].as_str().unwrap().to_string();
+    assert_eq!(ledger_read_name, read_name, "one name in both records");
+    cases.push(broken(
+        "unsealed-answer.wyl",
+        "sealed.wyl with a read's answer, which carried a label, named by a hash anyone can \
+         compute.",
+        rewritten(&ledger, ledger_read_at, |payload| {
+            replaced(payload, &ledger_read_name, &source)
+        })
+        .into_bytes(),
+        (ledger_read_at, Rule::Unsealed),
+    ));
+
+    // The tombstone.
+    let other_key = Key::from_bytes([KEY_BYTE + 1; 32]).id();
+    let tombstone_at = record_with(&gone, "\"kind\":\"tombstone\"");
+    cases.push(broken(
+        "tombstone-of-another-key.wyj",
+        "shredded.wyj with a tombstone for a key that is not the file's.",
+        rewritten(&gone, tombstone_at, |payload| {
+            replaced(payload, &id, &other_key)
+        })
+        .into_bytes(),
+        (tombstone_at, Rule::TombstoneKey),
+    ));
+    let mut after = payloads(&gone);
+    after.push(after[tombstone_at - 1].clone());
+    cases.push(broken(
+        "after-tombstone.wyj",
+        "shredded.wyj with a record after its tombstone: nothing is written once a key is \
+         destroyed.",
+        relinked(&after).into_bytes(),
+        (after.len(), Rule::AfterTombstone),
+    ));
+    cases
+}
+
+/// `seal.json`: the corpus's key, what is derived from it, and payloads sealed under it.
+fn seal_answers() -> String {
+    let sealer = sealer();
+    let key = [KEY_BYTE; 32];
+    let hex = |bytes: &[u8]| {
+        bytes.iter().fold(String::new(), |mut out, byte| {
+            let _ = write!(out, "{byte:02x}");
+            out
+        })
+    };
+    let quoted = |text: &str| serde_json::to_string(text).unwrap();
+    let contexts = [
+        ("id", "wyrd.journal.v0 key id"),
+        ("name", "wyrd.journal.v0 payload name"),
+        ("seal", "wyrd.journal.v0 payload seal"),
+    ];
+    let mut out = String::from("{\n");
+    let _ = writeln!(
+        out,
+        "  \"about\": \"Sealing known answers (section 18 of the specification): a key, what \
+         is derived from it, and payloads sealed under it. The key is published, and every \
+         sealed case here is under it: nothing real is ever recorded under it\","
+    );
+    let _ = writeln!(out, "  \"key\": \"{}\",", hex(&key));
+    let _ = writeln!(
+        out,
+        "  \"key_file\": {},",
+        quoted(&format!("wyrd.key.v0 {}\n", hex(&key)))
+    );
+    let _ = writeln!(out, "  \"id\": \"{}\",", sealer.key().id());
+    out.push_str("  \"derived\": [\n");
+    for (at, (name, context)) in contexts.iter().enumerate() {
+        let comma = if at + 1 == contexts.len() { "" } else { "," };
+        let _ = writeln!(
+            out,
+            "    {{\"name\": \"{name}\", \"context\": \"{context}\", \"bytes\": \"{}\"}}{comma}",
+            hex(&blake3::derive_key(context, &key))
+        );
+    }
+    // The keyed hash past one block and past one chunk, where a payload's name is the
+    // root of a tree: under the naming key, of an input whose byte i is i mod 251.
+    out.push_str("  ],\n  \"keyed\": [\n");
+    let naming = blake3::derive_key(contexts[1].1, &key);
+    let lengths = [0_usize, 1, 64, 65, 1023, 1024, 1025, 2049, 5121];
+    for (at, length) in lengths.iter().enumerate() {
+        let comma = if at + 1 == lengths.len() { "" } else { "," };
+        let input: Vec<u8> = (0..*length)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let _ = writeln!(
+            out,
+            "    {{\"length\": {length}, \"hash\": \"{}\"}}{comma}",
+            blake3::keyed_hash(&naming, &input).to_hex()
+        );
+    }
+    out.push_str("  ],\n  \"payloads\": [\n");
+    let texts = [
+        "",
+        "a",
+        "alice@example.com",
+        "[\"1.txt\",\"2.txt\"]",
+        "id\ttitle\n1\tcrash on start: naïve café ✓\n2\thow do I log in?\n",
+    ];
+    for (at, text) in texts.iter().enumerate() {
+        let comma = if at + 1 == texts.len() { "" } else { "," };
+        let (name, kept) = sealer.seal(text);
+        let _ = writeln!(
+            out,
+            "    {{\"text\": {}, \"name\": \"{name}\", \"sealed\": \"{kept}\"}}{comma}",
+            quoted(text)
+        );
+    }
+    out.push_str("  ]\n}\n");
+    out
 }
 
 /// A blob payload's text.
@@ -1333,7 +2112,8 @@ fn the_corpus_is_what_weft_writes_and_every_verdict_is_weft_s() {
         verdicts(&cases, &found).into_bytes(),
     );
     files.insert("blake3.json".to_string(), blake3_answers().into_bytes());
-    assert_eq!(files.len(), cases.len() + 2, "two cases share a file name");
+    files.insert("seal.json".to_string(), seal_answers().into_bytes());
+    assert_eq!(files.len(), cases.len() + 3, "two cases share a file name");
 
     let dir = corpus_dir();
     let on_disk: BTreeSet<String> = fs::read_dir(&dir)
@@ -1392,6 +2172,85 @@ fn every_rule_is_broken_by_a_case_and_named_in_the_specification() {
     // The corpus's documentation names every file.
     let readme = fs::read_to_string(corpus_dir().join("README.md")).unwrap();
     assert!(readme.contains("verdicts.json") && readme.contains("blake3.json"));
+    assert!(readme.contains("seal.json"));
+}
+
+#[test]
+fn a_sealed_case_opens_under_the_published_key_and_a_swapped_payload_does_not() {
+    let (mut opened, mut payloads) = (0, 0);
+    for case in cases().iter().filter(|case| case.broken.is_none()) {
+        let mut journal = read_bytes(&case.bytes).expect("an intact case reads");
+        if journal.key.is_none() {
+            continue;
+        }
+        // A verdict took no key. With it, every sealed payload is decrypted and held to
+        // its name, and the one case whose payload was swapped is found out.
+        let held = journal.open(&sealer());
+        if case.file == "sealed-rewritten.wyj" {
+            let why = held.expect_err("a swapped payload does not open");
+            assert!(why.contains("does not open under the key"), "{why}");
+            continue;
+        }
+        let count = held.unwrap_or_else(|why| panic!("{}: {why}", case.file));
+        assert_eq!(count, journal.sealed.len(), "{}", case.file);
+        // A ledger holds no payload to open; a journal holds each one it names.
+        if journal.header.ledger {
+            assert_eq!(count, 0, "{}", case.file);
+        } else {
+            assert!(count > 0, "{}", case.file);
+        }
+        opened += 1;
+        payloads += count;
+    }
+    assert_eq!(opened, 9, "the sealed cases that open");
+    assert!(payloads > 20, "{payloads}");
+}
+
+#[test]
+fn a_case_from_before_sealing_names_no_key_and_keeps_its_labeled_payloads_in_the_clear() {
+    let cases = cases();
+    let of = |file: &str| {
+        let case = cases.iter().find(|case| case.file == file).expect(file);
+        read_bytes(&case.bytes).expect("intact")
+    };
+    for file in [
+        "base.wyj",
+        "every-operation.wyj",
+        "durable.wyj",
+        "durable-resumed.wyj",
+        "preview.wyj",
+        "ledger.wyl",
+    ] {
+        let journal = of(file);
+        assert_eq!(journal.key, None, "{file}");
+        assert!(journal.sealed.is_empty() && journal.keyed == 0, "{file}");
+        // Its events carry labels, and their payloads are named by a hash anyone can
+        // compute: what a file with a key never holds.
+        assert!(journal.in_the_clear().is_some(), "{file}");
+    }
+    // The sealed form of the same run keeps none in the clear.
+    for file in ["sealed.wyj", "sealed.wyl", "sealed-resumed.wyj"] {
+        let journal = of(file);
+        assert!(journal.key.is_some(), "{file}");
+        assert_eq!(journal.in_the_clear(), None, "{file}");
+    }
+    // And nothing of what it sealed is in its bytes: neither the text of what was read,
+    // nor the report written, nor the run's value.
+    let sealed = cases.iter().find(|case| case.file == "sealed.wyj").unwrap();
+    let text = String::from_utf8(sealed.bytes.clone()).unwrap();
+    for hidden in [
+        "crash on start: na",
+        "1 bug, 1 question",
+        "labelled 1 issue",
+    ] {
+        assert!(!text.contains(hidden), "sealed.wyj holds `{hidden}`");
+    }
+    let plain = cases
+        .iter()
+        .find(|case| case.file == "every-operation.wyj")
+        .unwrap();
+    let text = String::from_utf8(plain.bytes.clone()).unwrap();
+    assert!(text.contains("1 bug, 1 question"));
 }
 
 // --- The specification, held to what Weft writes -------------------------------------------
@@ -1586,58 +2445,7 @@ fn full_records() -> Vec<Record> {
             secret: true,
             text: "x".to_string(),
         }),
-        Record::Run(Box::new(Header {
-            wyrd: WYRD.to_string(),
-            recorded_at_ms: NOW_MS,
-            program: Program {
-                path: "triage.wy".to_string(),
-                source: weft_journal::blob_hash("x"),
-                definitions: vec![Definition {
-                    kind: "fn".to_string(),
-                    name: "main".to_string(),
-                    hash: weft_journal::blob_hash("fn main"),
-                }],
-            },
-            entry: "main".to_string(),
-            grants: all("fs.read=data"),
-            env: vec![EnvVar {
-                name: "TOKEN".to_string(),
-                value: Some(weft_journal::blob_hash("x")),
-            }],
-            seed: 1,
-            max_steps: 1,
-            clock: Clock {
-                real: true,
-                start_ms: 1,
-            },
-            cwd: "/work".to_string(),
-            principal: Some(PrincipalRecord::of(
-                &Principal::parse("human:satchel").unwrap(),
-            )),
-            credentials: vec![CredentialNote {
-                authority: "api.github.com".to_string(),
-                header: "authorization".to_string(),
-                env: "GITHUB_AUTH".to_string(),
-            }],
-            redacted: Some(Redaction {
-                from_head: weft_journal::blob_hash("head"),
-                dropped_response_headers: all("x-account-id"),
-            }),
-            process: Some(ProcessNote {
-                sdk: "weft-python 0.1.0".to_string(),
-                ceiling: vec![Ceiling {
-                    guarantee: "journal".to_string(),
-                    granularity: "per call".to_string(),
-                }],
-                net_requests: Some(1),
-            }),
-            preview: true,
-            durable: true,
-            ledger: true,
-            policies: recording().policies,
-            labels: all("private=net:api.github.com"),
-            clearances: all("private=fs:out"),
-        })),
+        Record::Run(Box::new(full_header())),
         Record::Intent(Intent {
             index: 0,
             op: "fs.write".to_string(),
@@ -1668,5 +2476,79 @@ fn full_records() -> Vec<Record> {
             duration_us: 1,
             ran: all("main"),
         }),
+        Record::Key(KeyNote {
+            id: sealer().key().id(),
+        }),
+        Record::Sealed(Sealed {
+            hash: sealer().name("x"),
+            secret: true,
+            text: sealer().seal("x").1,
+        }),
+        Record::Tombstone(Tombstone {
+            key: sealer().key().id(),
+            at_ms: NOW_MS,
+            by: "human:satchel".to_string(),
+            authority: "retention policy 7".to_string(),
+            payloads: 1,
+            labels: all("private"),
+            wyrd: WYRD.to_string(),
+        }),
     ]
+}
+
+/// A header with every field set, nested ones too.
+fn full_header() -> Header {
+    let all = |text: &str| vec![text.to_string()];
+    Header {
+        wyrd: WYRD.to_string(),
+        recorded_at_ms: NOW_MS,
+        program: Program {
+            path: "triage.wy".to_string(),
+            source: weft_journal::blob_hash("x"),
+            definitions: vec![Definition {
+                kind: "fn".to_string(),
+                name: "main".to_string(),
+                hash: weft_journal::blob_hash("fn main"),
+            }],
+        },
+        entry: "main".to_string(),
+        grants: all("fs.read=data"),
+        env: vec![EnvVar {
+            name: "TOKEN".to_string(),
+            value: Some(weft_journal::blob_hash("x")),
+        }],
+        seed: 1,
+        max_steps: 1,
+        clock: Clock {
+            real: true,
+            start_ms: 1,
+        },
+        cwd: "/work".to_string(),
+        principal: Some(PrincipalRecord::of(
+            &Principal::parse("human:satchel").unwrap(),
+        )),
+        credentials: vec![CredentialNote {
+            authority: "api.github.com".to_string(),
+            header: "authorization".to_string(),
+            env: "GITHUB_AUTH".to_string(),
+        }],
+        redacted: Some(Redaction {
+            from_head: weft_journal::blob_hash("head"),
+            dropped_response_headers: all("x-account-id"),
+        }),
+        process: Some(ProcessNote {
+            sdk: "weft-python 0.1.0".to_string(),
+            ceiling: vec![Ceiling {
+                guarantee: "journal".to_string(),
+                granularity: "per call".to_string(),
+            }],
+            net_requests: Some(1),
+        }),
+        preview: true,
+        durable: true,
+        ledger: true,
+        policies: recording().policies,
+        labels: all("private=net:api.github.com"),
+        clearances: all("private=fs:out"),
+    }
 }

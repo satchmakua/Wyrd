@@ -1,0 +1,29 @@
+{
+  "about": "Sealing known answers (section 18 of the specification): a key, what is derived from it, and payloads sealed under it. The key is published, and every sealed case here is under it: nothing real is ever recorded under it",
+  "key": "0707070707070707070707070707070707070707070707070707070707070707",
+  "key_file": "wyrd.key.v0 0707070707070707070707070707070707070707070707070707070707070707\n",
+  "id": "727e04892470351ae869653ede91582f",
+  "derived": [
+    {"name": "id", "context": "wyrd.journal.v0 key id", "bytes": "727e04892470351ae869653ede91582f41987c1858f5cb3fb178c0f0a5736368"},
+    {"name": "name", "context": "wyrd.journal.v0 payload name", "bytes": "3d21905d0fb51fa27babc9c04cb86ee159f78f3ca44be8fa57a5fc87b2cfce18"},
+    {"name": "seal", "context": "wyrd.journal.v0 payload seal", "bytes": "72f138b306c60c12e9fca84504367475ea37cdce2d65971999ee2cc268ee5bc6"}
+  ],
+  "keyed": [
+    {"length": 0, "hash": "462629de128c6119b083671eba863704404091f7acbebbe9f966b973cc9bc88a"},
+    {"length": 1, "hash": "9979174e701a1af6d239ce39b3ce318c5a38a9be1cc142be622505dbfc0ab821"},
+    {"length": 64, "hash": "7f871651576dc81b5573b09737d6b87789484c6040dd042b1c68b889f40c9690"},
+    {"length": 65, "hash": "cb8889328307fc5d76cc817da5680f9b0e2f96fa9b1fbc3f0fd5ac491fb813b8"},
+    {"length": 1023, "hash": "530cba220bbcc7aeff777f3136eda300fdd587d22e53350d659873916af4648a"},
+    {"length": 1024, "hash": "daf0f6fd5d325a003ef809428b89d42f0c4e8ea40e49acdf35118b58ddeef531"},
+    {"length": 1025, "hash": "e8d49cedfb356f873991c19253898cc6f2dfb58e5b0e9fe17ba27c39e906e5e5"},
+    {"length": 2049, "hash": "d4f16c0ed0d66e3176f705dc3403bb7c07eec74ed589067c1850274dab79795e"},
+    {"length": 5121, "hash": "7729b5218a24de2316a87d4660a577c5ca10b1da783869d13fa15624048dcae9"}
+  ],
+  "payloads": [
+    {"text": "", "name": "keyed:462629de128c6119b083671eba863704404091f7acbebbe9f966b973cc9bc88a", "sealed": "DHk9bdFk47mOx6t3OFNoMw=="},
+    {"text": "a", "name": "keyed:b41d77ca7920018376405ab86e6d1efb30484b57d1cc801bec43e4fefa7f8bb6", "sealed": "RZ5Ten34sbrF0pvRK/kASYc="},
+    {"text": "alice@example.com", "name": "keyed:62602f71820e108b150c99c68f6720f4059f24ae86d0f078bd4a8357088bc043", "sealed": "4uVpGOcrvWZVguNIeZ/d6RroaX/ah4hFlgRYXf9ditwp"},
+    {"text": "[\"1.txt\",\"2.txt\"]", "name": "keyed:ec07ffa694da6ea4b92b1a93e4c8fc6cedd39584665f1758591dda3834981126", "sealed": "rAr4exWviYE27CdWuK6sd7ThvSHgPSNcd/qoKqxWgYvb"},
+    {"text": "id\ttitle\n1\tcrash on start: naïve café ✓\n2\thow do I log in?\n", "name": "keyed:f644aac1d06f584d3f3b51ff208cbfdafa6eced22b071c09242a0a9c92f1c125", "sealed": "PRCM9NxfjxtLdq+tbanxkEAQAKqKfPvOZb2O6gLVVtLvzX7hOH1Gn+RSMTNes0O/x8YFmJ/ypCbbA2X/GT4AZ7TYRAdyUh9br1KpDPCozQ=="}
+  ]
+}

@@ -43,6 +43,7 @@ mod durable;
 mod evidence;
 mod flows;
 mod journal;
+mod keys;
 mod ledger;
 mod lsp;
 mod policy;
@@ -56,8 +57,9 @@ mod verify;
 mod why;
 
 pub use journal::{redact_report, replay_report, show_report, verify_report};
+pub use keys::{shred_report, Keys, KEYS};
 pub use ledger::{LedgerAt, LEDGERS};
-pub use preview::{execute_report, execution_credentials};
+pub use preview::{execute_report, execution_credentials, Keeping};
 pub use property::test_report;
 pub use session::{session_command, SessionArgs};
 pub use spend::ModelUse;
@@ -85,7 +87,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31), declassification (M32), labels at declared boundaries, as advice (M33); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: flows in policy (M34)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31), declassification (M32), labels at declared boundaries, as advice (M33), flows in policy (M34), labeled payloads sealed under a key kept apart from the record, and erased by destroying it (M35); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: signed journals (M36)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -216,6 +218,11 @@ pub enum Command {
         /// recorded either way replays either way.
         #[arg(long)]
         compiled: bool,
+        /// Where the journal's key is kept (M35), in place of `.wyrd/keys`: a journal
+        /// that seals payloads replays only with its key, and without it stops at the
+        /// first interaction that holds one, saying so.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
     },
     /// Why an output of a recorded run is what it is: the interaction, the code that
     /// ran before it and who wrote it, the authority, every observation before it, and
@@ -238,8 +245,14 @@ pub enum Command {
         /// The store to read authors from.
         #[arg(long, value_name = "DIR", default_value = ".wyrd")]
         store: String,
+        /// Where a run's key is kept (M35), in place of `.wyrd/keys`: with it, a result
+        /// that was sealed is shown, and a file is held to the keyed hash of what a run
+        /// wrote to it.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
     },
-    /// Read a journal: check its chain, or show what the run did.
+    /// Read a journal: check its chain, show what the run did, copy it without named
+    /// response headers, or destroy the key it is sealed under.
     Journal {
         /// What to do with the journal.
         #[command(subcommand)]
@@ -527,6 +540,13 @@ pub struct RunArgs {
         conflicts_with_all = ["native", "compiled", "component", "execute"]
     )]
     pub clear: Vec<String>,
+    /// Keep the run's key in DIR (§13.4, M35), in place of `.wyrd/keys`. A run that
+    /// records a payload carrying a label seals it in its journal, and names it in its
+    /// ledger by a keyed hash, under a key made for that run and kept in a file of its
+    /// own, never in the journal or the ledger. Whoever holds the file reads what was
+    /// sealed. With `--execute`, also where the preview's key is looked for.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["native", "component"])]
+    pub keys: Option<String>,
 }
 
 /// `wyrd run`: the operator's flags become the run's options, and the one place the
@@ -558,6 +578,7 @@ fn run_command(args: &RunArgs, json: bool) -> Result<(String, i32)> {
     options.durable = args.durable.is_some();
     options.preview = args.preview.as_ref().map(std::path::PathBuf::from);
     options.ledger = ledger_at(args);
+    options.keys = Some(Keys::at(args.keys.as_deref()));
     let files = policy::read_files(&args.policy)?;
     options.policies = match policy::load(&files, "wyrd.run.v0", json) {
         Ok(held) => held,
@@ -644,6 +665,11 @@ fn execute_command(args: &RunArgs, preview: &str, json: bool) -> Result<(String,
         .with_model_timeout(std::time::Duration::from_secs(args.model_timeout))
         .with_credentials(credentials);
     let record = args.record.as_ref().map(std::path::PathBuf::from);
+    let keeping = Keeping {
+        record: record.as_deref(),
+        ledger: ledger_at(args),
+        keys: Keys::at(args.keys.as_deref()),
+    };
     let (report, failed) = execute_report(
         preview,
         &bytes,
@@ -651,8 +677,7 @@ fn execute_command(args: &RunArgs, preview: &str, json: bool) -> Result<(String,
             .as_ref()
             .map(|(path, source)| (*path, source.as_str())),
         &mut host,
-        record.as_deref(),
-        ledger_at(args).as_ref(),
+        &keeping,
         json,
     );
     Ok((report, i32::from(failed)))
@@ -731,6 +756,7 @@ fn replay_command(
     journal: &str,
     program: Option<&str>,
     compiled: bool,
+    keys: &Keys,
     json: bool,
 ) -> Result<(String, i32)> {
     let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
@@ -741,7 +767,7 @@ fn replay_command(
         None => None,
     };
     let program = program.zip(source.as_deref());
-    let (report, failed) = replay_report(journal, &bytes, program, compiled, json);
+    let (report, failed) = replay_report(journal, &bytes, program, compiled, keys, json);
     Ok((report, i32::from(failed)))
 }
 
@@ -928,22 +954,74 @@ fn admit_command(
     Ok((admitted.report, i32::from(admitted.failed)))
 }
 
-/// `wyrd journal verify|show|redact`.
+/// `wyrd journal verify|show|redact|shred`.
 fn journal_command(action: &JournalAction, json: bool) -> Result<(String, i32)> {
-    let (journal, verify, evidence) = match action {
-        JournalAction::Verify { journal, evidence } => (journal, true, evidence.as_deref()),
-        JournalAction::Show { journal } => (journal, false, None),
+    let read =
+        |journal: &String| std::fs::read(journal).with_context(|| format!("reading {journal}"));
+    let (report, failed) = match action {
+        JournalAction::Verify {
+            journal,
+            evidence,
+            keys,
+        } => verify_report(
+            journal,
+            &read(journal)?,
+            evidence.as_deref().map(std::path::Path::new),
+            &Keys::at(keys.as_deref()),
+            json,
+        ),
+        JournalAction::Show { journal, keys } => {
+            show_report(journal, &read(journal)?, &Keys::at(keys.as_deref()), json)
+        }
         JournalAction::Redact {
             journal,
             drop_response_header,
             out,
         } => return redact_command(journal, drop_response_header, out, json),
+        JournalAction::Shred {
+            journal,
+            act_as,
+            authority,
+            keys,
+        } => shred_report(
+            journal,
+            &read(journal)?,
+            act_as.as_deref(),
+            authority.as_deref(),
+            &Keys::at(keys.as_deref()),
+            json,
+        ),
     };
-    let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
-    let (report, failed) = if verify {
-        verify_report(journal, &bytes, evidence.map(std::path::Path::new), json)
-    } else {
-        show_report(journal, &bytes, json)
+    Ok((report, i32::from(failed)))
+}
+
+/// `wyrd durable resume`.
+fn durable_command(action: &DurableAction, json: bool) -> (String, i32) {
+    let DurableAction::Resume {
+        journal,
+        again,
+        compiled,
+        keys,
+    } = action;
+    durable::resume_report(journal, *again, *compiled, &Keys::at(keys.as_deref()), json)
+}
+
+/// `wyrd why`: of the journal or the ledger named, or of the ledgers in `.wyrd/ledger`
+/// where none is.
+fn why_command(
+    journal: Option<&str>,
+    asked: Asked,
+    store: &str,
+    keys: &Keys,
+    json: bool,
+) -> Result<(String, i32)> {
+    let log = read_store(store)?;
+    let (report, failed) = match journal {
+        Some(journal) => {
+            let bytes = std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
+            why_report(journal, &bytes, asked, log.as_deref(), store, keys, json)
+        }
+        None => why::from_ledgers(Path::new(LEDGERS), asked, log.as_deref(), store, keys, json),
     };
     Ok((report, i32::from(failed)))
 }
@@ -1016,6 +1094,10 @@ pub enum DurableAction {
         /// Run the module's functions as compiled code (M20).
         #[arg(long)]
         compiled: bool,
+        /// Where the run's key is kept (M35), in place of `.wyrd/keys`: a run that
+        /// sealed payloads goes on only with its key.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
     },
 }
 
@@ -1031,12 +1113,40 @@ pub enum JournalAction {
         /// fails the check, and one that is not there is reported missing.
         #[arg(long, value_name = "DIR")]
         evidence: Option<String>,
+        /// Where the journal's key is kept (M35), in place of `.wyrd/keys`. The chain and
+        /// the form of every record are checked without a key. With it, each sealed
+        /// payload is also opened and held to its name.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
     },
     /// Show what a recorded run was and did: its program, grants, interactions,
     /// and how it ended. Secret values are never shown.
     Show {
         /// Path to a journal.
         journal: String,
+        /// Where the journal's key is kept (M35), in place of `.wyrd/keys`: with it, a
+        /// result and an output that were sealed are shown.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
+    },
+    /// Destroy the key a journal or a ledger is sealed under, and append a tombstone
+    /// that says what was sealed, when its key was destroyed, by whom, and under what
+    /// authority (§13.4, M35). The key file is overwritten and deleted. Afterwards what
+    /// was sealed cannot be read, the record's chain still verifies, and a replay stops
+    /// at the first sealed payload. A copy of the key file is not reached.
+    Shred {
+        /// Path to a journal or a ledger.
+        journal: String,
+        /// Who destroys the key: a principal chain, root first, as `wyrd run --as`
+        /// takes one.
+        #[arg(long = "as", value_name = "PRINCIPAL")]
+        act_as: Option<String>,
+        /// Under what authority: a request, a retention rule, an order, in your words.
+        #[arg(long, value_name = "TEXT")]
+        authority: Option<String>,
+        /// Where the key is kept, in place of `.wyrd/keys`.
+        #[arg(long, value_name = "DIR")]
+        keys: Option<String>,
     },
     /// Write a copy fit to publish: the same run with the named response headers left
     /// out of every recorded response, its chain linked again, and its header naming
@@ -1093,22 +1203,23 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
             journal,
             program,
             compiled,
-        } => replay_command(journal, program.as_deref(), *compiled, cli.json),
+            keys,
+        } => replay_command(
+            journal,
+            program.as_deref(),
+            *compiled,
+            &Keys::at(keys.as_deref()),
+            cli.json,
+        ),
         Command::Journal { action } => journal_command(action, cli.json),
-        Command::Durable {
-            action:
-                DurableAction::Resume {
-                    journal,
-                    again,
-                    compiled,
-                },
-        } => Ok(durable::resume_report(journal, *again, *compiled, cli.json)),
+        Command::Durable { action } => Ok(durable_command(action, cli.json)),
         Command::Why {
             journal,
             output,
             event,
             result,
             store,
+            keys,
         } => {
             let asked = match (output, event) {
                 (Some(path), _) => Asked::Output(path),
@@ -1116,18 +1227,8 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
                 (None, None) if *result => Asked::Result,
                 (None, None) => unreachable!("clap requires one of --output, --event, --result"),
             };
-            let log = read_store(store)?;
-            let (report, failed) = match journal {
-                Some(journal) => {
-                    let bytes =
-                        std::fs::read(journal).with_context(|| format!("reading {journal}"))?;
-                    why_report(journal, &bytes, asked, log.as_deref(), store, cli.json)
-                }
-                None => {
-                    why::from_ledgers(Path::new(LEDGERS), asked, log.as_deref(), store, cli.json)
-                }
-            };
-            Ok((report, i32::from(failed)))
+            let keys = Keys::at(keys.as_deref());
+            why_command(journal.as_deref(), asked, store, &keys, cli.json)
         }
         Command::Admit {
             module,
@@ -1909,6 +2010,10 @@ pub struct RunOptions<'a> {
     pub policies: Option<std::sync::Arc<wyrd_check::policy::Policies>>,
     /// The operator's labels and clearances (M31), if any.
     pub labels: Option<std::sync::Arc<wyrd_eval::labels::Rules>>,
+    /// Where the run's key is kept (M35), if anywhere: a run that records a payload
+    /// carrying a label seals it under a key made for the run, and one given nowhere to
+    /// keep a key stops at the first such payload instead of writing it down.
+    pub keys: Option<Keys>,
 }
 
 impl<'a> RunOptions<'a> {
@@ -1932,6 +2037,16 @@ impl<'a> RunOptions<'a> {
             ledger: None,
             policies: None,
             labels: None,
+            keys: None,
+        }
+    }
+
+    /// The same options for one run: with a key of its own to make, in the same key
+    /// directory (M35). Options used for two runs never seal both under one key.
+    fn for_one_run(&self) -> Self {
+        RunOptions {
+            keys: self.keys.as_ref().map(Keys::fresh),
+            ..self.clone()
         }
     }
 
@@ -2032,6 +2147,8 @@ pub fn run_report(
     host: &mut (dyn Host + Send),
     json: bool,
 ) -> (String, bool) {
+    // Each run has a key of its own, shared by its journal and its ledger (M35).
+    let options = &options.for_one_run();
     let (parsed, effect_bound) = match preflight(path, source, options, json) {
         Ok(ready) => ready,
         Err(refused) => return refused,
@@ -2072,7 +2189,7 @@ pub fn run_report(
         weft_journal::Recorder::ledger(&mut *host, out, recording)
     };
     let mut ledger = match began {
-        Ok(ledger) => ledger,
+        Ok(ledger) => keys::lend(ledger, options.keys.as_ref()),
         Err(e) => {
             let problem = format!(
                 "could not write the ledger `{}`: {e}",
@@ -2182,7 +2299,7 @@ fn ran_report(
         None => report,
         Some((ledger, summary)) => ledger::with_ledger(report, json, ledger, summary),
     };
-    (report, failed)
+    (keys::with_key(report, json, options.keys.as_ref()), failed)
 }
 
 /// The report of a run whose journal could not be written.
@@ -2192,12 +2309,16 @@ pub(crate) fn not_recorded(
     problem: &str,
     json: bool,
 ) -> (String, bool) {
-    if json {
+    let report = if json {
         let mut facts = run_facts(path, options, "error");
         facts.insert("error".into(), problem.into());
-        return (serde_json::Value::Object(facts).to_string(), true);
-    }
-    (format!("not recorded: {problem}\n"), true)
+        serde_json::Value::Object(facts).to_string()
+    } else {
+        format!("not recorded: {problem}\n")
+    };
+    // Where the journal could not be written because the run's key could not be kept,
+    // the flag that names another place for one (M35).
+    (keys::with_key(report, json, options.keys.as_ref()), true)
 }
 
 /// A program ready to run: parsed, and the effect row that bounds what it may do.

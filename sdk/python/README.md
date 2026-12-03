@@ -93,6 +93,12 @@ repository publishes. It checks the chain, every record and its fields, their or
 every payload a record refers to. It does not replay the run or hash cited evidence again.
 Its BLAKE3 is slow, about 2 MB a second: a 12 MB journal takes about 13 seconds.
 
+A journal that keeps its labeled payloads sealed under a key is checked the same way,
+with no key. The verdict says which key the file names (`verdict.key`), how many payloads
+it refers to by a keyed name (`verdict.sealed`), and whether a tombstone says the key was
+destroyed (`verdict.shredded`). The verifier opens no sealed payload: whether one is what
+its name says is checked by `wyrd journal verify`, with the key.
+
 ## Installing it
 
 The package is `wyrd-weft`. A release's wheel for x86-64 Windows or Linux carries the

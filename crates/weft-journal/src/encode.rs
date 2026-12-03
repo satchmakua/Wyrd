@@ -14,6 +14,7 @@ use wyrd_eval::{
 };
 
 use crate::chain::{blob_hash, short};
+use crate::seal::{is_keyed, Key};
 use crate::{Event, Journal};
 
 /// One host call, with its arguments.
@@ -41,18 +42,56 @@ pub(crate) enum Call<'a> {
 }
 
 /// Where a call's payloads go: a recording stores them, a replay needs only their
-/// hashes.
+/// names.
 pub(crate) trait Payloads {
-    /// Store `text` (or not) and return the hash it is referred to by.
+    /// Store `text` (or not) and return the name it is referred to by.
     fn put(&mut self, text: &str, secret: bool) -> String;
+
+    /// Whether a listing's names are kept as a payload, by its name, where a plain
+    /// journal writes them in the event: a ledger keeps no payload in an event, and a
+    /// listing that carries a label is sealed like any other answer (M35).
+    fn listed_by_name(&self) -> bool {
+        false
+    }
 }
 
-/// Payloads by hash only, stored nowhere.
-pub(crate) struct HashOnly;
+/// Payloads by name only, stored nowhere: the hash anyone can compute, or, under a key,
+/// the keyed hash a sealed payload is referred to by (M35).
+pub(crate) struct Named<'k>(pub(crate) Option<&'k Key>);
 
-impl Payloads for HashOnly {
+impl Payloads for Named<'_> {
     fn put(&mut self, text: &str, _secret: bool) -> String {
-        blob_hash(text)
+        match self.0 {
+            Some(key) => key.name(text),
+            None => blob_hash(text),
+        }
+    }
+
+    fn listed_by_name(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// Which of an interaction's payloads are kept sealed where its file names a key (M35,
+/// ADR-0044): what it sent, what it was answered, both, or neither. One table, which the
+/// recorder writes by and a reader checks by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Seals {
+    /// What it sent carries a label.
+    pub(crate) sent: bool,
+    /// What it was answered carries a label.
+    pub(crate) answered: bool,
+}
+
+impl Seals {
+    /// What an interaction seals, from the labels its provenance says it sent and was
+    /// answered with. A declassification's provenance carries none, and what it
+    /// declassified carried a label if it took one off or left one on.
+    fn of(provenance: &Provenance, declassified: bool) -> Self {
+        Seals {
+            sent: declassified || !provenance.labels_in.is_empty(),
+            answered: !provenance.labels_out.is_empty(),
+        }
     }
 }
 
@@ -135,8 +174,19 @@ impl Call<'_> {
         }
     }
 
-    /// The call in words, for a divergence.
-    pub(crate) fn describe(&self) -> String {
+    /// Which of the call's payloads its record keeps sealed, made for `provenance`.
+    pub(crate) fn seals(&self, provenance: &Provenance) -> Seals {
+        let declassified = match self {
+            Call::Declassify(act) => !act.removed.is_empty() || !act.to.is_empty(),
+            _ => false,
+        };
+        Seals::of(provenance, declassified)
+    }
+
+    /// The call in words, for a divergence. A payload it sent is told by the start of
+    /// the name `names` gives it: its record's, so nothing is said of a sealed payload
+    /// that its record does not say.
+    pub(crate) fn describe(&self, names: &mut dyn Payloads) -> String {
         let shown = |real: &Path| plain(&path_text(real)).to_string();
         match self {
             Call::Resolve(path) => format!("resolve `{path}`"),
@@ -154,7 +204,7 @@ impl Call<'_> {
                     request.method,
                     request.url,
                     body.len(),
-                    short(&blob_hash(body))
+                    short(&names.put(body, false))
                 ),
                 None => format!("{} {}", request.method, request.url),
             },
@@ -177,7 +227,7 @@ impl Call<'_> {
             Call::Declassify(act) => format!(
                 "declassify {} bytes ({}), {}, because {:?}",
                 act.value.len(),
-                short(&blob_hash(&act.value)),
+                short(&names.put(&act.value, false)),
                 taken(&act.removed, &act.to),
                 act.reason
             ),
@@ -237,7 +287,14 @@ impl Answer<'_> {
             Answer::Path(result) => either(result, |path| json!(path_text(path))),
             Answer::Text(result) => either(result, |text| json!(payloads.put(text, false))),
             Answer::Done(result) => either(result, |()| Value::Null),
-            Answer::Names(result) => either(result, |names| json!(names)),
+            // The names in the event, or kept as a payload: the list as compact JSON.
+            Answer::Names(result) => either(result, |names| {
+                if payloads.listed_by_name() {
+                    json!(payloads.put(&json!(names).to_string(), false))
+                } else {
+                    json!(names)
+                }
+            }),
             Answer::Bool(there) => json!({ "ok": there }),
             Answer::Response(result) => either(result, |response| {
                 let headers = serde_json::to_string(&response.headers).unwrap_or_default();
@@ -308,8 +365,12 @@ pub(crate) fn done(result: &Value, _journal: &Journal) -> Option<Result<(), Stri
     decode(result, |ok| ok.is_null().then_some(()))
 }
 
-pub(crate) fn names(result: &Value, _journal: &Journal) -> Option<Result<Vec<String>, String>> {
-    decode(result, |ok| serde_json::from_value(ok.clone()).ok())
+pub(crate) fn names(result: &Value, journal: &Journal) -> Option<Result<Vec<String>, String>> {
+    decode(result, |ok| match ok.as_str() {
+        // Kept as a payload: a listing that carries a label, sealed (M35).
+        Some(reference) => serde_json::from_str(journal.text(reference)?).ok(),
+        None => serde_json::from_value(ok.clone()).ok(),
+    })
 }
 
 pub(crate) fn boolean(result: &Value, _journal: &Journal) -> Option<bool> {
@@ -378,54 +439,126 @@ pub fn evidence_of(ok: &Value) -> Option<Evidence> {
     })
 }
 
-/// The blobs an event refers to.
-pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut take = |value: Option<&Value>| {
-        if let Some(Value::String(hash)) = value {
-            found.push(hash.clone());
-        }
-    };
-    let ok = event.result.get("ok");
-    match event.op.as_str() {
-        "fs.read" | "env" => take(ok),
-        "tool" => {
-            take(event.args.get("args"));
-            take(ok);
-        }
-        "fs.write" => take(event.args.get("text")),
-        "declassify" => take(event.args.get("value")),
-        "http" => {
-            take(event.args.get("headers"));
-            take(event.args.get("body"));
-            take(ok.and_then(|ok| ok.get("headers")));
-            take(ok.and_then(|ok| ok.get("body")));
-        }
-        "model" => {
-            take(event.args.get("system"));
-            take(event.args.get("prompt"));
-            take(ok.and_then(|ok| ok.get("text")));
-        }
-        _ => {}
+/// The strings among `places`: each is a reference to a payload.
+fn references(places: &[Option<&Value>]) -> Vec<String> {
+    places
+        .iter()
+        .filter_map(|place| place.and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The payloads the interaction `op` refers to among what it sent: its arguments. An
+/// intent's are its event's.
+pub(crate) fn sent_refs(op: &str, args: &Value) -> Vec<String> {
+    match op {
+        "tool" => references(&[args.get("args")]),
+        "fs.write" => references(&[args.get("text")]),
+        "declassify" => references(&[args.get("value")]),
+        "http" => references(&[args.get("headers"), args.get("body")]),
+        "model" => references(&[args.get("system"), args.get("prompt")]),
+        _ => Vec::new(),
     }
+}
+
+/// The payloads the interaction `op` refers to among what it was answered. A listing's
+/// names are one where they are a string: a ledger's, and a sealed listing's (M35).
+pub(crate) fn answered_refs(op: &str, result: &Value) -> Vec<String> {
+    let ok = result.get("ok");
+    match op {
+        "fs.read" | "env" | "tool" | "fs.list" => references(&[ok]),
+        "http" => references(&[
+            ok.and_then(|ok| ok.get("headers")),
+            ok.and_then(|ok| ok.get("body")),
+        ]),
+        "model" => references(&[ok.and_then(|ok| ok.get("text"))]),
+        _ => Vec::new(),
+    }
+}
+
+/// The payloads an event refers to: what it sent, then what it was answered.
+pub(crate) fn event_blobs(event: &Event) -> Vec<String> {
+    let mut found = sent_refs(&event.op, &event.args);
+    found.extend(answered_refs(&event.op, &event.result));
     found
+}
+
+/// Which of a recorded event's payloads its file keeps sealed, where it names a key:
+/// what [`Call::seals`] said of the call it records.
+pub(crate) fn event_seals(event: &Event) -> Seals {
+    let labeled = |key: &str| {
+        let listed = event.args.get(key).and_then(Value::as_array);
+        listed.is_some_and(|labels| !labels.is_empty())
+    };
+    let declassified = event.op == "declassify" && (labeled("removed") || labeled("to"));
+    Seals::of(&event.provenance, declassified)
+}
+
+/// Whether an event keeps in the clear a payload that a file with a key seals: one that
+/// carries a label, referred to by a hash anyone can compute, or a listing's names
+/// written in the event itself. In a ledger, where a secret payload is kept not at all,
+/// the word that stands for it is not one.
+pub(crate) fn in_the_clear(event: &Event, ledger: bool) -> bool {
+    let seals = event_seals(event);
+    let kept_out = |reference: &String| ledger && reference == crate::SECRET;
+    let clear = |reference: &String| !(is_keyed(reference) || kept_out(reference));
+    // A listing is the one answer a plain journal writes into its event, and a sealed
+    // one keeps as a payload: its names in the event are its payload in the clear.
+    let listed = event.op == "fs.list" && event.result.get("ok").is_some_and(Value::is_array);
+    (seals.sent && sent_refs(&event.op, &event.args).iter().any(clear))
+        || (seals.answered && (listed || answered_refs(&event.op, &event.result).iter().any(clear)))
+}
+
+/// The labels an event's sealed payloads carried: those it sent, with the ones a
+/// declassification took off and left on, and those it was answered with.
+pub(crate) fn sealed_labels(event: &Event) -> Vec<String> {
+    let seals = event_seals(event);
+    let mut labels = Vec::new();
+    if seals.sent
+        && sent_refs(&event.op, &event.args)
+            .iter()
+            .any(|r| is_keyed(r))
+    {
+        labels.extend(event.provenance.labels_in.iter().cloned());
+        if event.op == "declassify" {
+            for key in ["removed", "to"] {
+                let listed = event.args.get(key).and_then(Value::as_array);
+                let named = listed.into_iter().flatten().filter_map(Value::as_str);
+                labels.extend(named.map(str::to_string));
+            }
+        }
+    }
+    if seals.answered
+        && answered_refs(&event.op, &event.result)
+            .iter()
+            .any(|r| is_keyed(r))
+    {
+        labels.extend(event.provenance.labels_out.iter().cloned());
+    }
+    labels
 }
 
 // --- Describing events ---------------------------------------------------------------
 
 /// A blob as `show` may print it: its size and hash, or only its size if it is secret.
-/// A ledger kept neither its text nor, for a secret one, its hash (M28).
+/// A ledger kept neither its text nor, for a secret one, its hash (M28). A sealed
+/// payload is told by its size and the start of its keyed name, with or without its key
+/// (M35): its size is what sealing does not hide.
 fn blob_size(journal: &Journal, hash: &str) -> String {
     if journal.header.ledger {
         return if hash == crate::SECRET {
             "a secret, not kept".to_string()
+        } else if is_keyed(hash) {
+            format!("by keyed hash {}", short(hash))
         } else {
             format!("by hash {}", short(hash))
         };
     }
-    let bytes = journal.text(hash).map_or(0, str::len);
+    let bytes = journal.size(hash).unwrap_or(0);
     if journal.is_secret(hash) {
         format!("{bytes} bytes (secret, not shown)")
+    } else if is_keyed(hash) {
+        format!("{bytes} bytes (sealed, {})", short(hash))
     } else {
         format!("{bytes} bytes ({})", short(hash))
     }
@@ -515,7 +648,11 @@ fn described(event: &Event, journal: &Journal) -> String {
             "fs.read" | "tool" => blob_size(journal, ok.as_str().unwrap_or("")),
             "fs.list" => match ok.as_str() {
                 // A ledger keeps a listing's names by their hash.
-                Some(hash) => format!("names by hash {}", short(hash)),
+                Some(hash) if journal.header.ledger => {
+                    format!("names {}", blob_size(journal, hash))
+                }
+                // A journal keeps a listing that carries a label as a sealed payload.
+                Some(hash) => format!("names in {}", blob_size(journal, hash)),
                 None => format!("{} names", ok.as_array().map_or(0, Vec::len)),
             },
             "fs.exists" => if ok.as_bool() == Some(true) {
@@ -643,7 +780,8 @@ pub fn describe_provenance(provenance: &Provenance) -> String {
 }
 
 /// An event as `journal show --json` prints it: each payload replaced by its size and
-/// hash — or, if it is secret, by its size alone.
+/// hash — or, if it is secret, by its size alone. A sealed payload is its size and its
+/// keyed name (M35), and in a ledger its keyed name alone.
 #[must_use]
 pub fn shown(event: &Event, journal: &Journal) -> Value {
     let blob = |value: &Value| -> Value {
@@ -653,13 +791,17 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
         if journal.header.ledger {
             return if hash == crate::SECRET {
                 json!({ "secret": true })
+            } else if is_keyed(hash) {
+                json!({ "keyed": hash })
             } else {
                 json!({ "hash": hash })
             };
         }
-        let bytes = journal.text(hash).map_or(0, str::len);
+        let bytes = journal.size(hash).unwrap_or(0);
         if journal.is_secret(hash) {
             json!({ "secret": true, "bytes": bytes })
+        } else if is_keyed(hash) {
+            json!({ "sealed": hash, "bytes": bytes })
         } else {
             json!({ "blob": hash, "bytes": bytes })
         }
@@ -671,8 +813,13 @@ pub fn shown(event: &Event, journal: &Journal) -> Value {
             *slot = blob(slot);
         }
     };
+    // A listing kept sealed is a payload like any other. The list itself, and the plain
+    // hash a ledger keeps of it, are shown as they always were.
+    let sealed_listing =
+        event.op == "fs.list" && (result.get("ok").and_then(Value::as_str)).is_some_and(is_keyed);
     match event.op.as_str() {
         "fs.read" | "env" => replace(&mut result, "ok"),
+        "fs.list" if sealed_listing => replace(&mut result, "ok"),
         "fs.write" => replace(&mut args, "text"),
         "declassify" => replace(&mut args, "value"),
         "tool" => {
@@ -727,8 +874,11 @@ mod tests {
         Citation, Declassification, Evidence, HttpRequest, HttpResponse, ModelAnswer, ModelCall,
     };
 
-    use super::{event_blobs, Answer, Call, HashOnly};
-    use crate::Event;
+    use super::{
+        answered_refs, event_blobs, event_seals, in_the_clear, sealed_labels, sent_refs, Answer,
+        Call, Named, Seals,
+    };
+    use crate::{Event, Key};
 
     /// The specification, built into the test: this crate reaches no file, even in a test
     /// (`wyrd-eval/tests/authority_safety.rs` holds it to that).
@@ -886,7 +1036,7 @@ mod tests {
             let Some(args) = named.get(op) else {
                 panic!("the specification names no operation `{op}`");
             };
-            let given: BTreeSet<String> = match call.args(&mut HashOnly) {
+            let given: BTreeSet<String> = match call.args(&mut Named(None)) {
                 Value::Object(map) => map.keys().cloned().collect(),
                 other => panic!("`{op}`'s arguments are not an object: {other}"),
             };
@@ -912,8 +1062,8 @@ mod tests {
                 at_us: 0,
                 op: call.op().to_string(),
                 provenance: wyrd_eval::Provenance::default(),
-                args: call.args(&mut HashOnly),
-                result: answer.to_json(&mut HashOnly),
+                args: call.args(&mut Named(None)),
+                result: answer.to_json(&mut Named(None)),
                 previewed: false,
             };
             let ok = event.result.get("ok").cloned().unwrap_or(json!(null));
@@ -933,6 +1083,241 @@ mod tests {
             wanted.sort();
             found.sort();
             assert_eq!(found, wanted, "`{}`'s references", event.op);
+        }
+    }
+
+    /// An event of `call` and `answer`, made for `provenance`, its payloads named as a
+    /// file under `key` names the ones it seals.
+    fn sealed_event(
+        call: &Call,
+        answer: &Answer,
+        provenance: &wyrd_eval::Provenance,
+        key: &Key,
+    ) -> Event {
+        let seals = call.seals(provenance);
+        let named = |sealed: bool| Named(sealed.then_some(key));
+        Event {
+            index: 0,
+            at_us: 0,
+            op: call.op().to_string(),
+            provenance: provenance.clone(),
+            args: call.args(&mut named(seals.sent)),
+            result: answer.to_json(&mut named(seals.answered)),
+            previewed: false,
+        }
+    }
+
+    #[test]
+    fn a_recorded_event_seals_what_its_call_did_and_a_reader_sees_it() {
+        let key = Key::from_bytes([7; 32]);
+        let labeled = |sent: bool, answered: bool| wyrd_eval::Provenance {
+            labels_in: if sent {
+                vec!["pii".to_string()]
+            } else {
+                Vec::new()
+            },
+            labels_out: if answered {
+                vec!["private".to_string()]
+            } else {
+                Vec::new()
+            },
+            ..wyrd_eval::Provenance::default()
+        };
+        for (sent, answered) in [(false, false), (true, false), (false, true), (true, true)] {
+            let provenance = labeled(sent, answered);
+            for (call, answer) in every_call() {
+                let event = sealed_event(&call, &answer, &provenance, &key);
+                let seals = call.seals(&provenance);
+                // The recorder and a reader work from one table.
+                assert_eq!(event_seals(&event), seals, "`{}`", event.op);
+                // A declassification that took a label off seals what it declassified
+                // whatever its provenance says, and nothing else differs from the labels.
+                let declassified = event.op == "declassify";
+                assert_eq!(seals.sent, sent || declassified, "`{}`", event.op);
+                assert_eq!(seals.answered, answered, "`{}`", event.op);
+                // Every reference on a sealed side is keyed, and none on a plain side.
+                let keyed = |refs: &[String]| refs.iter().all(|r| super::is_keyed(r));
+                let plain = |refs: &[String]| refs.iter().all(|r| !super::is_keyed(r));
+                let sent_refs = sent_refs(&event.op, &event.args);
+                let answered_refs = answered_refs(&event.op, &event.result);
+                assert!(
+                    if seals.sent {
+                        keyed(&sent_refs)
+                    } else {
+                        plain(&sent_refs)
+                    },
+                    "`{}` sent {sent_refs:?}",
+                    event.op
+                );
+                assert!(
+                    if seals.answered {
+                        keyed(&answered_refs)
+                    } else {
+                        plain(&answered_refs)
+                    },
+                    "`{}` was answered {answered_refs:?}",
+                    event.op
+                );
+                // So nothing that carries a label is in the clear, in a journal or a ledger.
+                assert!(!in_the_clear(&event, false), "`{}`", event.op);
+                assert!(!in_the_clear(&event, true), "`{}`", event.op);
+                // A listing that carries a label is a payload, and one that does not is
+                // the list itself.
+                if event.op == "fs.list" {
+                    let ok = event.result.get("ok").expect("a listing answers");
+                    assert_eq!(ok.is_string(), answered, "{ok}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_event_seals_its_payloads_where_the_specification_says() {
+        let key = Key::from_bytes([7; 32]);
+        let references: BTreeMap<String, BTreeSet<String>> = table("references")
+            .iter()
+            .map(|row| {
+                let places = ticked(&row[1]).into_iter().collect();
+                (ticked(&row[0])[0].clone(), places)
+            })
+            .collect();
+        let seals: BTreeMap<String, (Vec<String>, Vec<String>)> = table("seals")
+            .iter()
+            .map(|row| {
+                let sides = (ticked(&row[1]), ticked(&row[2]));
+                (ticked(&row[0])[0].clone(), sides)
+            })
+            .collect();
+        // Every reference is sealed with what was sent or with what was answered.
+        for (op, (sent, answered)) in &seals {
+            let both: BTreeSet<String> = sent.iter().chain(answered).cloned().collect();
+            assert_eq!(Some(&both), references.get(op), "`{op}`");
+        }
+        assert_eq!(seals.len(), references.len());
+        // The name at a place of an event, where a string is there.
+        let at = |event: &Event, place: &str| -> Option<String> {
+            let (root, name) = place.split_once('.').unwrap_or((place, ""));
+            let from = if root == "args" {
+                event.args.clone()
+            } else {
+                event.result.get("ok").cloned().unwrap_or(json!(null))
+            };
+            if name.is_empty() {
+                from.as_str().map(str::to_string)
+            } else {
+                from.get(name).and_then(Value::as_str).map(str::to_string)
+            }
+        };
+        for (sends, answers) in [(true, false), (false, true)] {
+            let label = |on: bool, name: &str| {
+                if on {
+                    vec![name.to_string()]
+                } else {
+                    Vec::new()
+                }
+            };
+            let provenance = wyrd_eval::Provenance {
+                labels_in: label(sends, "pii"),
+                labels_out: label(answers, "private"),
+                ..wyrd_eval::Provenance::default()
+            };
+            for (call, answer) in every_call() {
+                let event = sealed_event(&call, &answer, &provenance, &key);
+                let (sent, answered) = seals.get(&event.op).cloned().unwrap_or_default();
+                // A declassification that took a label off sent one, whatever its
+                // provenance says.
+                let sends = sends || event.op == "declassify";
+                for place in &sent {
+                    if let Some(name) = at(&event, place) {
+                        assert_eq!(super::is_keyed(&name), sends, "`{}` {place}", event.op);
+                    }
+                }
+                for place in &answered {
+                    if let Some(name) = at(&event, place) {
+                        assert_eq!(super::is_keyed(&name), answers, "`{}` {place}", event.op);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_labeled_payload_by_a_plain_hash_is_in_the_clear() {
+        let provenance = wyrd_eval::Provenance {
+            labels_in: vec!["pii".to_string()],
+            labels_out: vec!["private".to_string()],
+            ..wyrd_eval::Provenance::default()
+        };
+        for (call, answer) in every_call() {
+            // As a record made before payloads were sealed holds it: every name plain.
+            let event = Event {
+                index: 0,
+                at_us: 0,
+                op: call.op().to_string(),
+                provenance: provenance.clone(),
+                args: call.args(&mut Named(None)),
+                result: answer.to_json(&mut Named(None)),
+                previewed: false,
+            };
+            // A listing's names are in the event itself, which is as much in the clear.
+            let refers = !event_blobs(&event).is_empty() || event.op == "fs.list";
+            assert_eq!(in_the_clear(&event, false), refers, "`{}`", event.op);
+            // The labels of what an event seals are those of its keyed payloads only.
+            assert!(sealed_labels(&event).is_empty(), "`{}`", event.op);
+        }
+        // In a ledger, the word that stands for a secret payload is not a payload in the
+        // clear: an environment variable's value is kept not at all.
+        let env = Event {
+            index: 0,
+            at_us: 0,
+            op: "env".to_string(),
+            provenance: provenance.clone(),
+            args: json!({ "name": "TOKEN" }),
+            result: json!({ "ok": crate::SECRET }),
+            previewed: false,
+        };
+        assert!(!in_the_clear(&env, true));
+        assert!(in_the_clear(&env, false));
+    }
+
+    #[test]
+    fn the_labels_of_what_an_event_seals_are_those_it_sent_and_was_answered_with() {
+        let key = Key::from_bytes([7; 32]);
+        let provenance = wyrd_eval::Provenance {
+            labels_in: vec!["pii".to_string()],
+            labels_out: vec!["private".to_string()],
+            ..wyrd_eval::Provenance::default()
+        };
+        for (call, answer) in every_call() {
+            let event = sealed_event(&call, &answer, &provenance, &key);
+            let labels: BTreeSet<String> = sealed_labels(&event).into_iter().collect();
+            let has = |refs: Vec<String>| !refs.is_empty();
+            let mut wanted = BTreeSet::new();
+            if has(sent_refs(&event.op, &event.args)) {
+                wanted.insert("pii".to_string());
+                if event.op == "declassify" {
+                    // What it took off, and what it left on.
+                    wanted.insert("internal".to_string());
+                }
+            }
+            if has(answered_refs(&event.op, &event.result)) {
+                wanted.insert("private".to_string());
+            }
+            assert_eq!(labels, wanted, "`{}`", event.op);
+        }
+        // With no labels, nothing is sealed but what a declassification took a label off.
+        let plain = wyrd_eval::Provenance::default();
+        for (call, _) in every_call() {
+            let declassified = call.op() == "declassify";
+            assert_eq!(
+                call.seals(&plain),
+                Seals {
+                    sent: declassified,
+                    answered: false
+                },
+                "`{}`",
+                call.op()
+            );
         }
     }
 }

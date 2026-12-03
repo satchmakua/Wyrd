@@ -25,6 +25,7 @@ use wyrd_syntax::diagnostic::codes;
 use wyrd_syntax::{parse, Parsed};
 
 use crate::journal::{definitions, plural, recorded_line};
+use crate::keys::Keys;
 use crate::{outcome_report, run_facts, RunOptions, VERSION};
 
 /// A journal file. A durable run's is synced to the disk at each flush — after each
@@ -163,9 +164,19 @@ fn now_ms() -> i64 {
 /// it stopped. `again` sends a request that was in flight when it stopped again;
 /// `compiled` runs the module's functions as compiled code (M20). Gives back the report
 /// and an exit code: the run's own, or 1 for a journal not resumed.
+///
+/// A run that sealed payloads (M35) goes on only with its key, found in `keys`: what it
+/// seals from here on is under the same key, and a run that had sealed nothing yet makes
+/// its key there if it comes to.
 #[must_use]
-pub fn resume_report(path: &str, again: bool, compiled: bool, json: bool) -> (String, i32) {
-    match resume(path, again, compiled, json) {
+pub fn resume_report(
+    path: &str,
+    again: bool,
+    compiled: bool,
+    keys: &Keys,
+    json: bool,
+) -> (String, i32) {
+    match resume(path, again, compiled, keys, json) {
         Ok(report) => report,
         Err(not) => not.report(path, json),
     }
@@ -334,27 +345,13 @@ fn unwritable(path: &str, e: &io::Error) -> NotResumed {
     NotResumed::plain("unwritable", format!("`{path}` could not be written: {e}"))
 }
 
-fn resume(
+/// What a resumed run runs under, as its report says it: what the journal at `path`
+/// recorded in its header, read into `config`.
+fn recorded_options<'a>(
+    header: &'a Header,
+    config: &wyrd_eval::RunConfig,
     path: &str,
-    again: bool,
-    compiled: bool,
-    json: bool,
-) -> Result<(String, i32), NotResumed> {
-    let (journal, kept) = read_journal(path)?;
-    let again_note = resumable(path, &journal, again)?;
-    let header = &journal.header;
-    let source = journal.source().unwrap_or_default().to_string();
-    let (parsed, checked) = pinned(&journal, &source)?;
-    let mut config = run_config(&journal).map_err(|why| {
-        NotResumed::plain(
-            "broken",
-            format!("the recorded configuration cannot be used: {why}"),
-        )
-    })?;
-    config.effect_bound = checked
-        .effects_of(&header.entry)
-        .map(|row| row.to_vec().into_iter().collect());
-    // What the run runs under, as its report says it.
+) -> RunOptions<'a> {
     let mut options = RunOptions::new(&header.entry);
     options.seed = header.seed;
     options.max_steps = header.max_steps;
@@ -367,6 +364,37 @@ fn resume(
     options.labels.clone_from(&config.labels);
     options.record = Some(path.into());
     options.durable = true;
+    options
+}
+
+fn resume(
+    path: &str,
+    again: bool,
+    compiled: bool,
+    keys: &Keys,
+    json: bool,
+) -> Result<(String, i32), NotResumed> {
+    let (mut journal, kept) = read_journal(path)?;
+    let again_note = resumable(path, &journal, again)?;
+    // What the run sealed is read with its key, or the run does not go on (M35).
+    let sealing = crate::journal::Sealing::of(&mut journal, keys);
+    if let Some((why, _)) = sealing.locked(&journal, keys) {
+        return Err(NotResumed::plain("sealed", why));
+    }
+    let keys = keys.fresh();
+    let header = &journal.header;
+    let source = journal.source().unwrap_or_default().to_string();
+    let (parsed, checked) = pinned(&journal, &source)?;
+    let mut config = run_config(&journal).map_err(|why| {
+        NotResumed::plain(
+            "broken",
+            format!("the recorded configuration cannot be used: {why}"),
+        )
+    })?;
+    config.effect_bound = checked
+        .effects_of(&header.entry)
+        .map(|row| row.to_vec().into_iter().collect());
+    let mut options = recorded_options(header, &config, path);
     if compiled {
         config.compile = Some(wyrd_native::tiered);
         let native = wyrd_native::compile(&parsed.module)
@@ -380,6 +408,9 @@ fn resume(
     let at_ms = now_ms();
     let recorder = Recorder::resume(host, JournalFile::new(file, true), &journal, at_ms)
         .map_err(|e| unwritable(path, &e))?;
+    // A journal that names a key goes on under it. One that names none yet is given
+    // where to make one.
+    let recorder = crate::keys::lend(recorder, Some(&keys));
     let resumed = Resumed {
         at_event: journal.events.len(),
         at_ms,
@@ -410,6 +441,11 @@ fn resume(
 
     let (report, failed) = outcome_report(&header.program.path, &source, &options, &outcome, json);
     let live = summary.events.saturating_sub(resumption.answered);
+    // The key the journal named when the run stopped, or the one made as it went on.
+    let key = match &journal.key {
+        Some(id) => Some(keys.named(id)),
+        None => keys.made(),
+    };
     if json {
         let mut facts = match serde_json::from_str(&report) {
             Ok(Value::Object(facts)) => facts,
@@ -428,7 +464,8 @@ fn resume(
                 "head": summary.head,
             }),
         );
-        return Ok((Value::Object(facts).to_string(), i32::from(failed)));
+        let report = crate::keys::under_key(Value::Object(facts).to_string(), true, key);
+        return Ok((report, i32::from(failed)));
     }
     let mut out = report;
     let _ = writeln!(
@@ -441,5 +478,6 @@ fn resume(
         let _ = writeln!(out, "  in flight when it stopped, and made again: {again}");
     }
     let _ = writeln!(out, "{}", recorded_line(Path::new(path), &summary));
+    let out = crate::keys::under_key(out, false, key);
     Ok((out, i32::from(failed)))
 }

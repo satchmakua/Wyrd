@@ -19,7 +19,7 @@ use wyrd_eval::{
 };
 
 use crate::chain::Journal;
-use crate::encode::{Call, HashOnly};
+use crate::encode::Call;
 use crate::record::{RecordSummary, Recorder};
 use crate::replay::{Divergence, Replay, DIVERGED};
 use crate::{Intent, Resumed};
@@ -76,11 +76,14 @@ impl<'j, H: Host, W: Write> Resume<'j, H, W> {
     /// one was; and the first is where the resumption is written down.
     fn going(&mut self, call: &Call) -> bool {
         if let Some(intent) = self.in_doubt.take() {
-            if intent.op != call.op() || intent.args != call.args(&mut HashOnly) {
+            // The act is named as the intent named it: by a keyed hash where what it
+            // sends carries a label, under the key the journal was opened with (M35).
+            let mut named = self.replay.named(call);
+            if intent.op != call.op() || intent.args != call.args(&mut named) {
                 self.parted = Some(Divergence {
                     at: format!("event {}", intent.index),
                     recorded: format!("`{}`, which was in flight when the run stopped", intent.op),
-                    replayed: call.describe(),
+                    replayed: call.describe(&mut named),
                 });
                 return false;
             }

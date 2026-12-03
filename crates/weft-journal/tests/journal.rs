@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use weft_journal::{
-    describe, is_act, read, read_tail, redact, run_config, shown, Clock, Definition, Divergence,
-    Event, Execute, Executed, Journal, Preview, Record, Recorder, Recording, Redaction, Replay,
-    Resume, Resumed, Writer,
+    blob_hash, describe, is_act, is_keyed, is_keyed_name, read, read_tail, redact, run_config,
+    shown, Cipher, Clock, Definition, Divergence, Event, Execute, Executed, Journal, Key, Keyring,
+    Preview, Record, Recorder, Recording, Redaction, Replay, Resume, Resumed, Rule, Sealer,
+    Tombstone, Writer,
 };
 use wyrd_eval::{
     run_in_world, Declassification, Grants, Host, HttpRequest, HttpResponse, ModelAnswer,
@@ -228,6 +229,26 @@ fn recording_under(src: &str, grants: &[&str]) -> Recording {
     }
 }
 
+/// The key these tests seal under, with the host's cipher: fixed, so what is sealed is
+/// the same bytes every time. A recording's own key is random, and is never one a test
+/// or a document shows.
+fn sealer() -> Sealer {
+    let cipher = Cipher {
+        seal: weft_host::seal::seal,
+        open: weft_host::seal::open,
+    };
+    Sealer::new(Key::from_bytes([7; 32]), cipher)
+}
+
+/// A journal read, and opened with the tests' key if it names one.
+fn opened(text: &str) -> Journal {
+    let mut journal = read(text).expect("intact");
+    if journal.key.is_some() {
+        journal.open(&sealer()).expect("it opens under its key");
+    }
+    journal
+}
+
 /// Record `src` running in `world`, and return the journal's text and the outcome.
 fn record(src: &str, world: &mut FakeWorld) -> (String, Result<Run, RuntimeError>) {
     record_under(src, world, GRANTS)
@@ -249,8 +270,11 @@ fn record_under(
         },
     );
     let mut out = Vec::new();
-    let mut recorder =
-        Recorder::start(&mut *world, &mut out, recording_under(src, grants)).expect("start");
+    // Every recording here is given the tests' key to seal under. One that meets no
+    // payload that carries a label never asks for it, and is what it always was.
+    let mut recorder = Recorder::start(&mut *world, &mut out, recording_under(src, grants))
+        .expect("start")
+        .with_keys(Box::new(sealer()));
     let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
     let (_, summary) = recorder.finish(&outcome).expect("finish");
     let text = String::from_utf8(out).expect("a journal is text");
@@ -1667,7 +1691,9 @@ fn a_declassification_is_recorded_and_a_replay_is_held_to_it() {
     let grants = &["fs.read=data", "fs.write=out", "declassify=internal"];
     let (text, recorded) = record_under(RELEASE, &mut FakeWorld::standard(), grants);
     assert_eq!(recorded.expect("the run succeeds").value, Value::bool(true));
-    let journal = read(&text).unwrap();
+    // What it declassified carried a label, so the journal keeps it sealed (M35), and is
+    // read here with its key.
+    let journal = opened(&text);
     let event = journal
         .events
         .iter()
@@ -1754,7 +1780,9 @@ fn a_durable_run_cut_anywhere_resumes_with_its_declassification_made_once() {
         let mut out = Vec::new();
         let mut recording = recording_under(RELEASE, &grants);
         recording.durable = true;
-        let mut recorder = Recorder::start(&mut world, &mut out, recording).expect("start");
+        let mut recorder = Recorder::start(&mut world, &mut out, recording)
+            .expect("start")
+            .with_keys(Box::new(sealer()));
         let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
         outcome.as_ref().expect("it runs");
         recorder.finish(&outcome).expect("finish");
@@ -1776,13 +1804,23 @@ fn a_durable_run_cut_anywhere_resumes_with_its_declassification_made_once() {
         .iter()
         .position(|line| line.contains("\"kind\":\"run\""))
         .unwrap();
+    // The journal names its key once, before what it declassified, which it keeps sealed.
+    let keys = |text: &str| text.matches("\"kind\":\"key\"").count();
+    assert_eq!(keys(&whole), 1);
     for k in header + 1..lines.len() {
         let cut = text_of(&lines[..k]);
-        let (journal, kept) = read_tail(&cut).expect("as far as it goes");
+        let (mut journal, kept) = read_tail(&cut).expect("as far as it goes");
+        // Cut after its key was named, the journal is opened with it, and the resumed
+        // run seals under it. Cut before, the resumed run is the one that asks for a key.
+        if journal.key.is_some() {
+            journal.open(&sealer()).expect("it opens under its key");
+        }
         let mut out = cut.clone().into_bytes();
         out.truncate(kept);
         let mut world = FakeWorld::standard();
-        let recorder = Recorder::resume(&mut world, &mut out, &journal, 0).expect("resume");
+        let recorder = Recorder::resume(&mut world, &mut out, &journal, 0)
+            .expect("resume")
+            .with_keys(Box::new(sealer()));
         let resumed = Resumed {
             at_event: journal.events.len(),
             at_ms: 0,
@@ -1797,9 +1835,14 @@ fn a_durable_run_cut_anywhere_resumes_with_its_declassification_made_once() {
             resumption.parted.is_none(),
             "cut after line {k}: {resumption:?}"
         );
-        let resumed = read(&String::from_utf8(out).unwrap()).expect("intact");
+        let text = String::from_utf8(out).unwrap();
+        let resumed = read(&text).expect("intact");
         assert_eq!(untimed(resumed.events), want, "cut after line {k}");
         assert!(resumed.end.is_some(), "cut after line {k}");
+        // However it was cut, the key is named once and nothing sealed is written twice.
+        assert_eq!(keys(&text), 1, "cut after line {k}");
+        let sealed = text.matches("\"kind\":\"sealed\"").count();
+        assert_eq!(sealed, resumed.sealed.len(), "cut after line {k}");
     }
 }
 
@@ -1809,8 +1852,9 @@ fn a_ledger_writes_a_declassification_out_as_it_is_made() {
     let out = BufWriter::new(Probe(Arc::clone(&probe)));
     let grants = ["fs.read=data", "fs.write=out", "declassify=internal"];
     let mut world = FakeWorld::standard();
-    let mut ledger =
-        Recorder::ledger(&mut world, out, recording_under(RELEASE, &grants)).expect("start");
+    let mut ledger = Recorder::ledger(&mut world, out, recording_under(RELEASE, &grants))
+        .expect("start")
+        .with_keys(Box::new(sealer()));
     let told = |operation: &str| Provenance {
         operation: operation.to_string(),
         ..Provenance::default()
@@ -1833,4 +1877,822 @@ fn a_ledger_writes_a_declassification_out_as_it_is_made() {
     let ops: Vec<&str> = then.events.iter().map(|e| e.op.as_str()).collect();
     assert_eq!(ops, ["fs.read", "declassify"]);
     assert!(then.header.ledger && then.end.is_none());
+    // What it declassified carried a label: the ledger names its key first, and refers
+    // to the value by a keyed hash (M35).
+    assert_eq!(then.key, Some(sealer().key().id()));
+    let value = then.events[1].args["value"].as_str().unwrap();
+    assert_eq!(value, sealer().name("{}"));
+}
+
+// --- Sealed payloads (M35) ------------------------------------------------------------
+
+/// A program whose input the operator labels: it reads a file, prints what it read,
+/// lists the directory, and writes a report where the label is cleared to go.
+const SEALED: &str = "module sealed
+fn main(fs: Fs) uses { io.fs.read, io.fs.write, io.print } {
+    let text = fs.read(\"data/in.txt\").unwrap_or(\"?\")
+    io.print(\"read \" ++ text)
+    let names = fs.list(\"data\").unwrap_or([])
+    fs.write(\"out/report.txt\", text.upper() ++ \" \" ++ names.len()).is_ok()
+}";
+
+const SEALED_GRANTS: &[&str] = &["fs.read=data", "fs.write=out"];
+const SEALED_LABELS: &[&str] = &["private=fs:data"];
+const SEALED_CLEARS: &[&str] = &["private=fs:out"];
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(ToString::to_string).collect()
+}
+
+/// What a run under the operator's labels and clearances is configured with.
+fn labeled_config(src: &str, grants: &[&str], labels: &[&str], clears: &[&str]) -> RunConfig {
+    let rules = wyrd_eval::labels::Rules::parse(&strings(labels), &strings(clears)).unwrap();
+    config(
+        src,
+        RunConfig {
+            grants: Grants::parse(grants).unwrap(),
+            env: BTreeMap::from([("TOKEN".to_string(), None)]),
+            labels: Some(Arc::new(rules)),
+            ..RunConfig::default()
+        },
+    )
+}
+
+/// What its record's header says of it.
+fn labeled_recording(src: &str, grants: &[&str], labels: &[&str], clears: &[&str]) -> Recording {
+    let mut recording = recording_under(src, grants);
+    recording.labels = strings(labels);
+    recording.clearances = strings(clears);
+    recording
+}
+
+/// A keyring that counts how often it is asked, and gives the tests' key or a reason
+/// it cannot.
+#[derive(Debug)]
+struct Counting {
+    asked: Arc<Mutex<usize>>,
+    refuses: Option<&'static str>,
+}
+
+impl Keyring for Counting {
+    fn sealer(&mut self) -> Result<Sealer, String> {
+        *self.asked.lock().unwrap() += 1;
+        match self.refuses {
+            Some(why) => Err(why.to_string()),
+            None => Ok(sealer()),
+        }
+    }
+}
+
+/// How a labeled recording went: the journal's text, the run, and whether the record
+/// could be finished.
+struct Labeled {
+    text: String,
+    outcome: Result<Run, RuntimeError>,
+    finished: io::Result<()>,
+}
+
+/// Record `src` under labels and clearances, with `keys` to seal under, if any.
+fn record_labeled(
+    src: &str,
+    world: &mut FakeWorld,
+    rules: (&[&str], &[&str], &[&str]),
+    keys: Option<Box<dyn Keyring>>,
+) -> Labeled {
+    let (grants, labels, clears) = rules;
+    let parsed = parse(src);
+    let run_config = labeled_config(src, grants, labels, clears);
+    let mut out = Vec::new();
+    let recording = labeled_recording(src, grants, labels, clears);
+    let mut recorder = Recorder::start(&mut *world, &mut out, recording).expect("start");
+    if let Some(keys) = keys {
+        recorder = recorder.with_keys(keys);
+    }
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
+    let finished = recorder.finish(&outcome).map(|_| ());
+    Labeled {
+        text: String::from_utf8(out).expect("a journal is text"),
+        outcome,
+        finished,
+    }
+}
+
+/// `SEALED`, recorded in a standard world under the tests' key.
+fn record_sealed() -> (String, Run) {
+    let rules = (SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(SEALED, &mut world, rules, Some(Box::new(sealer())));
+    recorded.finished.expect("finish");
+    assert_eq!(world.files["/work/out/report.txt"], "HELLO 1");
+    (recorded.text, recorded.outcome.expect("the run succeeds"))
+}
+
+/// The one event of a journal that is the operation `op`.
+fn the(journal: &Journal, op: &str) -> Event {
+    let mut found = journal.events.iter().filter(|event| event.op == op);
+    let event = found.next().unwrap_or_else(|| panic!("no `{op}` event"));
+    assert!(found.next().is_none(), "more than one `{op}` event");
+    event.clone()
+}
+
+#[test]
+fn a_payload_that_carries_a_label_is_sealed_and_nothing_of_it_is_in_the_clear() {
+    let (text, run) = record_sealed();
+    // Nothing the label was on is in the file: not what was read, not what was made of
+    // it, not what was printed, and not the hash anyone could compute of any of them.
+    let names = "[\"in.txt\"]";
+    let printed = "[\"read hello\"]";
+    for payload in ["hello", "HELLO 1", names, printed] {
+        assert!(!text.contains(payload), "`{payload}` is in the clear");
+        assert!(
+            !text.contains(&blob_hash(payload)),
+            "the plain hash of `{payload}` is in the file"
+        );
+    }
+    assert!(!text.contains("HELLO") && !text.contains("read hello"));
+
+    // The file verifies with no key, and says what it is sealed under by an id.
+    let journal = read(&text).expect("it verifies without its key");
+    assert_eq!(journal.key, Some(sealer().key().id()));
+    assert!(journal.locked() && journal.tombstone.is_none());
+    assert_eq!(journal.in_the_clear(), None);
+    // Its key is named once, after the header and before the first sealed payload.
+    let kinds: Vec<&str> = written(&text)
+        .iter()
+        .map(|record| match record {
+            Record::Blob(_) => "blob",
+            Record::Run(_) => "run",
+            Record::Event(_) => "event",
+            Record::Intent(_) => "intent",
+            Record::Resumed(_) => "resumed",
+            Record::End(_) => "end",
+            Record::Key(_) => "key",
+            Record::Sealed(_) => "sealed",
+            Record::Tombstone(_) => "tombstone",
+        })
+        .collect();
+    let at = |kind: &str| kinds.iter().position(|k| *k == kind).unwrap();
+    assert!(
+        at("run") < at("key") && at("key") < at("sealed"),
+        "{kinds:?}"
+    );
+    assert_eq!(kinds.iter().filter(|k| **k == "key").count(), 1);
+    // The paths the labels name were resolved before anything was read: nothing that
+    // carries a label had been met, so no key had been asked for.
+    assert!(at("event") < at("key"), "{kinds:?}");
+
+    // What was read, the listing, what was written, what was printed, what was returned.
+    assert_eq!(journal.sealed.len(), 5);
+    assert_eq!(journal.keyed, 5);
+    assert_eq!(journal.sealed_labels(), ["private"]);
+    let reading = the(&journal, "fs.read");
+    assert_eq!(reading.provenance.labels_out, ["private"]);
+    let read_name = reading.result["ok"].as_str().unwrap().to_string();
+    assert!(is_keyed_name(&read_name), "{read_name}");
+    assert_eq!(read_name, sealer().name("hello"));
+    let listing = the(&journal, "fs.list");
+    let list_name = listing.result["ok"]
+        .as_str()
+        .expect("a sealed listing is a payload");
+    assert_eq!(list_name, sealer().name(names));
+    let writing = the(&journal, "fs.write");
+    assert_eq!(writing.provenance.labels_in, ["private"]);
+    assert_eq!(writing.args["text"], sealer().name("HELLO 1"));
+    let end = journal.end.clone().expect("it finished");
+    assert_eq!(end.output, sealer().name(printed));
+    let returned = serde_json::to_value(&run.value).unwrap();
+    assert_eq!(
+        end.value.as_ref().and_then(|value| value.as_str()),
+        Some(sealer().name(&returned.to_string()).as_str())
+    );
+    // Where a path leads is not a payload, and is in the clear, as it always was.
+    for event in journal.events.iter().filter(|e| e.op == "fs.resolve") {
+        assert!(event.result["ok"]
+            .as_str()
+            .is_some_and(|path| !is_keyed(path)));
+    }
+    // So is the program's source: it is what ran, not what the run handled.
+    assert_eq!(journal.source(), Some(SEALED));
+}
+
+#[test]
+fn a_sealed_payload_is_read_only_with_its_key() {
+    let (text, run) = record_sealed();
+    let mut journal = read(&text).expect("it verifies without its key");
+    let names = "[\"in.txt\"]";
+    let (read_name, list_name) = (sealer().name("hello"), sealer().name(names));
+    let list_name = list_name.as_str();
+    let (reading, listing) = (the(&journal, "fs.read"), the(&journal, "fs.list"));
+    let returned = serde_json::to_value(&run.value).unwrap();
+
+    // Without the key nothing sealed is read, only its size, which sealing does not hide.
+    assert_eq!(journal.text(&read_name), None);
+    assert_eq!(journal.size(&read_name), Some("hello".len()));
+    assert_eq!(journal.output(), None);
+    assert_eq!(journal.value(), None);
+    let described = describe(&reading, &journal);
+    let short: String = read_name.chars().take("keyed:".len() + 8).collect();
+    assert!(
+        described.ends_with(&format!("→ 5 bytes (sealed, {short})")),
+        "{described}"
+    );
+    assert_eq!(
+        shown(&reading, &journal)["result"]["ok"],
+        serde_json::json!({ "sealed": read_name, "bytes": 5 })
+    );
+    assert_eq!(
+        shown(&listing, &journal)["result"]["ok"],
+        serde_json::json!({ "sealed": list_name, "bytes": names.len() })
+    );
+
+    // Another key opens nothing, and says which key the file is under.
+    let cipher = Cipher {
+        seal: weft_host::seal::seal,
+        open: weft_host::seal::open,
+    };
+    let other = Sealer::new(Key::from_bytes([8; 32]), cipher);
+    let refused = journal.open(&other).expect_err("another key");
+    assert!(refused.contains("the file is sealed under"), "{refused}");
+    assert!(journal.locked());
+
+    // With its key, each payload is read, and held to its name.
+    assert_eq!(journal.open(&sealer()), Ok(5));
+    assert!(!journal.locked());
+    assert_eq!(journal.text(&read_name), Some("hello"));
+    assert_eq!(journal.text(list_name), Some(names));
+    assert_eq!(journal.output(), Some(vec!["read hello".to_string()]));
+    assert_eq!(journal.value(), Some(returned));
+
+    // A sealed payload changed in place still verifies, since a verdict takes no key,
+    // and does not open: the key is what holds a sealed payload to its name.
+    let one = journal.sealed[&read_name].text.clone();
+    let mut flipped = one.clone().into_bytes();
+    flipped[0] = if flipped[0] == b'A' { b'B' } else { b'A' };
+    let swapped: Vec<Record> = written(&text)
+        .into_iter()
+        .map(|record| match record {
+            Record::Sealed(mut sealed) if sealed.hash == read_name => {
+                sealed.text = String::from_utf8(flipped.clone()).unwrap();
+                Record::Sealed(sealed)
+            }
+            other => other,
+        })
+        .collect();
+    let mut tampered = read(&chained(&swapped)).expect("its form is intact");
+    let refused = tampered.open(&sealer()).expect_err("it does not open");
+    assert!(refused.contains("does not open under the key"), "{refused}");
+}
+
+#[test]
+fn a_run_that_records_nothing_labeled_asks_for_no_key() {
+    let asked = Arc::new(Mutex::new(0));
+    let counting = || -> Option<Box<dyn Keyring>> {
+        Some(Box::new(Counting {
+            asked: Arc::clone(&asked),
+            refuses: None,
+        }))
+    };
+    // With labels on and nothing labeled met: the run is under a label on a directory
+    // it never reads from.
+    let rules: (&[&str], &[&str], &[&str]) = (SEALED_GRANTS, &["private=fs:elsewhere"], &[]);
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(SEALED, &mut world, rules, counting());
+    recorded.finished.expect("finish");
+    recorded.outcome.expect("the run succeeds");
+    assert_eq!(*asked.lock().unwrap(), 0);
+    let journal = read(&recorded.text).unwrap();
+    assert_eq!((journal.key.as_ref(), journal.keyed), (None, 0));
+    assert!(journal.sealed.is_empty() && !journal.locked());
+    // It is a journal as journals were: every payload a blob, the value in its end.
+    assert!(!recorded.text.contains("\"kind\":\"key\""));
+    assert!(!recorded.text.contains("keyed:"));
+    assert_eq!(journal.output(), Some(vec!["read hello".to_string()]));
+    assert!(journal
+        .end
+        .unwrap()
+        .value
+        .is_some_and(|value| !value.is_string()));
+
+    // And one that meets labeled payloads asks once, however many it seals.
+    let rules = (SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let recorded = record_labeled(SEALED, &mut FakeWorld::standard(), rules, counting());
+    recorded.finished.expect("finish");
+    assert_eq!(*asked.lock().unwrap(), 1);
+    assert_eq!(read(&recorded.text).unwrap().sealed.len(), 5);
+}
+
+/// A program that sends what carries a label it declared itself, having read nothing.
+const TYPED: &str = "module typed
+
+struct Note { text: Str @ {internal} }
+
+fn main(fs: Fs) uses { io.fs.write } {
+    let note = Note { text: \"typed in\" }
+    fs.write(\"out/report.txt\", note.text).is_ok()
+}";
+
+#[test]
+fn a_recording_that_cannot_keep_a_key_writes_nothing_labeled_and_stops_the_run() {
+    let rules = (SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    // Given nowhere to keep a key: the read is made, what it answered is never written
+    // down, and the run stops before it goes on to anything else.
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(SEALED, &mut world, rules, None);
+    let stopped = recorded.outcome.expect_err("stopped").error.to_string();
+    assert!(
+        stopped.contains("has to be recorded sealed") && stopped.contains("nowhere to keep a key"),
+        "{stopped}"
+    );
+    assert!(world.wrote.is_empty(), "nothing was written to the world");
+    assert!(!recorded.text.contains("hello"), "{}", recorded.text);
+    assert!(!recorded.text.contains(&blob_hash("hello")));
+    let why = recorded.finished.expect_err("the record is not finished");
+    assert!(why.to_string().contains("nowhere to keep a key"), "{why}");
+    // What it wrote before that is a journal as far as it goes: no key, no end.
+    let journal = read(&recorded.text).expect("intact as far as it goes");
+    assert!(journal.key.is_none() && journal.end.is_none());
+
+    // A keyring that cannot keep one: the same, with its reason.
+    let asked = Arc::new(Mutex::new(0));
+    let failing: Box<dyn Keyring> = Box::new(Counting {
+        asked: Arc::clone(&asked),
+        refuses: Some("the disk is full"),
+    });
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(SEALED, &mut world, rules, Some(failing));
+    let stopped = recorded.outcome.expect_err("stopped").error.to_string();
+    assert!(
+        stopped.contains("no key could be kept: the disk is full"),
+        "{stopped}"
+    );
+    assert!(world.wrote.is_empty() && !recorded.text.contains("hello"));
+    assert_eq!(*asked.lock().unwrap(), 1, "it is not asked again");
+
+    // An act that sends what carries a label is not made unless its key is kept first:
+    // here the first labeled payload the run meets is the one it is about to write.
+    let rules: (&[&str], &[&str], &[&str]) = (SEALED_GRANTS, &[], &["internal=fs:out"]);
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(TYPED, &mut world, rules, None);
+    let stopped = recorded.outcome.expect_err("stopped").error.to_string();
+    assert!(stopped.contains("nowhere to keep a key"), "{stopped}");
+    assert!(world.wrote.is_empty(), "the write was not made");
+    assert!(!world.files.contains_key("/work/out/report.txt"));
+    assert!(!recorded.text.contains(&blob_hash("typed in")));
+    // With a key it is made, and sealed. The text is in the journal once all the same:
+    // in the program's source, which is what ran.
+    let mut world = FakeWorld::standard();
+    let recorded = record_labeled(TYPED, &mut world, rules, Some(Box::new(sealer())));
+    recorded.finished.expect("finish");
+    assert_eq!(world.files["/work/out/report.txt"], "typed in");
+    let journal = read(&recorded.text).unwrap();
+    assert_eq!(
+        the(&journal, "fs.write").args["text"],
+        sealer().name("typed in")
+    );
+    assert_eq!(recorded.text.matches("typed in").count(), 1);
+}
+
+#[test]
+fn a_replay_needs_the_key_and_says_where_it_stopped_without_it() {
+    let (text, _) = record_sealed();
+    let locked = read(&text).unwrap();
+    let reading = the(&locked, "fs.read");
+
+    // Without the key: everything before the first sealed payload is replayed and
+    // compared, and the replay stops there. It did not part from its record.
+    let parsed = parse(SEALED);
+    let settings = config(SEALED, run_config(&locked).unwrap());
+    let mut host = Replay::new(&locked);
+    let outcome = run_in_world(&parsed.module, "main", settings, &mut host);
+    assert_eq!(host.sealed(), Some(format!("event {}", reading.index)));
+    assert_eq!(host.answered(), reading.index);
+    assert_eq!(host.finish(&outcome), None);
+    let stopped = outcome.expect_err("stopped").error.to_string();
+    assert!(
+        stopped.contains("holds a payload sealed under a key that was not given"),
+        "{stopped}"
+    );
+
+    // With it: the run is replayed whole, its output and result compared too.
+    let journal = opened(&text);
+    let (divergence, outcome) = replay(&journal, SEALED);
+    assert_eq!(divergence, None);
+    assert_eq!(outcome.unwrap().output, ["read hello"]);
+    // And a program that writes something else parts from it at the write. What either
+    // side says of the payload is its size and its keyed name, never the text.
+    let edited = SEALED.replace("text.upper()", "text");
+    let divergence = replay(&journal, &edited)
+        .0
+        .expect("it writes something else");
+    let writing = the(&journal, "fs.write");
+    assert_eq!(divergence.at, format!("event {}", writing.index));
+    assert!(
+        divergence
+            .recorded
+            .contains("write 7 bytes (sealed, keyed:"),
+        "{divergence:?}"
+    );
+    let said = format!("{divergence:?}");
+    assert!(!said.contains("hello") && !said.contains("HELLO"), "{said}");
+    // One that prints something else parts from it at its output.
+    let edited = SEALED.replace("\"read \"", "\"got \"");
+    let divergence = replay(&journal, &edited)
+        .0
+        .expect("it prints something else");
+    assert_eq!(divergence.at, "output line 1");
+
+    // A journal whose first sealed payload is one the run sent: the replay stops at the
+    // act that sent it, which it cannot compare without the key.
+    let rules: (&[&str], &[&str], &[&str]) = (SEALED_GRANTS, &[], &["internal=fs:out"]);
+    let recorded = record_labeled(
+        TYPED,
+        &mut FakeWorld::standard(),
+        rules,
+        Some(Box::new(sealer())),
+    );
+    let locked = read(&recorded.text).unwrap();
+    let writing = the(&locked, "fs.write");
+    let settings = config(TYPED, run_config(&locked).unwrap());
+    let mut host = Replay::new(&locked);
+    let outcome = run_in_world(&parse(TYPED).module, "main", settings, &mut host);
+    assert_eq!(host.sealed(), Some(format!("event {}", writing.index)));
+    assert!(outcome.is_err());
+}
+
+#[test]
+fn a_ledger_names_labeled_payloads_by_keyed_hashes_under_the_run_s_key() {
+    let (journal_text, run) = record_sealed();
+    let journal = read(&journal_text).unwrap();
+    // The same run, kept as a ledger under the same key.
+    let parsed = parse(SEALED);
+    let run_config = labeled_config(SEALED, SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let recording = labeled_recording(SEALED, SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let mut world = FakeWorld::standard();
+    let mut out = Vec::new();
+    let mut recorder = Recorder::ledger(&mut world, &mut out, recording)
+        .expect("start")
+        .with_keys(Box::new(sealer()));
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut recorder);
+    recorder.finish(&outcome).expect("finish");
+    let text = String::from_utf8(out).unwrap();
+
+    // It holds no payload and no hash anyone could compute of a labeled one.
+    for payload in ["hello", "HELLO 1", "[\"in.txt\"]", "[\"read hello\"]"] {
+        assert!(
+            !text.contains(&blob_hash(payload)),
+            "the plain hash of `{payload}`"
+        );
+        assert!(
+            text.contains(&sealer().name(payload)),
+            "the keyed hash of `{payload}`"
+        );
+    }
+    let ledger = read(&text).expect("it verifies");
+    assert!(ledger.header.ledger && ledger.blobs.is_empty() && ledger.sealed.is_empty());
+    assert_eq!(ledger.key, journal.key);
+    assert_eq!(ledger.keyed, journal.keyed);
+    assert_eq!(ledger.sealed_labels(), ["private"]);
+    // Event for event, it names each payload as the journal does.
+    assert_eq!(ledger.events.len(), journal.events.len());
+    for (kept, recorded) in ledger.events.iter().zip(&journal.events) {
+        assert_eq!((&kept.op, &kept.args), (&recorded.op, &recorded.args));
+        assert_eq!(kept.result, recorded.result, "`{}`", kept.op);
+    }
+    let (kept, whole) = (ledger.end.clone().unwrap(), journal.end.clone().unwrap());
+    assert_eq!((kept.output, kept.value), (whole.output, whole.value));
+    // What is not labeled is by the hash it always was: the program's source.
+    assert_eq!(ledger.header.program.source, blob_hash(SEALED));
+    // A ledger's value is the name itself: there is nothing in it to open.
+    let returned = serde_json::to_value(&run.value).unwrap().to_string();
+    assert_eq!(
+        ledger.value(),
+        Some(serde_json::Value::String(sealer().name(&returned)))
+    );
+    let reading = the(&ledger, "fs.read");
+    let described = describe(&reading, &ledger);
+    let short: String = sealer()
+        .name("hello")
+        .chars()
+        .take("keyed:".len() + 8)
+        .collect();
+    assert!(
+        described.ends_with(&format!("→ by keyed hash {short}")),
+        "{described}"
+    );
+    assert_eq!(
+        shown(&reading, &ledger)["result"]["ok"],
+        serde_json::json!({ "keyed": sealer().name("hello") })
+    );
+}
+
+/// A tombstone as `wyrd journal shred` writes one, for the key `journal` names.
+fn tombstone(journal: &Journal) -> Tombstone {
+    Tombstone {
+        key: journal.key.clone().expect("a key to have destroyed"),
+        at_ms: 1_800_000_000_000,
+        by: "human:operator".to_string(),
+        authority: "a request to erase".to_string(),
+        payloads: journal.keyed,
+        labels: journal.sealed_labels(),
+        wyrd: "test".to_string(),
+    }
+}
+
+/// `text`, with `record` appended and linked to its head.
+fn appended(text: &str, record: &Record) -> String {
+    let journal = read(text).expect("intact");
+    let mut out = text.as_bytes().to_vec();
+    let mut writer = Writer::continuing(&mut out, &journal).expect("its head is a link");
+    writer.write(record).expect("written");
+    writer.flush().expect("flushed");
+    drop(writer);
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_tombstone_ends_the_file_and_its_chain_covers_it() {
+    let (text, _) = record_sealed();
+    let journal = read(&text).unwrap();
+    let shredded_text = appended(&text, &Record::Tombstone(tombstone(&journal)));
+    // The record's shape and chain still verify, the end and the tombstone both in it.
+    let shredded = read(&shredded_text).expect("the chain covers the tombstone");
+    assert_eq!(shredded.records, journal.records + 1);
+    assert_ne!(shredded.head, journal.head);
+    assert!(shredded.end.is_some());
+    let marked = shredded
+        .tombstone
+        .clone()
+        .expect("it says its key was destroyed");
+    assert_eq!(
+        (marked.payloads, marked.labels.as_slice()),
+        (5, &["private".to_string()][..])
+    );
+    assert_eq!(shredded.events, journal.events);
+    // Every byte of the tombstone is covered: who, when, and under what authority.
+    let changed = shredded_text.replace("a request to erase", "an order to erase!");
+    assert_eq!(read(&changed).unwrap_err().rule, Rule::Link);
+
+    // Nothing is written after it, and no second one.
+    let again = appended(&shredded_text, &Record::Tombstone(tombstone(&journal)));
+    let broken = read(&again).unwrap_err();
+    assert_eq!(
+        (broken.rule, broken.record),
+        (Rule::AfterTombstone, shredded.records + 1)
+    );
+    // One for another key is not this file's.
+    let mut other = tombstone(&journal);
+    other.key = Key::from_bytes([8; 32]).id();
+    let broken = read(&appended(&text, &Record::Tombstone(other))).unwrap_err();
+    assert_eq!(broken.rule, Rule::TombstoneKey);
+    // And a file that names no key has none to have destroyed.
+    let (plain, _) = record(PROGRAM, &mut FakeWorld::standard());
+    let mut unkeyed = tombstone(&journal);
+    unkeyed.payloads = 0;
+    let broken = read(&appended(&plain, &Record::Tombstone(unkeyed))).unwrap_err();
+    assert_eq!(broken.rule, Rule::NoKey);
+
+    // A replay of the shredded file stops where the first sealed payload is, as it does
+    // for any file whose key is not here.
+    let reading = the(&shredded, "fs.read");
+    let run_config = config(SEALED, run_config(&shredded).unwrap());
+    let mut host = Replay::new(&shredded);
+    let _ = run_in_world(&parse(SEALED).module, "main", run_config, &mut host);
+    assert_eq!(host.sealed(), Some(format!("event {}", reading.index)));
+}
+
+/// `SEALED`, recorded durably in a standard world under the tests' key.
+fn record_sealed_durably() -> String {
+    let mut world = FakeWorld::standard();
+    let mut out = Vec::new();
+    let mut recording = labeled_recording(SEALED, SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    recording.durable = true;
+    let mut recorder = Recorder::start(&mut world, &mut out, recording)
+        .expect("start")
+        .with_keys(Box::new(sealer()));
+    let settings = labeled_config(SEALED, SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let outcome = run_in_world(&parse(SEALED).module, "main", settings, &mut recorder);
+    recorder.finish(&outcome).expect("finish");
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_sealed_durable_journal_is_resumed_only_with_its_key() {
+    // A durable run that sealed a payload and stopped: it goes on only from a journal
+    // opened with its key, and not at all once the key is destroyed.
+    let parsed = parse(SEALED);
+    let whole = record_sealed_durably();
+    // The act it intended is named in its intent as in its event: by a keyed hash.
+    let intents: Vec<Record> = written(&whole)
+        .into_iter()
+        .filter(|record| matches!(record, Record::Intent(_)))
+        .collect();
+    let [Record::Intent(intent)] = intents.as_slice() else {
+        panic!("one intent: {intents:?}");
+    };
+    assert_eq!(intent.args["text"], sealer().name("HELLO 1"));
+    assert!(!whole.contains(&blob_hash("HELLO 1")));
+
+    // Cut after each record from the key on, it resumes to the whole run's events.
+    let want = untimed(read(&whole).unwrap().events);
+    let lines: Vec<&str> = whole.lines().collect();
+    let key_at = lines
+        .iter()
+        .position(|line| line.contains("\"kind\":\"key\""))
+        .unwrap();
+    for k in key_at + 1..lines.len() {
+        let cut = text_of(&lines[..k]);
+        let (mut journal, kept) = read_tail(&cut).expect("as far as it goes");
+        let mut world = FakeWorld::standard();
+
+        // Not opened: it does not go on.
+        let refused = Recorder::resume(&mut world, Vec::new(), &journal, 0)
+            .err()
+            .expect("sealed");
+        assert!(
+            refused.to_string().contains("a key it was not opened with"),
+            "{refused}"
+        );
+
+        journal.open(&sealer()).expect("it opens under its key");
+        let mut out = cut.clone().into_bytes();
+        out.truncate(kept);
+        // The resumed run is given no keyring: it seals under the journal's own key.
+        let recorder = Recorder::resume(&mut world, &mut out, &journal, 0).expect("resume");
+        let resumed = Resumed {
+            at_event: journal.events.len(),
+            at_ms: 0,
+            wyrd: "test".to_string(),
+            again: journal.in_doubt.as_ref().map(|intent| intent.op.clone()),
+        };
+        let mut host = Resume::new(&journal, recorder, resumed);
+        let run_config = config(SEALED, run_config(&journal).unwrap());
+        let outcome = run_in_world(&parsed.module, "main", run_config, &mut host);
+        let (_, resumption) = host.finish(&outcome).expect("finished");
+        assert!(
+            resumption.parted.is_none(),
+            "cut after line {k}: {resumption:?}"
+        );
+        let text = String::from_utf8(out).unwrap();
+        let resumed = read(&text).expect("intact");
+        assert_eq!(untimed(resumed.events), want, "cut after line {k}");
+        assert!(resumed.end.is_some(), "cut after line {k}");
+        assert_eq!(
+            text.matches("\"kind\":\"key\"").count(),
+            1,
+            "cut after line {k}"
+        );
+        assert!(
+            !text.contains("hello") && !text.contains("HELLO"),
+            "cut after line {k}"
+        );
+    }
+
+    // Once its key is destroyed, nothing goes on from it.
+    let cut = text_of(&lines[..=key_at + 1]);
+    let shredded_text = appended(&cut, &Record::Tombstone(tombstone(&read(&cut).unwrap())));
+    let shredded = read(&shredded_text).unwrap();
+    let refused = Recorder::resume(FakeWorld::standard(), Vec::new(), &shredded, 0)
+        .err()
+        .expect("destroyed");
+    assert!(
+        refused.to_string().contains("key was destroyed"),
+        "{refused}"
+    );
+
+    // A journal recorded before payloads were sealed, which keeps a labeled one in the
+    // clear, is not gone on with either: a journal seals all of them or none.
+    let before: Vec<Record> = written(&record_durably())
+        .into_iter()
+        .map(|record| match record {
+            Record::Event(mut event) if event.op == "fs.read" => {
+                event.provenance.labels_out = vec!["private".to_string()];
+                Record::Event(event)
+            }
+            other => other,
+        })
+        .collect();
+    let lines_before = chained(&before);
+    let cut: Vec<&str> = lines_before.lines().collect();
+    let old = read(&text_of(&cut[..cut.len() - 1])).expect("it reads as it always did");
+    assert!(old.key.is_none() && old.end.is_none());
+    let clear = old.in_the_clear().expect("a labeled payload in the clear");
+    let refused = Recorder::resume(FakeWorld::standard(), Vec::new(), &old, 0)
+        .err()
+        .expect("recorded before sealing");
+    assert!(
+        refused
+            .to_string()
+            .contains(&format!("event {clear} keeps one in the clear")),
+        "{refused}"
+    );
+    // It still replays, as it did: nothing in it is sealed, so nothing needs a key.
+    assert!(!old.locked());
+}
+
+#[test]
+fn a_sealed_preview_is_executed_only_with_its_key() {
+    // A preview that sealed what it would write is executed only with its key.
+    let rules = (SEALED_GRANTS, SEALED_LABELS, SEALED_CLEARS);
+    let parsed = parse(SEALED);
+    let run_config = labeled_config(SEALED, rules.0, rules.1, rules.2);
+    let mut world = FakeWorld::standard();
+    let mut out = Vec::new();
+    let recording = labeled_recording(SEALED, rules.0, rules.1, rules.2);
+    let mut previewer = Preview::start(&mut world, &mut out, recording)
+        .expect("start")
+        .with_keys(Box::new(sealer()));
+    let outcome = run_in_world(&parsed.module, "main", run_config, &mut previewer);
+    previewer.finish(&outcome).expect("finish");
+    assert!(world.wrote.is_empty(), "a preview writes nothing");
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("HELLO"), "what it would write is sealed");
+    let locked = read(&text).unwrap();
+    let refused = Execute::new(&locked, FakeWorld::default())
+        .err()
+        .expect("sealed");
+    assert!(
+        refused.contains("sealed under the key") && refused.contains("which was not given"),
+        "{refused}"
+    );
+    let preview = opened(&text);
+    let mut world = FakeWorld::default();
+    let (executed, _) = execute(&preview, SEALED, &mut world);
+    assert!(executed.complete(), "{executed:?}");
+    assert_eq!(world.files["/work/out/report.txt"], "HELLO 1");
+}
+
+/// A program whose answer from the network the operator labels.
+const NETTED: &str = "module netted
+fn main(net: Net) uses { io.net, io.print } {
+    match net.get(\"http://api.example/v1\") {
+        Ok(response) -> io.print(\"status \" ++ response.status),
+        Err(why) -> io.print(\"no response: \" ++ why),
+    }
+}";
+
+#[test]
+fn a_copy_of_a_sealed_journal_keeps_what_is_sealed_sealed() {
+    let rules: (&[&str], &[&str], &[&str]) =
+        (&["net=api.example"], &["private=net:api.example"], &[]);
+    let recorded = record_labeled(
+        NETTED,
+        &mut FakeWorld::standard(),
+        rules,
+        Some(Box::new(sealer())),
+    );
+    recorded.finished.expect("finish");
+    let text = recorded.text;
+    assert!(
+        !text.contains("fine") && !text.contains("text/plain"),
+        "{text}"
+    );
+    let locked = read(&text).unwrap();
+    let request = the(&locked, "http");
+    assert_eq!(request.provenance.labels_out, ["private"]);
+    // What it sent carried no label, and is as it always was. What it was answered is
+    // sealed, headers and body.
+    assert!(!is_keyed(request.args["headers"].as_str().unwrap()));
+    assert!(is_keyed_name(
+        request.result["ok"]["headers"].as_str().unwrap()
+    ));
+    assert!(is_keyed_name(
+        request.result["ok"]["body"].as_str().unwrap()
+    ));
+
+    // A copy made to publish leaves the sealed response as it was, and says so. It is
+    // the same bytes whether or not the journal was opened: no key is needed, and what
+    // an open journal can read is never written out.
+    let drop = ["content-type".to_string()];
+    let copy = |journal: &Journal| {
+        let mut out = Vec::new();
+        let redacted = redact(journal, &drop, &mut out).expect("redacted");
+        (String::from_utf8(out).unwrap(), redacted)
+    };
+    let (of_locked, redacted) = copy(&locked);
+    assert_eq!(
+        (redacted.responses, redacted.headers, redacted.sealed),
+        (0, 0, 1)
+    );
+    let (of_open, _) = copy(&opened(&text));
+    assert_eq!(of_locked, of_open);
+    assert!(!of_open.contains("fine") && !of_open.contains("text/plain"));
+    // The copy names the same key, holds the same sealed payloads, and replays with it.
+    let copied = read(&of_locked).expect("the copy verifies");
+    assert_eq!(copied.key, locked.key);
+    assert_eq!(copied.sealed, locked.sealed);
+    assert_eq!(copied.keyed, locked.keyed);
+    assert_eq!(
+        copied.header.redacted,
+        Some(Redaction {
+            from_head: locked.head.clone(),
+            dropped_response_headers: vec!["content-type".to_string()],
+        })
+    );
+    assert_eq!(replay(&opened(&of_locked), NETTED).0, None);
+
+    // A copy of a file whose key was destroyed carries its tombstone.
+    let shredded = appended(&text, &Record::Tombstone(tombstone(&locked)));
+    let (of_shredded, _) = copy(&read(&shredded).unwrap());
+    let copied = read(&of_shredded).expect("the copy verifies");
+    assert_eq!(copied.tombstone, Some(tombstone(&locked)));
 }

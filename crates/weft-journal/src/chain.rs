@@ -4,8 +4,11 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
 
-use crate::encode::{event_blobs, is_act};
-use crate::{Blob, End, Event, Header, Intent, Record, Resumed};
+use serde_json::Value;
+
+use crate::encode::{event_blobs, in_the_clear, is_act, sealed_labels, sent_refs};
+use crate::seal::{is_key_id, is_keyed, is_keyed_name, sealed_len, Sealer, KEYED};
+use crate::{Blob, End, Event, Header, Intent, KeyNote, Record, Resumed, Sealed, Tombstone};
 
 /// The first line of every journal: the format and its version (§19.1).
 pub const MAGIC: &str = "wyrd.journal.v0";
@@ -35,9 +38,11 @@ pub fn blob_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex().to_string()
 }
 
-/// The first eight characters of a hash, for messages.
+/// The first eight characters of a hash, for messages: of a keyed name, `keyed:` and
+/// its first eight digits.
 pub(crate) fn short(hash: &str) -> &str {
-    hash.get(..8).unwrap_or(hash)
+    let shown = if is_keyed(hash) { KEYED.len() + 8 } else { 8 };
+    hash.get(..shown).unwrap_or(hash)
 }
 
 /// Writes a journal, one record at a time.
@@ -46,7 +51,10 @@ pub struct Writer<W: Write> {
     out: W,
     prev: blake3::Hash,
     records: usize,
+    /// The payloads written so far, plain and sealed, by the names they are kept under.
     blobs: HashSet<String>,
+    /// Whether the file names its key yet: the record that does is written once.
+    keyed: bool,
 }
 
 impl<W: Write> Writer<W> {
@@ -62,6 +70,7 @@ impl<W: Write> Writer<W> {
             prev: genesis(),
             records: 0,
             blobs: HashSet::new(),
+            keyed: false,
         })
     }
 
@@ -110,20 +119,70 @@ impl<W: Write> Writer<W> {
         Ok(hash)
     }
 
+    /// Name the key the payloads after this are sealed under, by its id (M35): once,
+    /// before the first sealed payload and the first reference by a keyed hash. Naming it
+    /// again writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing it.
+    pub fn key(&mut self, id: &str) -> io::Result<()> {
+        if !self.keyed {
+            self.write(&Record::Key(KeyNote { id: id.to_string() }))?;
+            self.keyed = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the file names a key: whether anything in it is sealed.
+    #[must_use]
+    pub fn keyed(&self) -> bool {
+        self.keyed
+    }
+
+    /// Store a payload sealed (M35), once however often it recurs, and return the keyed
+    /// name records refer to it by. The key is named first, if it has not been.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from writing it.
+    pub fn sealed(&mut self, text: &str, secret: bool, sealer: &Sealer) -> io::Result<String> {
+        self.key(&sealer.key().id())?;
+        let name = sealer.name(text);
+        if !self.blobs.contains(&name) {
+            let (hash, text) = sealer.seal(text);
+            self.copy_sealed(&Sealed { hash, secret, text })?;
+        }
+        Ok(name)
+    }
+
+    /// Write a sealed payload as it was read, once: a copy of a journal keeps what is
+    /// sealed sealed, and needs no key to.
+    pub(crate) fn copy_sealed(&mut self, sealed: &Sealed) -> io::Result<()> {
+        if !self.blobs.contains(&sealed.hash) {
+            self.write(&Record::Sealed(sealed.clone()))?;
+            self.blobs.insert(sealed.hash.clone());
+        }
+        Ok(())
+    }
+
     /// Go on writing `journal` after its last record (M22): the next record links to
-    /// its head, is counted after its records, and no blob it holds is written again.
-    /// `out` is where it was read from, positioned after the last record kept.
+    /// its head, is counted after its records, and no payload it holds, plain or sealed,
+    /// is written again, nor its key named again. `out` is where it was read from,
+    /// positioned after the last record kept.
     ///
     /// # Errors
     ///
     /// Returns an error if the journal's head is not a link.
     pub fn continuing(out: W, journal: &Journal) -> io::Result<Self> {
         let prev = blake3::Hash::from_hex(&journal.head).map_err(io::Error::other)?;
+        let held = journal.blobs.keys().chain(journal.sealed.keys());
         Ok(Writer {
             out,
             prev,
             records: journal.records,
-            blobs: journal.blobs.keys().cloned().collect(),
+            blobs: held.cloned().collect(),
+            keyed: journal.key.is_some(),
         })
     }
 
@@ -160,19 +219,45 @@ pub struct Journal {
     pub in_doubt: Option<Intent>,
     /// In a durable journal: each place the run was resumed, in order.
     pub resumptions: Vec<Resumed>,
+    /// The id of the key the file's labeled payloads are under (M35), if it names one.
+    /// The key itself is never in the file.
+    pub key: Option<String>,
+    /// Every sealed payload, as the file holds it, by its keyed name. A ledger has none.
+    pub sealed: HashMap<String, Sealed>,
+    /// Where the key was destroyed, if it was: what is sealed can no longer be read.
+    pub tombstone: Option<Tombstone>,
+    /// How many payloads the events and the end refer to by a keyed name.
+    pub keyed: usize,
+    /// The key, once the file has been opened with it.
+    sealer: Option<Sealer>,
+    /// The text of each sealed payload, by its keyed name, once opened. It is kept apart
+    /// from `blobs`, so a copy of the journal never writes it out in the clear.
+    opened: HashMap<String, String>,
 }
 
 impl Journal {
-    /// A blob's text.
+    /// A payload's text: a blob's, or a sealed payload's once the journal is open.
     #[must_use]
     pub fn text(&self, hash: &str) -> Option<&str> {
-        self.blobs.get(hash).map(|blob| blob.text.as_str())
+        let blob = self.blobs.get(hash).map(|blob| blob.text.as_str());
+        blob.or_else(|| self.opened.get(hash).map(String::as_str))
     }
 
-    /// Whether a blob is one `show` must never print.
+    /// Whether a payload is one `show` must never print.
     #[must_use]
     pub fn is_secret(&self, hash: &str) -> bool {
         self.blobs.get(hash).is_some_and(|blob| blob.secret)
+            || self.sealed.get(hash).is_some_and(|sealed| sealed.secret)
+    }
+
+    /// How many bytes of text a payload holds: a blob's, or a sealed payload's, which
+    /// sealing does not hide and no key is needed to tell.
+    #[must_use]
+    pub fn size(&self, hash: &str) -> Option<usize> {
+        match self.blobs.get(hash) {
+            Some(blob) => Some(blob.text.len()),
+            None => sealed_len(&self.sealed.get(hash)?.text),
+        }
     }
 
     /// The program's source.
@@ -181,11 +266,94 @@ impl Journal {
         self.text(&self.header.program.source)
     }
 
-    /// The lines the run printed, if it finished.
+    /// The lines the run printed, if it finished. Where the file names a key they are
+    /// sealed, and are read only once the journal is open.
     #[must_use]
     pub fn output(&self) -> Option<Vec<String>> {
         let end = self.end.as_ref()?;
         serde_json::from_str(self.text(&end.output)?).ok()
+    }
+
+    /// What the run returned, if it finished and returned something. A journal that
+    /// names a key keeps it sealed, by reference, and it is read only once the journal is
+    /// open. A ledger keeps its hash, plain or keyed, and that is what this gives.
+    #[must_use]
+    pub fn value(&self) -> Option<Value> {
+        let value = self.end.as_ref()?.value.as_ref()?;
+        match value.as_str() {
+            Some(name) if self.key.is_some() && !self.header.ledger => {
+                serde_json::from_str(self.text(name)?).ok()
+            }
+            _ => Some(value.clone()),
+        }
+    }
+
+    /// Open the journal's sealed payloads with its key (M35): each is decrypted and held
+    /// to its name, and can then be read like a blob. A ledger holds no payload, and
+    /// opening one only says the key is its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it cannot be opened: the file names no key, the key given is not the
+    /// one it names, or a payload does not open under it, which a record changed after
+    /// it was written would not.
+    pub fn open(&mut self, sealer: &Sealer) -> Result<usize, String> {
+        let Some(id) = &self.key else {
+            return Err("the file names no key: nothing in it is sealed".to_string());
+        };
+        let given = sealer.key().id();
+        if given != *id {
+            return Err(format!(
+                "the key given is `{given}`, and the file is sealed under `{id}`"
+            ));
+        }
+        // In name order, so the payload a broken file is reported by is always the same.
+        let mut names: Vec<&String> = self.sealed.keys().collect();
+        names.sort();
+        let mut opened = HashMap::with_capacity(names.len());
+        for name in names {
+            let text = sealer
+                .open(name, &self.sealed[name].text)
+                .map_err(|why| format!("sealed payload {}: {why}", short(name)))?;
+            opened.insert(name.clone(), text);
+        }
+        self.opened = opened;
+        self.sealer = Some(sealer.clone());
+        Ok(self.opened.len())
+    }
+
+    /// The key, once the journal has been opened with it.
+    #[must_use]
+    pub fn sealer(&self) -> Option<&Sealer> {
+        self.sealer.as_ref()
+    }
+
+    /// Whether the file names a key that it has not been opened with: what it seals
+    /// cannot be read, so a run cannot be replayed, resumed, or executed from it past the
+    /// first sealed payload.
+    #[must_use]
+    pub fn locked(&self) -> bool {
+        self.key.is_some() && self.sealer.is_none()
+    }
+
+    /// The labels the file's sealed payloads carried, in name order: what a tombstone
+    /// says was redacted.
+    #[must_use]
+    pub fn sealed_labels(&self) -> Vec<String> {
+        let mut labels: Vec<String> = self.events.iter().flat_map(sealed_labels).collect();
+        labels.sort();
+        labels.dedup();
+        labels
+    }
+
+    /// The first event that keeps in the clear a payload that carries a label: by a hash
+    /// anyone can compute, as a file recorded before payloads were sealed does (M35). A
+    /// file that names a key has none.
+    #[must_use]
+    pub fn in_the_clear(&self) -> Option<usize> {
+        let ledger = self.header.ledger;
+        let clear = self.events.iter().find(|event| in_the_clear(event, ledger));
+        clear.map(|event| event.index)
     }
 }
 
@@ -240,11 +408,25 @@ pub enum Rule {
     EndInDoubt,
     /// The journal ends before its header.
     NoHeader,
+    /// A sealed payload, a reference by a keyed hash, or a tombstone, with no key named
+    /// before it (M35).
+    NoKey,
+    /// A second key.
+    SecondKey,
+    /// A key's id, a sealed payload's name, or what a sealed payload holds is not of the
+    /// form the format gives it.
+    SealForm,
+    /// A payload that carries a label is kept in the clear in a file that names a key.
+    Unsealed,
+    /// A tombstone is for a key other than the file's.
+    TombstoneKey,
+    /// A record comes after the tombstone.
+    AfterTombstone,
 }
 
 impl Rule {
     /// Every rule, in the order the specification lists them.
-    pub const ALL: [Rule; 22] = [
+    pub const ALL: [Rule; 28] = [
         Rule::Utf8,
         Rule::Format,
         Rule::Line,
@@ -267,6 +449,12 @@ impl Rule {
         Rule::EndCount,
         Rule::EndInDoubt,
         Rule::NoHeader,
+        Rule::NoKey,
+        Rule::SecondKey,
+        Rule::SealForm,
+        Rule::Unsealed,
+        Rule::TombstoneKey,
+        Rule::AfterTombstone,
     ];
 
     /// The rule's name, as a verdict reports it.
@@ -295,6 +483,12 @@ impl Rule {
             Rule::EndCount => "end-count",
             Rule::EndInDoubt => "end-in-doubt",
             Rule::NoHeader => "no-header",
+            Rule::NoKey => "no-key",
+            Rule::SecondKey => "second-key",
+            Rule::SealForm => "seal-form",
+            Rule::Unsealed => "unsealed",
+            Rule::TombstoneKey => "tombstone-key",
+            Rule::AfterTombstone => "after-tombstone",
         }
     }
 }
@@ -453,6 +647,16 @@ struct Builder {
     /// An act intended and not yet recorded as made.
     pending: Option<Intent>,
     resumptions: Vec<Resumed>,
+    /// The id of the key the file names (M35).
+    key: Option<String>,
+    sealed: HashMap<String, Sealed>,
+    tombstone: Option<Tombstone>,
+    /// The keyed names the events and the end refer to.
+    keyed: HashSet<String>,
+    /// The first event, in a file that names no key yet, that keeps in the clear a
+    /// payload a key would seal. A key named after it would not be the file's whole
+    /// story: its tombstone would call erased what the file still holds.
+    clear: Option<usize>,
 }
 
 impl Builder {
@@ -462,7 +666,14 @@ impl Builder {
             rule,
             reason,
         };
-        if self.end.is_some() {
+        if self.tombstone.is_some() {
+            return Err(broken(
+                Rule::AfterTombstone,
+                "comes after the tombstone: nothing is written once a key is destroyed".to_string(),
+            ));
+        }
+        // The one record that may follow the end is the tombstone of a run that ended.
+        if self.end.is_some() && !matches!(parsed, Record::Tombstone(_)) {
             return Err(broken(
                 Rule::AfterEnd,
                 "comes after the end of the run".to_string(),
@@ -503,34 +714,181 @@ impl Builder {
             Record::Event(event) => self.event(record, event)?,
             Record::Intent(intent) => self.intent(record, intent)?,
             Record::Resumed(resumed) => self.resumed(record, resumed)?,
-            Record::End(end) => {
-                if self.header.is_none() {
-                    return Err(broken(
-                        Rule::BeforeHeader,
-                        "is the end of a run with no header".to_string(),
-                    ));
-                }
-                if end.events != self.events.len() {
-                    return Err(broken(
-                        Rule::EndCount,
-                        format!(
-                            "counts {} events, and the journal holds {}",
-                            end.events,
-                            self.events.len()
-                        ),
-                    ));
-                }
-                if self.pending.is_some() {
-                    return Err(broken(
-                        Rule::EndInDoubt,
-                        "ends the run while an act it intended was never made".to_string(),
-                    ));
-                }
-                self.refers(record, std::slice::from_ref(&end.output))?;
-                self.end = Some(end);
-            }
+            Record::End(end) => self.end(record, end)?,
+            Record::Key(key) => self.key(record, key)?,
+            Record::Sealed(sealed) => self.sealed(record, sealed)?,
+            Record::Tombstone(tombstone) => self.tombstone(record, tombstone)?,
         }
         self.records = record;
+        Ok(())
+    }
+
+    /// How the run finished.
+    fn end(&mut self, record: usize, end: End) -> Result<(), Broken> {
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.header.is_none() {
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is the end of a run with no header".to_string(),
+            ));
+        }
+        if end.events != self.events.len() {
+            return Err(broken(
+                Rule::EndCount,
+                format!(
+                    "counts {} events, and the journal holds {}",
+                    end.events,
+                    self.events.len()
+                ),
+            ));
+        }
+        if self.pending.is_some() {
+            return Err(broken(
+                Rule::EndInDoubt,
+                "ends the run while an act it intended was never made".to_string(),
+            ));
+        }
+        // Where the file names a key, what the run returned is a payload too, sealed
+        // like what it printed (M35): a run that handled what carries a label may give
+        // it back.
+        let keyed = self.key.is_some();
+        let value = (end.value.as_ref().and_then(Value::as_str))
+            .filter(|name| keyed && is_keyed(name))
+            .map(str::to_string);
+        let mut refers = vec![end.output.clone()];
+        refers.extend(value.clone());
+        self.refers(record, &refers)?;
+        if keyed && !is_keyed(&end.output) {
+            return Err(broken(
+                Rule::Unsealed,
+                "keeps what the run printed in the clear, in a file that names a key to seal \
+                 it under"
+                    .to_string(),
+            ));
+        }
+        if keyed && end.value.is_some() && value.is_none() {
+            return Err(broken(
+                Rule::Unsealed,
+                "keeps what the run returned in the clear, in a file that names a key to seal \
+                 it under"
+                    .to_string(),
+            ));
+        }
+        self.end = Some(end);
+        Ok(())
+    }
+
+    /// The key the file's labeled payloads are under, by its id (M35).
+    fn key(&mut self, record: usize, key: KeyNote) -> Result<(), Broken> {
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.header.is_none() {
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is a key before the header".to_string(),
+            ));
+        }
+        if self.key.is_some() {
+            return Err(broken(
+                Rule::SecondKey,
+                "names a second key: a file is sealed under one".to_string(),
+            ));
+        }
+        if !is_key_id(&key.id) {
+            return Err(broken(
+                Rule::SealForm,
+                "names a key by an id that is not 32 hexadecimal digits".to_string(),
+            ));
+        }
+        if let Some(event) = self.clear {
+            return Err(broken(
+                Rule::Unsealed,
+                format!(
+                    "names a key after event {event}, which keeps in the clear a payload that \
+                     carries a label"
+                ),
+            ));
+        }
+        self.key = Some(key.id);
+        Ok(())
+    }
+
+    /// A payload kept sealed under the file's key (M35). What it holds is not checked
+    /// here: that takes the key, and a verdict takes none.
+    fn sealed(&mut self, record: usize, sealed: Sealed) -> Result<(), Broken> {
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.ledger() {
+            return Err(broken(
+                Rule::LedgerBlob,
+                "is a sealed payload, and a ledger keeps no payload, only its hash".to_string(),
+            ));
+        }
+        if self.key.is_none() {
+            return Err(broken(
+                Rule::NoKey,
+                "is a sealed payload, and no key is named before it".to_string(),
+            ));
+        }
+        if !is_keyed_name(&sealed.hash) {
+            return Err(broken(
+                Rule::SealForm,
+                "is a sealed payload whose name is not `keyed:` and 64 hexadecimal digits"
+                    .to_string(),
+            ));
+        }
+        if sealed_len(&sealed.text).is_none() {
+            return Err(broken(
+                Rule::SealForm,
+                format!(
+                    "sealed payload {} does not hold a ciphertext and its tag, in base64",
+                    short(&sealed.hash)
+                ),
+            ));
+        }
+        self.sealed.insert(sealed.hash.clone(), sealed);
+        Ok(())
+    }
+
+    /// Where the file's key was destroyed (M35).
+    fn tombstone(&mut self, record: usize, tombstone: Tombstone) -> Result<(), Broken> {
+        let broken = |rule: Rule, reason: String| Broken {
+            record,
+            rule,
+            reason,
+        };
+        if self.header.is_none() {
+            return Err(broken(
+                Rule::BeforeHeader,
+                "is a tombstone before the header".to_string(),
+            ));
+        }
+        let Some(key) = &self.key else {
+            return Err(broken(
+                Rule::NoKey,
+                "is a tombstone, and the file names no key to have been destroyed".to_string(),
+            ));
+        };
+        if tombstone.key != *key {
+            return Err(broken(
+                Rule::TombstoneKey,
+                format!(
+                    "is a tombstone for the key `{}`, and the file is sealed under `{key}`",
+                    tombstone.key
+                ),
+            ));
+        }
+        self.tombstone = Some(tombstone);
         Ok(())
     }
 
@@ -568,6 +926,19 @@ impl Builder {
             ));
         }
         self.refers(record, &event_blobs(&event))?;
+        // A payload that carries a label, by a hash anyone can compute (M35): a file
+        // that names a key holds none, and one that names none is not given a key later.
+        if in_the_clear(&event, self.ledger()) {
+            if self.key.is_some() {
+                return Err(broken(
+                    Rule::Unsealed,
+                    "keeps in the clear a payload that carries a label, in a file that names \
+                     a key to seal it under"
+                        .to_string(),
+                ));
+            }
+            self.clear.get_or_insert(event.index);
+        }
         let durable = self.durable();
         match self.pending.take() {
             Some(intent) if intent.op != event.op || intent.args != event.args => {
@@ -626,6 +997,15 @@ impl Builder {
                 ),
             ));
         }
+        // What it will send is not written yet, only named: by a keyed hash, only under
+        // a key the file has named.
+        let named = sent_refs(&intent.op, &intent.args);
+        if self.key.is_none() && named.iter().any(|name| is_keyed(name)) {
+            return Err(broken(
+                Rule::NoKey,
+                "intends an act by a keyed hash, and no key is named before it".to_string(),
+            ));
+        }
         self.pending = Some(intent);
         Ok(())
     }
@@ -665,21 +1045,45 @@ impl Builder {
         Ok(())
     }
 
-    fn refers(&self, record: usize, hashes: &[String]) -> Result<(), Broken> {
-        if self.ledger() {
-            return Ok(());
-        }
-        match hashes.iter().find(|hash| !self.blobs.contains_key(*hash)) {
-            Some(missing) => Err(Broken {
+    /// Hold a record's references: one by a keyed hash needs the key named before it,
+    /// in a journal and a ledger alike, and in a journal each is to a payload already
+    /// held, a blob or a sealed one. A ledger's are to payloads it never kept.
+    fn refers(&mut self, record: usize, hashes: &[String]) -> Result<(), Broken> {
+        if self.key.is_none() && hashes.iter().any(|hash| is_keyed(hash)) {
+            return Err(Broken {
                 record,
-                rule: Rule::MissingBlob,
-                reason: format!(
-                    "refers to blob {}, which no record before it holds",
-                    short(missing)
-                ),
-            }),
-            None => Ok(()),
+                rule: Rule::NoKey,
+                reason: "refers to a payload by a keyed hash, and no key is named before it"
+                    .to_string(),
+            });
         }
+        if !self.ledger() {
+            let held = |hash: &String| {
+                if is_keyed(hash) {
+                    self.sealed.contains_key(hash)
+                } else {
+                    self.blobs.contains_key(hash)
+                }
+            };
+            if let Some(missing) = hashes.iter().find(|hash| !held(hash)) {
+                let what = if is_keyed(missing) {
+                    "sealed payload"
+                } else {
+                    "blob"
+                };
+                return Err(Broken {
+                    record,
+                    rule: Rule::MissingBlob,
+                    reason: format!(
+                        "refers to {what} {}, which no record before it holds",
+                        short(missing)
+                    ),
+                });
+            }
+        }
+        let keyed = hashes.iter().filter(|hash| is_keyed(hash));
+        self.keyed.extend(keyed.cloned());
+        Ok(())
     }
 
     fn finish(self, head: String) -> Result<Journal, Broken> {
@@ -699,6 +1103,12 @@ impl Builder {
             head,
             in_doubt: self.pending,
             resumptions: self.resumptions,
+            key: self.key,
+            sealed: self.sealed,
+            tombstone: self.tombstone,
+            keyed: self.keyed.len(),
+            sealer: None,
+            opened: HashMap::new(),
         })
     }
 }
