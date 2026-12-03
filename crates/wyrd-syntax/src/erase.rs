@@ -171,6 +171,7 @@ impl Eraser {
             params,
             params_close: sig.params_close,
             ret: sig.ret.clone(),
+            gives: sig.gives.clone(),
             uses: sig.uses.clone(),
             uses_span: sig.uses_span,
             requires,
@@ -203,6 +204,7 @@ impl Eraser {
         Param {
             name: renamed(&p.name, placeholder),
             ty: p.ty.clone(),
+            bound: p.bound.clone(),
             mutable: p.mutable,
             span: p.span,
         }

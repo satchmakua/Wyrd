@@ -26,7 +26,7 @@
 //! How much of a function was typed is counted and reported ([`Typed`], §11.1): a
 //! coverage figure, not a proof.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use wyrd_syntax::ast::{
@@ -70,10 +70,29 @@ pub(crate) struct TypeFacts {
     pub settled: BTreeSet<VarId>,
     /// The holes in bodies (`???`), in source order (M26).
     pub holes: Vec<Hole>,
+    /// The type of each expression in the function bodies, where the caller asked for
+    /// them: what the label check reads a value's declared labels from (M33). Empty
+    /// otherwise, so a module that declares no label pays nothing for it.
+    pub types: ExprTypes,
 }
 
-/// Type every function body in `module`, reporting what is certain to fail.
-pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) -> TypeFacts {
+/// The type the walk gave each expression, by [`expr_key`].
+pub(crate) type ExprTypes = HashMap<usize, Ty>;
+
+/// What names an expression in [`ExprTypes`]: where it is in the tree that was walked.
+/// It holds for as long as that tree is neither moved nor changed, which is the one
+/// check that both walks it and reads the types back.
+pub(crate) fn expr_key(expr: &Expr) -> usize {
+    std::ptr::from_ref(expr).addr()
+}
+
+/// Type every function body in `module`, reporting what is certain to fail. With
+/// `record`, the type of each expression is kept for the caller.
+pub(crate) fn check_types(
+    module: &Module,
+    diagnostics: &mut Vec<Diagnostic>,
+    record: bool,
+) -> TypeFacts {
     let decls = Decls::of(module);
     // What another rule has already said of a call is said once: a method no type has
     // is the resolver's to report, where it can name the one meant, and a call short of
@@ -92,6 +111,7 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
     let mut held = Vec::new();
     let mut settled = BTreeSet::new();
     let mut holes = Vec::new();
+    let mut recorded = ExprTypes::new();
     for item in &module.items {
         let Item::Fn {
             sig,
@@ -127,11 +147,13 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
         }
         let mut walker = Walker::new(&decls, &assigned, &reported, true);
         walker.definition.clone_from(&sig.name.text);
+        walker.types = record.then(ExprTypes::new);
         walker.function(sig, block);
         diagnostics.append(&mut walker.found);
         held.append(&mut walker.held);
         settled.append(&mut walker.settled);
         holes.append(&mut walker.holes);
+        recorded.extend(walker.types.take().unwrap_or_default());
         typed.push(Typed {
             name: sig.name.text.clone(),
             expressions: walker.expressions,
@@ -143,21 +165,22 @@ pub(crate) fn check_types(module: &Module, diagnostics: &mut Vec<Diagnostic>) ->
         held,
         settled,
         holes,
+        types: recorded,
     }
 }
 
 /// The module's declarations that types resolve against.
-struct Decls<'m> {
-    functions: BTreeMap<&'m str, &'m FnSig>,
-    structs: BTreeMap<&'m str, &'m [Field]>,
-    enums: BTreeMap<&'m str, &'m [Variant]>,
-    capabilities: BTreeMap<&'m str, &'m [FnSig]>,
+pub(crate) struct Decls<'m> {
+    pub(crate) functions: BTreeMap<&'m str, &'m FnSig>,
+    pub(crate) structs: BTreeMap<&'m str, &'m [Field]>,
+    pub(crate) enums: BTreeMap<&'m str, &'m [Variant]>,
+    pub(crate) capabilities: BTreeMap<&'m str, &'m [FnSig]>,
     /// Whether the module imports anything.
     imports: bool,
 }
 
 impl<'m> Decls<'m> {
-    fn of(module: &'m Module) -> Self {
+    pub(crate) fn of(module: &'m Module) -> Self {
         let mut decls = Decls {
             functions: BTreeMap::new(),
             structs: BTreeMap::new(),
@@ -189,7 +212,7 @@ impl<'m> Decls<'m> {
     }
 
     /// Whether the module itself declares something called `name`.
-    fn defines(&self, name: &str) -> bool {
+    pub(crate) fn defines(&self, name: &str) -> bool {
         self.functions.contains_key(name)
             || self.structs.contains_key(name)
             || self.enums.contains_key(name)
@@ -226,7 +249,7 @@ impl<'m> Decls<'m> {
     }
 
     /// The type a written type is.
-    fn ty(&self, written: &Type) -> Ty {
+    pub(crate) fn ty(&self, written: &Type) -> Ty {
         match written {
             Type::Ref { inner, .. } => self.ty(inner),
             Type::Named { path, args, .. } => {
@@ -422,6 +445,8 @@ struct Walker<'m, 'd> {
     case: Option<String>,
     /// The holes in bodies, where this walk reports.
     holes: Vec<Hole>,
+    /// The type of each expression walked, where the caller asked for them.
+    types: Option<ExprTypes>,
 }
 
 fn text(expr: &Expr) -> String {
@@ -627,7 +652,7 @@ fn is_place(expr: &Expr) -> bool {
 }
 
 /// The name a chain of field accesses starts from.
-fn root(expr: &Expr) -> Option<&Ident> {
+pub(crate) fn root(expr: &Expr) -> Option<&Ident> {
     match expr {
         Expr::Name { ident, .. } => Some(ident),
         Expr::Field { base, .. } => root(base),
@@ -636,7 +661,7 @@ fn root(expr: &Expr) -> Option<&Ident> {
 }
 
 /// `a.b.c` for a chain of field accesses over a name.
-fn dotted(expr: &Expr) -> Option<String> {
+pub(crate) fn dotted(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Name { ident, .. } => Some(ident.text.clone()),
         Expr::Field { base, field, .. } => Some(format!("{}.{}", dotted(base)?, field.text)),
@@ -645,7 +670,7 @@ fn dotted(expr: &Expr) -> Option<String> {
 }
 
 /// The prelude's kind for a type, where its methods are keyed by one.
-fn kind(ty: &Ty) -> Option<Receiver> {
+pub(crate) fn kind(ty: &Ty) -> Option<Receiver> {
     Some(match ty {
         Ty::Str => Receiver::Str,
         Ty::List(_) => Receiver::List,
@@ -675,7 +700,7 @@ fn of_kind(kind: Receiver) -> Ty {
 }
 
 /// The prelude's method `name` on a receiver of this type.
-fn method_of(receiver: &Ty, name: &str) -> Option<&'static prelude::Method> {
+pub(crate) fn method_of(receiver: &Ty, name: &str) -> Option<&'static prelude::Method> {
     let kind = kind(receiver);
     prelude::METHODS
         .iter()
@@ -714,6 +739,7 @@ impl<'m, 'd> Walker<'m, 'd> {
             arms: 0,
             case: None,
             holes: Vec::new(),
+            types: None,
         }
     }
 
@@ -1236,6 +1262,9 @@ impl<'m, 'd> Walker<'m, 'd> {
     fn expr(&mut self, expr: &Expr) -> Ty {
         let ty = self.infer(expr);
         self.count(&ty);
+        if let Some(types) = &mut self.types {
+            types.insert(expr_key(expr), ty.clone());
+        }
         ty
     }
 

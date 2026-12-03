@@ -625,6 +625,91 @@ pub fn is_method(name: &str) -> bool {
     METHODS.iter().any(|m| m.name == name)
 }
 
+// --- What a method does with the labels on what it is given (§11.3) ----------------
+//
+// One table for the two readers of it. The interpreter joins and keeps labels by it as
+// a run goes (M31, ADR-0036), and the checker follows the labels a program declares by
+// it (M33, ADR-0042). Kept here, as data, the two cannot come to disagree.
+
+/// How a prelude method treats what it is given, for its labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Treats {
+    /// It computes from its receiver and arguments, so its result carries every label
+    /// in them.
+    Reads,
+    /// It moves values, or reads only a container's shape. Its result keeps the labels
+    /// of what it moved and adds the receiver's own labels and its arguments'. The
+    /// argument at `kept`, if there is one, is moved as it is and adds nothing.
+    Moves {
+        /// The argument moved as it is, if there is one.
+        kept: Option<usize>,
+    },
+}
+
+/// The prelude methods that move values or read only a shape, by the kind of value they
+/// are called on, each with the argument it moves as it is, if it has one. A method not
+/// here reads what it is given, which is the safe way to be wrong.
+pub const MOVES: &[(Receiver, &str, Option<usize>)] = &[
+    (Receiver::List, "get", None),
+    (Receiver::List, "first", None),
+    (Receiver::List, "last", None),
+    (Receiver::List, "slice", None),
+    (Receiver::List, "take", None),
+    (Receiver::List, "skip", None),
+    (Receiver::List, "reversed", None),
+    (Receiver::List, "len", None),
+    (Receiver::List, "is_empty", None),
+    (Receiver::Map, "get", None),
+    (Receiver::Map, "get_or", Some(1)),
+    (Receiver::Map, "contains", None),
+    (Receiver::Map, "keys", None),
+    (Receiver::Map, "values", None),
+    (Receiver::Map, "entries", None),
+    (Receiver::Map, "len", None),
+    (Receiver::Map, "is_empty", None),
+    (Receiver::Option, "unwrap", None),
+    (Receiver::Option, "unwrap_or", Some(0)),
+    (Receiver::Option, "is_some", None),
+    (Receiver::Option, "is_none", None),
+    (Receiver::Result, "unwrap", None),
+    (Receiver::Result, "unwrap_or", Some(0)),
+    (Receiver::Result, "ok", None),
+    (Receiver::Result, "err", None),
+    (Receiver::Result, "is_ok", None),
+    (Receiver::Result, "is_err", None),
+];
+
+/// How the prelude method `name`, on a value of the kind `receiver`, treats what it is
+/// given.
+#[must_use]
+pub fn treats(receiver: Receiver, name: &str) -> Treats {
+    MOVES
+        .iter()
+        .find(|(on, method, _)| *on == receiver && *method == name)
+        .map_or(Treats::Reads, |&(_, _, kept)| Treats::Moves { kept })
+}
+
+/// The operations of the prelude's capabilities that send data out of a run, by
+/// capability and name: a file written, every request, a model call. A run holds the
+/// labels on what one is given to the operator's clearances (§11.3, ADR-0036), and
+/// `wyrd audit` lists the calls of them a module makes (ADR-0042).
+pub const SINKS: &[(&str, &str)] = &[
+    ("Fs", "write"),
+    ("Net", "get"),
+    ("Net", "post"),
+    ("Net", "put"),
+    ("Net", "patch"),
+    ("Net", "delete"),
+    ("Model", "complete"),
+    ("Model", "extract"),
+];
+
+/// Whether `operation` of the prelude capability `capability` sends data out of a run.
+#[must_use]
+pub fn is_sink(capability: &str, operation: &str) -> bool {
+    SINKS.contains(&(capability, operation))
+}
+
 /// One ambient effect operation, written `<effect>.<op>(args)`: `random.next_int(6)`,
 /// `io.print(line)`.
 ///
@@ -1191,5 +1276,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_method_said_to_move_is_one_the_prelude_has_and_changes_nothing() {
+        // The table a run and the checker both read (§11.3): each row names a method
+        // its receiver has, one that leaves the receiver as it was (a method that
+        // changes it is followed by a rule of its own), and the argument it keeps is
+        // one it takes.
+        for (i, &(receiver, name, kept)) in MOVES.iter().enumerate() {
+            let method = METHODS
+                .iter()
+                .find(|m| m.receiver == receiver && m.name == name)
+                .unwrap_or_else(|| panic!("{receiver:?}.{name} is not a method"));
+            assert!(!method.mutating, "{receiver:?}.{name}");
+            if let Some(kept) = kept {
+                assert!(
+                    method.arity.iter().any(|arity| kept < *arity),
+                    "{receiver:?}.{name} takes no argument {kept}"
+                );
+            }
+            assert!(
+                !MOVES[i + 1..]
+                    .iter()
+                    .any(|&(on, other, _)| on == receiver && other == name),
+                "{receiver:?}.{name} is listed twice"
+            );
+            assert_eq!(treats(receiver, name), Treats::Moves { kept });
+        }
+        // A method that is not listed reads what it is given: the safe way to be wrong.
+        assert_eq!(treats(Receiver::Str, "upper"), Treats::Reads);
+        assert_eq!(treats(Receiver::List, "contains"), Treats::Reads);
+        assert_eq!(treats(Receiver::List, "no_such_method"), Treats::Reads);
+    }
+
+    #[test]
+    fn the_sinks_are_the_operations_that_write_send_or_ask_a_model() {
+        // What a run holds labels at and `wyrd audit` lists: each is an operation of a
+        // prelude capability, charged to an effect that sends data out, and every
+        // operation charged to such an effect is one.
+        const SENDS: [&str; 3] = ["io.fs.write", "io.net", "io.model"];
+        for (i, &(capability, operation)) in SINKS.iter().enumerate() {
+            let known = super::capability(capability)
+                .and_then(|c| c.operations.iter().find(|op| op.name == operation))
+                .unwrap_or_else(|| panic!("`{capability}.{operation}` is no operation"));
+            assert!(
+                SENDS.contains(&known.effect),
+                "`{capability}.{operation}` is charged to `{}`",
+                known.effect
+            );
+            assert!(!SINKS[i + 1..].contains(&(capability, operation)));
+            assert!(is_sink(capability, operation));
+        }
+        for capability in CAPABILITIES {
+            for operation in capability.operations {
+                assert_eq!(
+                    is_sink(capability.name, operation.name),
+                    SENDS.contains(&operation.effect),
+                    "{}.{}",
+                    capability.name,
+                    operation.name
+                );
+            }
+        }
+        assert!(!is_sink("Fs", "read"));
+        assert!(!is_sink("Declassify", "declassify"));
     }
 }

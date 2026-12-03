@@ -1123,3 +1123,80 @@ fn a_durable_function_is_its_own_definition_and_durable_marks_nothing_else() {
         "the struct and the function"
     );
 }
+
+/// The labels a bound admits, as written, or `None` where no bound is.
+fn admitted(bound: Option<&wyrd_syntax::ast::Bound>) -> Option<Vec<&str>> {
+    bound.map(|bound| bound.labels.iter().map(|l| l.text.as_str()).collect())
+}
+
+#[test]
+fn a_bound_follows_the_type_of_a_parameter_or_of_a_result() {
+    // ADR-0042: on a function, an operation of a capability, and a method of a trait.
+    let src = "module m
+fn publish(fs: Fs, text: Str @ {}, note: Str @ {internal, pii,}) -> Str @ {internal} uses { io.fs.write } { text }
+capability Ledger { fn post(self, entry: Str @ {internal}) -> Str @ {} uses { ledger } }
+trait Show { fn show(self, text: Str @ {pii}) -> Str @ {pii} }
+";
+    let parsed = parse(src);
+    assert!(!parsed.has_errors(), "{:#?}", parsed.diagnostics);
+    let [Item::Fn { sig, .. }, Item::Capability { operations, .. }, Item::Trait { methods, .. }] =
+        parsed.module.items.as_slice()
+    else {
+        panic!("a function, a capability and a trait");
+    };
+    // No bound, one that admits nothing, and one that admits two labels: three things.
+    assert_eq!(admitted(sig.params[0].bound.as_ref()), None);
+    assert_eq!(admitted(sig.params[1].bound.as_ref()), Some(vec![]));
+    assert_eq!(
+        admitted(sig.params[2].bound.as_ref()),
+        Some(vec!["internal", "pii"])
+    );
+    assert_eq!(admitted(sig.gives.as_ref()), Some(vec!["internal"]));
+    // A bound's span is its braces, which a repair replaces; its parameter's span takes
+    // the bound in.
+    let none = sig.params[1].bound.as_ref().expect("a bound");
+    assert_eq!(none.span.slice(src), "{}");
+    assert_eq!(sig.params[1].span.slice(src), "text: Str @ {}");
+    assert_eq!(
+        sig.gives.as_ref().expect("a bound").span.slice(src),
+        "{internal}"
+    );
+    // The row and the body are read after it, as they were.
+    assert_eq!(sig.uses[0].dotted(), "io.fs.write");
+
+    let post = &operations[0];
+    assert_eq!(admitted(post.params[0].bound.as_ref()), None, "`self`");
+    assert_eq!(
+        admitted(post.params[1].bound.as_ref()),
+        Some(vec!["internal"])
+    );
+    assert_eq!(admitted(post.gives.as_ref()), Some(vec![]));
+    assert_eq!(post.uses[0].dotted(), "ledger");
+    let show = &methods[0];
+    assert_eq!(admitted(show.params[1].bound.as_ref()), Some(vec!["pii"]));
+    assert_eq!(admitted(show.gives.as_ref()), Some(vec!["pii"]));
+}
+
+#[test]
+fn a_bound_is_written_only_after_a_type_in_a_signature() {
+    // Where there is no type, after a parameter list with no result, on a `let`, and in
+    // a function literal (which is no boundary a module declares), `@` is the error it
+    // was before there were bounds.
+    for src in [
+        "module m\nfn f(x @ {a}) { x }",
+        "module m\nfn f(x: Str) @ {a} { x }",
+        "module m\nfn f(x: Str) { let y: Str @ {a} = x  y }",
+        "module m\nfn f(xs: List[Str]) { xs.map(fn(x: Str @ {a}) { x }) }",
+    ] {
+        assert!(parse(src).has_errors(), "{src}");
+    }
+    // What a bound holds is names, in braces: nothing dotted, and no name on its own.
+    assert!(parse("module m\nfn f(x: Str @ {a.b}) { x }").has_errors());
+    assert!(parse("module m\nfn f(x: Str @ a) { x }").has_errors());
+    // A signature that writes none is the tree it always was.
+    let parsed = parse("module m\nfn f(x: Str) -> Str { x }");
+    let Item::Fn { sig, .. } = &parsed.module.items[0] else {
+        panic!("a function");
+    };
+    assert!(sig.gives.is_none() && sig.params[0].bound.is_none());
+}

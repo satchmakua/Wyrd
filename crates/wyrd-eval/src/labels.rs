@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
-use wyrd_check::prelude::Receiver;
 
 use crate::value::Value;
 
@@ -317,63 +316,17 @@ pub(crate) fn mutate(
 
 // --- What the prelude does with what it is given ------------------------------------
 
-/// How a prelude method treats what it is given, for its labels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Treats {
-    /// It computes from its receiver and arguments, so its result carries every label
-    /// in them.
-    Reads,
-    /// It moves values, or reads only a container's shape. Its result keeps the labels
-    /// of what it moved and adds the receiver's own labels and its arguments'. The
-    /// argument at `kept`, if there is one, is moved as it is and adds nothing.
-    Moves {
-        /// The argument moved as it is, if there is one.
-        kept: Option<usize>,
-    },
-}
-
-/// The prelude methods that move values or read only a shape, by the kind of value they
-/// are called on: data, beside the prelude's own table. A method not here reads what it
-/// is given, which is the safe way to be wrong.
-const MOVES: &[(Receiver, &str, Option<usize>)] = &[
-    (Receiver::List, "get", None),
-    (Receiver::List, "first", None),
-    (Receiver::List, "last", None),
-    (Receiver::List, "slice", None),
-    (Receiver::List, "take", None),
-    (Receiver::List, "skip", None),
-    (Receiver::List, "reversed", None),
-    (Receiver::List, "len", None),
-    (Receiver::List, "is_empty", None),
-    (Receiver::Map, "get", None),
-    (Receiver::Map, "get_or", Some(1)),
-    (Receiver::Map, "contains", None),
-    (Receiver::Map, "keys", None),
-    (Receiver::Map, "values", None),
-    (Receiver::Map, "entries", None),
-    (Receiver::Map, "len", None),
-    (Receiver::Map, "is_empty", None),
-    (Receiver::Option, "unwrap", None),
-    (Receiver::Option, "unwrap_or", Some(0)),
-    (Receiver::Option, "is_some", None),
-    (Receiver::Option, "is_none", None),
-    (Receiver::Result, "unwrap", None),
-    (Receiver::Result, "unwrap_or", Some(0)),
-    (Receiver::Result, "ok", None),
-    (Receiver::Result, "err", None),
-    (Receiver::Result, "is_ok", None),
-    (Receiver::Result, "is_err", None),
-];
+/// How a prelude method treats what it is given, for its labels. The table of the
+/// methods that move is the prelude's, which the checker reads too (M33, ADR-0042).
+pub use wyrd_check::prelude::Treats;
 
 /// How the prelude method `name` on `receiver` (a value beneath its labels) treats what
-/// it is given.
+/// it is given. A value of no kind the prelude has methods for is read.
 #[must_use]
 pub fn treats(receiver: &Value, name: &str) -> Treats {
-    let kind = crate::stdlib::receiver_of(receiver);
-    MOVES
-        .iter()
-        .find(|(on, method, _)| Some(*on) == kind && *method == name)
-        .map_or(Treats::Reads, |&(_, _, kept)| Treats::Moves { kept })
+    crate::stdlib::receiver_of(receiver).map_or(Treats::Reads, |kind| {
+        wyrd_check::prelude::treats(kind, name)
+    })
 }
 
 // --- Where data comes from and goes ------------------------------------------------
@@ -759,7 +712,7 @@ mod tests {
 
     #[test]
     fn every_method_the_table_says_moves_is_a_prelude_method() {
-        for (receiver, name, kept) in MOVES {
+        for (receiver, name, kept) in wyrd_check::prelude::MOVES {
             let method = wyrd_check::prelude::METHODS
                 .iter()
                 .find(|m| m.receiver == *receiver && m.name == *name)

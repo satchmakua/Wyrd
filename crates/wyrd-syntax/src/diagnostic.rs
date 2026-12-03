@@ -266,6 +266,12 @@ pub mod codes {
     /// empty, or carries a label, which would put labeled data in the record in the
     /// clear; or the labels to keep are not a list of names. Runtime.
     pub const DECLASSIFY_REFUSED: &str = "W8003";
+    /// A value whose declared labels pass a bound a signature states (M33, ADR-0042):
+    /// an argument given to a parameter written `@ {…}`, or what a function with a
+    /// bound on its result gives back. Advice, never a rejection: the checker sees only
+    /// the labels a program declares, and a run holds labels at its sinks, not here
+    /// (§11.3). The repair widens the bound to admit them.
+    pub const BOUND_PASSED: &str = "W8004";
 }
 
 /// How serious a diagnostic is.
@@ -329,6 +335,17 @@ impl Diagnostic {
             message: message.into(),
             span,
             repair: None,
+        }
+    }
+
+    /// Advice with no repair yet: a diagnostic of warning severity, which rejects
+    /// nothing (§11.3). Whoever gives advice keeps it apart from the rejections, so that
+    /// nothing reads it as one.
+    #[must_use]
+    pub fn advice(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            severity: Severity::Warning,
+            ..Self::error(code, message, span)
         }
     }
 

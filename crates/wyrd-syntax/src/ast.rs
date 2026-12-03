@@ -190,6 +190,18 @@ pub struct Field {
     pub span: Span,
 }
 
+/// A bound on the labels a value may carry (§11.3, ADR-0042): `@ {internal}` after the
+/// type of a parameter or of a result. It is the most the value may carry, on it or
+/// inside it, and `@ {}` says it carries none. The checker reads it and gives advice
+/// where a declared label passes it; a run does nothing with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Bound {
+    /// The labels it admits, in the order written.
+    pub labels: Vec<Ident>,
+    /// The braces and what is between them, which a repair that widens it replaces.
+    pub span: Span,
+}
+
 /// An enum variant, with an optional positional payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Variant {
@@ -210,6 +222,11 @@ pub struct FnSig {
     pub params: Vec<Param>,
     /// Its declared result, after `->`, if one is written.
     pub ret: Option<Type>,
+    /// The bound on the labels its result may carry, written after the result's type:
+    /// `-> Str @ {}` (ADR-0042). A signature written without one is the same tree as
+    /// before, with the same hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gives: Option<Bound>,
     /// Declared effect row from `uses { … }` (§9.3). Empty when absent *or* when the
     /// clause is written empty (`uses {}`) — use [`FnSig::is_effect_annotated`] to
     /// tell those apart.
@@ -251,6 +268,11 @@ pub struct Param {
     pub name: Ident,
     /// Its declared type, if one is written: `self` has none.
     pub ty: Option<Type>,
+    /// The bound on the labels it accepts, written after its type: `text: Str @ {}`
+    /// (ADR-0042). Only a parameter of a signature can have one; a function literal's
+    /// cannot. A parameter written without one is the same tree as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound: Option<Bound>,
     /// `var n: Int` — the body may reassign `n`. Pure sugar for rebinding the
     /// parameter with `var` at the top of the body (§9.2); arguments are values, so the
     /// caller never sees the change.

@@ -2576,8 +2576,8 @@ payloads carry labels, so it comes after them.
   **What it is not:**
   - No declassification (M32): what is labeled stays labeled, and a clearance is the
     only way out of a run.
-  - No static check (M33): a flow is refused when the run reaches the sink. A preview
-    finds it before any act.
+  - Nothing static refuses a flow: one is refused when the run reaches the sink, and a
+    preview finds it before any act. M33's advice at a bound refuses nothing.
   - Explicit flows only: no implicit flows, covert channels, or noninterference (§11.3).
   - Labels are sets of names, with no order among them, and any name is a label.
   - The run's own output is shown, not held.
@@ -2725,8 +2725,8 @@ Before M32 came the four milestones of
   **What it is not:**
   - Not a judgment: nothing checks that a reason holds, or that an aggregate is what it
     says it is.
-  - Not static (M33): a label the capability does not cover is refused when the run
-    reaches the call.
+  - Not static: a label the capability does not cover is refused when the run reaches
+    the call. M33's advice says nothing of what a capability covers.
   - Not a flow rule (M34): a policy can deny the effect and bound the grant, and cannot
     say which sink declassified data may reach.
   - Not hidden: what was declassified is in the journal in the clear, and by an unkeyed
@@ -2742,13 +2742,162 @@ Before M32 came the four milestones of
   - Explicit flows only, as before: no implicit flows, covert channels, or
     noninterference (§11.3).
 
-- [ ] **M33 — Labels at declared boundaries.** A signature may bound the labels a
-  parameter accepts and its result gives. The checker reports a value whose declared
-  labels pass a bound as an advisory diagnostic, never a soundness claim (§11.3): only
-  declared labels are seen statically, and a source's are not. `wyrd audit` shows a
-  module's labeled fields and bounds and, under the flags given, the sinks they can
-  reach. Only code that writes labels can meet the new diagnostics, so no G1
-  measurement is needed, and the sixth journal is replayed to show it.
+- [x] **M33 — Labels at declared boundaries** (§11.3; 2026-12-02).
+  - **The bound.** A signature may write `@ {labels}` after the type of a parameter and
+    after the type of its result, as a field writes its labels: `text: Str @ {}`,
+    `-> Str @ {internal}`. It can be written on a function, an operation of a
+    capability, and a method of a trait, and nowhere else: a function literal has none.
+    A bound is the most the value may carry, on it or anywhere inside it. `@ {}` says it
+    carries no label, and no bound says nothing.
+  - **It does nothing in a run.** A bound is a statement the checker reads. The
+    interpreter does not look at it: the same program with every bound taken out runs
+    the same. `wyrd fmt` prints it and a definition's hash covers it, and a definition
+    that writes none has the tree, the canonical text, and the hash it had.
+  - **What the checker sees.** Only the labels a program declares: a field's, a bounded
+    parameter's inside its function, a bounded result's where it is called, and the
+    `to:` of a declassification. It follows them through each function as a run moves
+    them (computing joins, moving keeps, building holds, a branch gives nothing), by the
+    table of methods the interpreter reads too. It does not see a label the operator
+    puts on a source (`--label`), what a function with no bound on its result gives back
+    beyond what its type declares, or a value whose type it does not know.
+  - **Advice, `W8004`.** Where an argument's declared labels pass the bound of the
+    parameter it is given to, or a value a function gives back passes the bound on its
+    result, the checker says so, naming the labels and the bound, with the repair that
+    widens the bound. It is advice and rejects nothing. It has the severity `warning`,
+    the first diagnostic to have it, and is kept in a list of its own
+    (`Checked.advisories`), so that nothing which asks whether a program checks can
+    refuse one for advice.
+  - **Where it is shown.** `wyrd check` prints it after the rejections and exits as it
+    would without it. With `--json` it is under `advisories`, a key that is there only
+    when there is advice, so the report of a program that writes no bound is the bytes
+    it was. The language server shows it as a warning, with the repair as a quick fix.
+    `wyrd admit` and `wyrd run` go on as before.
+  - **`wyrd audit`** takes `--label` and `--clear`, as a run does, and has a section on
+    labels: the fields that declare them; the bounds; each declassification and what it
+    keeps; each call that sends data out of the run, in the definitions the entry point
+    reaches, with the declared labels the checker sees arrive there; and the advice.
+    Under the flags given it lists the places the grants let the entry point send to,
+    and for each label, declared or put on a source by a flag, how it stands at each
+    place: cleared, cleared in part, not comparable as written, or not cleared, with the
+    flag that would clear it. A label from `--label` is taken to reach every sink, since
+    the checker cannot follow it. None of this changes the audit's verdict.
+
+  **Test:**
+  - Against the binary (`crates/wyrd-cli/tests/bounds.rs`, 9):
+    - `wyrd check` on `examples/bounds.wy` prints the advice after the diagnostics and
+      exits 0. In `--json` the advice is under `advisories` and `ok` is true. With its
+      repair applied the report is the one a program with no advice has, with no key
+      for it. Beside a rejection both are reported, and only the rejection fails.
+    - The example and the same program with every bound taken out run the same: the
+      count is declassified and written, and the names are refused at the write
+      (`W8001`), where a run has always held them. Cleared, it runs to its end. `wyrd
+      admit` admits it, advice and all.
+    - What the checker sees a value carry is what a run puts on it, form by form. 62
+      ways of computing, moving, and changing a collection in place agree exactly. In 7
+      the checker says more than the run carries: it cannot tell the items of a
+      collection apart, which assignment came last, where an `any` stopped, or which
+      side of a `Result` holds a label. In 2 it says nothing where a run carries a
+      label: what a function with no bound on its result gives back, and what a function
+      called as a value does.
+    - `wyrd parse --json` names a bound only where one is written.
+    - `wyrd audit` lists the field, the two bounds, the declassification, the write, and
+      the advice, in text and in `--json`, and says `internal` is not cleared at
+      `fs:out`, with the flag. Given flags, it judges a clearance of the directory, of
+      one file in it, and of a path only a run can resolve, and lists a label from
+      `--label` against every place. For a module that says nothing of labels it is
+      what it was.
+  - The checker (`crates/wyrd-check/tests/bounds.rs`, 19): the advice at an argument and
+    at each way out of a function (the last expression branch by branch, a `return`,
+    what `?` passes up), with its words and its repair; nothing rejected, and nothing
+    said of a module with no bound; joins, branches, holders, the methods that move, a
+    declassification, a `var` whatever the order of its assignments, a function literal
+    and what a `return` or a `?` inside one gives, and an operation of a declared
+    capability; the repairs converging bound by bound (four rounds for a label that
+    crosses two functions); a widened bound keeping what was written; and the survey
+    `wyrd audit` reads.
+  - The parser (2) and the canonical form (1, and four lines of its corpus): a bound on
+    a parameter and on a result, of a function, an operation, and a trait's method; its
+    span the braces; an error anywhere else; printed as written; part of the hash, with
+    a parameter's rename still not.
+  - The interpreter (`crates/wyrd-eval/tests/sinks.rs`, 2): given labeled data, a run
+    refuses exactly the operations the prelude lists as sinks, before the host is asked
+    anything, and carries out every other. The prelude (2): each method said to move is
+    one its receiver has, each sink is an operation charged to an effect that sends data
+    out, and every such operation is a sink.
+  - The language server (1): the advice is published as a warning, and its quick fix
+    widens the bound.
+  - The audit's rules by themselves (`crates/wyrd-cli/src/reach.rs`, 3): a clearance
+    covers what is at or beneath it as written; a label stands at a place by the
+    clearances that name it; and the places are those the row can send to and the grants
+    allow.
+  - Eighteen deliberate breaks each fail a test: advice given a rejection's severity
+    (four tests fail); every bound printed as an empty one (one); advice put among the
+    rejections (25); a module whose only bounds are on results not walked (one); a label
+    a bound or a declassification took off still counted (four); a labeled key leaving
+    its collection clean (one); what `?` passes up not held to the result's bound
+    (four); an operation of a declared capability not held to its bounds (one); a
+    `return` inside a function literal held to the function's bound (two), and not
+    counted as the literal's result (two); what a `Result` holds left out of what `?`
+    passes up (two); a repair that replaces the value and not the bound (eight); a `var`
+    followed in order only (one); a sink left off the prelude's list (two); `len` said
+    to read a list (three); an `advisories` key where there is no advice (one); advice
+    failing the check (one); and a clearance for one place clearing every place in the
+    audit (one). The first run of them found two with no failing test. One was a gap in
+    the tests. The other was a label missed: what a `return` or a `?` inside a function
+    literal gave back was not counted as the literal's result. Both are closed, and the
+    forms held against a run went from 61 to 71.
+  - No diagnostic changed for a program that writes no bound, and no program could write
+    one before. The sixth G1 journal replays (622 interactions), the recorded WyrdBench
+    run replays through gatecheck with no divergence, and the flagship's transcript is
+    as it was.
+  - `cargo test --all`: 882 passed, 0 failed, 8 ignored; clippy clean (host and
+    wasm32); fmt clean; `cargo doc` clean. No Python changed.
+
+  **How it is built** ([ADR-0042](docs/adr/0042-labels-at-declared-boundaries.md)):
+  - `wyrd-syntax`: `ast::Bound`, `FnSig.gives`, and `Param.bound`, each left out of the
+    serialized tree where none is written; `parser.rs` (`bound`, called by `fn_sig`
+    alone); `format.rs` (`format_bound`); `diagnostic.rs` (`codes::BOUND_PASSED`,
+    `Diagnostic::advice`).
+  - `wyrd-check`: `bounds.rs` (`Flow`, the walk, `has_bounds`, `check`, `survey`);
+    `Checked.advisories` and `label_survey`; `prelude.rs` (`Treats`, `MOVES`, and
+    `treats`, the table of methods that move, which a run and the checker both read;
+    `SINKS` and `is_sink`, the operations that send data out of a run); `types.rs`,
+    which keeps each expression's type for the walk where a module states a bound;
+    `ty.rs` (`Signature::gives_contents`). A module that states no bound is not walked.
+  - `wyrd-eval`: `labels.rs` reads the prelude's table of the methods that move, and
+    `tests/sinks.rs` holds the prelude's list of sinks to what a run refuses.
+  - `wyrd-cli`: `check_report_under` (the advice after the diagnostics, and the
+    `advisories` key); `diagnostics_of`, which the language server publishes from;
+    `audit.rs` and `reach.rs` (`LabelAudit`: the survey, the places the grants allow,
+    and how each label stands at each place under the `--clear` flags).
+  - `examples/bounds.wy`.
+
+  **What it is not:**
+  - Not sound, and not a promise: a program with no advice can still be refused at a
+    sink, and one with advice can run clean. The run's check at each sink is the one
+    that holds (§11.3).
+  - Not held in a run: a call that passes a bound is made, and nothing is recorded of
+    it.
+  - Not for the operator's labels: a label from `--label` is never seen by the checker.
+  - Not across a function that states no bound: what it gives back is read from its
+    type alone. Nor through a function called as a value, what a handler answers,
+    another module, or a declassification whose labels are worked out as the program
+    runs.
+  - Not past a bound that is passed: beyond it the checker goes by what the bound says,
+    so the label is not seen further on until the bound is widened. The audit says so
+    where there is advice.
+  - Not exact: the items of a collection are not told apart, a `var` that held labeled
+    data once is read as holding it throughout, an `any` is not known to stop early, and
+    what a `Result` holds is taken to be what its error holds too. There the checker
+    says more than a run carries.
+  - A trait's method can state a bound, and nothing is held to it.
+  - The audit compares places as they are written. A run resolves real paths, so a
+    clearance that goes up through `..`, or differs from the grant only in case or in
+    being rooted, is reported as not comparable, and the run decides.
+  - One repair, widening the bound. Declassifying the value there, or not passing it,
+    is a person's edit.
+  - Not a flow rule (M34), and not noninterference: a branch taken on labeled data
+    carries no label.
 
 - [ ] **M34 — Flows in policy.** M29's rules gain `deny flow`, over the labels data
   carries and the sink it is given to (§11.4's `NoPrivateDataToRemoteModels`), held at

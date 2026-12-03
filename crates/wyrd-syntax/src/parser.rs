@@ -15,8 +15,8 @@
 use std::mem::discriminant;
 
 use crate::ast::{
-    Arg, Arm, AssignOp, BinOp, Block, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident,
-    Item, Lit, Module, Param, Path, Pattern, Stmt, Type, UnOp, Variant,
+    Arg, Arm, AssignOp, BinOp, Block, Bound, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm,
+    Ident, Item, Lit, Module, Param, Path, Pattern, Stmt, Type, UnOp, Variant,
 };
 use crate::diagnostic::{codes, Diagnostic};
 use crate::lexer::lex;
@@ -755,17 +755,26 @@ impl Parser<'_> {
         self.expect(&TokenKind::LParen);
         let mut params = Vec::new();
         while !self.at(&TokenKind::RParen) && !self.at_eof() {
-            params.push(self.param());
+            let mut param = self.param();
+            // A bound follows a type, as a field's labels do (ADR-0042). Only a
+            // signature's parameter has one: a function literal's is read by `param`
+            // alone, where `@` is the error it always was.
+            if param.ty.is_some() {
+                param.bound = self.bound();
+                param.span = join(param.span, self.prev_span());
+            }
+            params.push(param);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         let params_close = self.cur_span();
         self.expect(&TokenKind::RParen);
-        let ret = if self.eat(&TokenKind::Arrow) {
-            Some(self.type_())
+        let (ret, gives) = if self.eat(&TokenKind::Arrow) {
+            let ret = self.type_();
+            (Some(ret), self.bound())
         } else {
-            None
+            (None, None)
         };
         let (uses, uses_span, requires, ensures) = self.clauses();
         FnSig {
@@ -773,6 +782,7 @@ impl Parser<'_> {
             params,
             params_close,
             ret,
+            gives,
             uses,
             uses_span,
             requires,
@@ -794,9 +804,27 @@ impl Parser<'_> {
         Param {
             name,
             ty,
+            bound: None,
             mutable,
             span: join(start, self.prev_span()),
         }
+    }
+
+    /// `@ {internal, pii}` after the type of a parameter or of a result, if it is
+    /// written here: the bound on the labels the value may carry (§11.3, ADR-0042). Its
+    /// span is the braces, which a repair that widens it replaces.
+    fn bound(&mut self) -> Option<Bound> {
+        if !self.eat(&TokenKind::At) {
+            return None;
+        }
+        let start = self.cur_span();
+        self.expect(&TokenKind::LBrace);
+        let labels = self.ident_list(&TokenKind::RBrace);
+        self.expect(&TokenKind::RBrace);
+        Some(Bound {
+            labels,
+            span: join(start, self.prev_span()),
+        })
     }
 
     /// `uses { a, b.c }`: an effect row, and the span of the whole clause.
@@ -1710,6 +1738,7 @@ impl Parser<'_> {
                 span: name.span,
                 name,
                 ty: None,
+                bound: None,
                 mutable: false,
             });
             if !self.eat(&TokenKind::Comma) {

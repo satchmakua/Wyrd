@@ -284,6 +284,29 @@ impl Signature {
         )
     }
 
+    /// Whether what it gives back comes out of the receiver: its result's type names a
+    /// variable the receiver binds (`get` gives an `Option[T]`, where `len` gives an
+    /// `Int`), or leaves a part unstated (`entries` gives a `List[List[?]]`, the keys
+    /// and the values). The label check reads it to tell a method that takes something
+    /// out of a holder from one that only asks about the holder (ADR-0042).
+    #[must_use]
+    pub fn gives_contents(&self) -> bool {
+        fn names_a_variable(ty: &SigTy) -> bool {
+            match ty {
+                SigTy::Var(_) | SigTy::Unknown => true,
+                SigTy::List(inner) | SigTy::Option(inner) => names_a_variable(inner),
+                SigTy::Map(key, value) | SigTy::Result(key, value) => {
+                    names_a_variable(key) || names_a_variable(value)
+                }
+                SigTy::Fn(params, ret) => {
+                    params.iter().any(names_a_variable) || names_a_variable(ret)
+                }
+                _ => false,
+            }
+        }
+        names_a_variable(&self.ret)
+    }
+
     /// The type a parameter asks for, where the signature states one outright: a
     /// scalar the runtime insists on (`split` needs a `Str`), or a kind of collection.
     /// A variable asks for nothing here — a list takes items of any type.

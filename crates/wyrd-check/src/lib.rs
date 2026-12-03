@@ -30,8 +30,14 @@
 //! - **Body rules** (see `body`): assignment only to mutable bindings, `break` /
 //!   `continue` only inside a loop, and no `return` from inside a handler arm — each
 //!   decidable from the tree alone, each with a repair.
+//! - **Labels at declared boundaries** (see `bounds`, §11.3): where a signature bounds
+//!   the labels a parameter accepts or its result gives, a value whose *declared* labels
+//!   pass the bound is reported as advice. Advice rejects nothing, and is kept apart
+//!   from the diagnostics that do ([`Checked::advisories`]).
 
 mod body;
+mod bounds;
+pub use bounds::{Declassification, LabelSurvey, LabeledField, SinkSite, StatedBound};
 mod collect;
 mod exhaustive;
 pub mod grants;
@@ -142,6 +148,12 @@ pub struct Checked {
     /// The holes in bodies (`???`, §6.6), in source order: what `wyrd holes` lists
     /// beside the functions declared `= ???` (M26).
     pub holes: Vec<Hole>,
+    /// Advice, in source order: where a value's declared labels pass a bound a
+    /// signature states (`W8004`, §11.3, ADR-0042). Each is of warning severity and
+    /// carries a repair. None of it rejects the program, so none of it is in
+    /// `diagnostics`, and [`Checked::has_errors`] does not count it. Empty for a module
+    /// that states no bound.
+    pub advisories: Vec<Diagnostic>,
 }
 
 /// A hole in a body (`???`, §6.6): an expression not written yet, such as the arm a
@@ -160,7 +172,8 @@ pub struct Hole {
 }
 
 impl Checked {
-    /// Whether any diagnostic was produced.
+    /// Whether any diagnostic was produced: whether the program is rejected. Advice
+    /// (`advisories`) is not counted.
     #[must_use]
     pub fn has_errors(&self) -> bool {
         !self.diagnostics.is_empty()
@@ -228,7 +241,16 @@ pub fn check_module(module: &Module) -> Checked {
     diagnostics.extend(refused);
     // Types are checked on the program as it runs: with every grant written out, a
     // call has the arguments it will be made with.
-    let typing = types::check_types(&elaborated, &mut diagnostics);
+    let bounded = bounds::has_bounds(module);
+    let typing = types::check_types(&elaborated, &mut diagnostics, bounded);
+    // Labels at declared boundaries (§11.3, ADR-0042): advice, where a signature states
+    // a bound, on the same tree and with the types just worked out. A module that
+    // states none is not walked.
+    let advisories = if bounded {
+        bounds::check(&elaborated, &typing.types)
+    } else {
+        Vec::new()
+    };
     held.extend(typing.held);
     held.extend(uncounted(&fns, &typing.settled));
     held.sort_by_key(|site| (site.span.start, site.span.end, site.class));
@@ -254,7 +276,24 @@ pub fn check_module(module: &Module) -> Checked {
         typed: typing.typed,
         held,
         holes: typing.holes,
+        advisories,
     }
+}
+
+/// What a module says of labels, and what the checker can see of where they go
+/// (§11.3, ADR-0042): the fields that declare labels, the bounds signatures state, each
+/// declassification, each call that sends data out of a run with the labels seen on
+/// what it is given, and the advice [`check_module`] gives. `wyrd audit` reports it.
+///
+/// It rests on declared labels alone. A label the operator puts on a source is on
+/// values the checker cannot follow, and a run holds every sink whatever this says.
+#[must_use]
+pub fn label_survey(module: &Module) -> LabelSurvey {
+    let elaborated = elaborate(module);
+    // The types are all this needs of the walk: what it reports is `check_module`'s to
+    // say.
+    let typing = types::check_types(&elaborated, &mut Vec::new(), true);
+    bounds::survey(&elaborated, &typing.types)
 }
 
 /// The program as it runs: everything that is surface syntax rewritten into what it

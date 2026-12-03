@@ -27,8 +27,8 @@ use std::cell::Cell;
 use std::fmt::Write as _;
 
 use crate::ast::{
-    Arg, Arm, Block, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Lit, Module,
-    Param, Pattern, Stmt, Type, UnOp, Variant,
+    Arg, Arm, Block, Bound, Expr, Field, FieldInit, FnBody, FnSig, HandlerArm, Ident, Item, Lit,
+    Module, Param, Pattern, Stmt, Type, UnOp, Variant,
 };
 use crate::lexer::Comment;
 use crate::token::Span;
@@ -409,8 +409,17 @@ fn fn_sig_head(sig: &FnSig) -> String {
     let mut s = format!("{durable}fn {}({})", sig.name.text, params.join(", "));
     if let Some(ret) = &sig.ret {
         let _ = write!(s, " -> {}", format_type(ret));
+        if let Some(bound) = &sig.gives {
+            let _ = write!(s, " {}", format_bound(bound));
+        }
     }
     s
+}
+
+/// `@ {internal, pii}`: a bound, as a field writes its labels (ADR-0042). An empty one
+/// is written `@ {}`, which says the value carries no label.
+fn format_bound(bound: &Bound) -> String {
+    format!("@ {{{}}}", idents(&bound.labels))
 }
 
 /// The `uses { … }` clause, rendered canonically. An annotated-but-empty row renders
@@ -450,9 +459,15 @@ fn format_param(param: &Param) -> String {
 }
 
 fn format_param_binding(param: &Param) -> String {
-    match &param.ty {
-        Some(ty) => format!("{}: {}", param.name.text, format_type(ty)),
-        None => param.name.text.clone(),
+    match (&param.ty, &param.bound) {
+        (Some(ty), Some(bound)) => format!(
+            "{}: {} {}",
+            param.name.text,
+            format_type(ty),
+            format_bound(bound)
+        ),
+        (Some(ty), None) => format!("{}: {}", param.name.text, format_type(ty)),
+        (None, _) => param.name.text.clone(),
     }
 }
 

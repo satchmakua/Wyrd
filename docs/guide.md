@@ -67,9 +67,9 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin wyrd -- elaborate <file>` | The program as it runs: each grant context written out as explicit arguments, and each `declassify(…)` as the capability operation it stands for |
 | `cargo run --bin wyrd -- defs <file>` | List per-definition content hashes |
 | `cargo run --bin wyrd -- effects <file>` | Show each function's effect row |
-| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. `--policy <file>` holds the module to a policy file too |
+| `cargo run --bin wyrd -- check <file>` | Report every diagnostic with its repair, and how many expressions were typed; exits 1 if there is a diagnostic. Advice (`W8004`, a declared label passing a bound) is printed after them as a warning and does not change the exit code. `--policy <file>` holds the module to a policy file too |
 | `cargo run --bin wyrd -- policy <file>` | Read a policy file: each policy in canonical form, its hash, and where each rule is held (`wyrd.policy.v0`). `run`, `check`, and `admit` take `--policy <file>` |
-| `cargo run --bin wyrd -- audit <file>` | Before anything runs (§16.1): the most an entry point can perform and the authority it takes, every definition it reaches and who wrote it (`--store`), what the checker held it to, and, under `--grant`, `--as`, and `--policy`, whether a run would start. Runs nothing; exits 1 when the run given would be refused (`wyrd.audit.v0`) |
+| `cargo run --bin wyrd -- audit <file>` | Before anything runs (§16.1): the most an entry point can perform and the authority it takes, every definition it reaches and who wrote it (`--store`), what the checker held it to, and, under `--grant`, `--as`, and `--policy`, whether a run would start. Where the module declares labels or `--label` / `--clear` name one: its labeled fields, bounds, declassifications, and sinks, and how each label stands at each place the grants allow. Runs nothing; exits 1 when the run given would be refused (`wyrd.audit.v0`) |
 | `cargo run --bin wyrd -- verify <file>` | Report each definition's obligations (§11.1): every structural class at its grade (`total`, `left to run time`, `gradual`), each check left to the run with where it is and what holds it, each contract with the tier that could discharge it, and what property tests found of it. Nothing is called proved; exits 1 only if the checker rejects the program |
 | `cargo run --bin wyrd -- test <file>` | Property-test each contract (§11.1's deep tier): a function's `requires` admits generated inputs, its `ensures` is checked on what it gives back, and a failure is shrunk to a smallest counterexample. `--cases N` (default 100), `--seed S`; exits 1 when a contract fails |
 | `cargo run --bin wyrd -- run <file>` | Run a program (`--grant`, `--env`, `--credential`, `--as`, `--real-clock`, `--record`, `--net-timeout`, `--model-timeout`, `--entry`, `--seed`, `--max-steps`); a runtime error is reported with its code and, where one can be named, its repair; a run that called a model says what its calls came to. Every run writes a T0 ledger to `.wyrd/ledger/run-<n>.wyl` (`--ledger <file>`, `--no-ledger`) |
@@ -102,7 +102,7 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 | `cargo run --bin reeve -- approve <name>` | Approve the routine under its warrant (`--accept-flows` where it flags them) |
 | `cargo run --bin reeve -- execute <name>` | Do exactly what the last preview listed, if approved |
 | `cargo run --bin reeve -- run <name>` | Preview, then execute if the routine and warrant are approved |
-| `cargo test --all` | Run the tests (843 passing) |
+| `cargo test --all` | Run the tests (882 passing) |
 | `cargo clippy --all-targets -- -D warnings` | Lint (warnings are errors), documentation lints included |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` | Build the API docs; a broken link fails |
 | `ruff check <paths> && pydoclint <paths> && mypy` | The Python's docstrings and types; CI names the paths |
@@ -113,7 +113,8 @@ handlers rather than ambient globals — so the same `--seed` reproduces a run e
 
 `wyrd lsp` speaks the Language Server Protocol on standard input and output, so an editor
 shows each diagnostic `wyrd check` would give, where it would give it, as the code is
-written, and applies the diagnostic's repair as a quick fix. It also formats a document
+written, and applies the diagnostic's repair as a quick fix. Advice is shown as a
+warning, with its repair offered the same way. It also formats a document
 in canonical form, with its comments, and outlines its definitions
 ([ADR-0031](../docs/adr/0031-editor-support.md)). Hovering a function shows its signature
 and, when its row is not written, what the checker found it may perform:
@@ -377,9 +378,11 @@ and `--compiled` refuse a module that declares them, and `--compiled` refuses a 
 granted a `Declassify` (`W4001`). `--label` and `--clear` cannot be given with
 `--native`, `--compiled`, `--component`, or `--execute`.
 
-What it is not, yet: no static check, so a flow is found when the run reaches the sink,
-or by a preview; no policy rule about flows; and the journal keeps a labeled payload in
-the clear, which the ledger hashes unkeyed.
+What it is not, yet: nothing static refuses a flow, so one is found when the run reaches
+the sink, or by a preview (the checker's advice at a bound,
+[below](#bounds-what-a-signature-says-of-labels), refuses nothing); no policy rule about
+flows; and the journal keeps a labeled payload in the clear, which the ledger hashes
+unkeyed.
 
 ### Declassifying: taking a label off
 
@@ -473,6 +476,109 @@ What it is not: a judgment that the reason holds; a static check (a label the ca
 does not cover is refused when the run reaches the call); a rule about which sink
 declassified data may reach; or available to a process's session or a run inside the
 component, which refuse the grant.
+
+### Bounds: what a signature says of labels
+
+A field's `@ {…}` puts a label on what is stored in it. A signature can write the same
+thing after the type of a parameter or of its result, and there it is a limit, not a
+source ([ADR-0042](../docs/adr/0042-labels-at-declared-boundaries.md), §11.3):
+
+```wyrd
+// Every name, one to a line. The bound says what the result carries.
+fn roster(sites: List[Site]) -> Str @ {internal} { … }
+
+// What is published carries no label.
+fn publish(fs: Fs, path: Str, text: Str @ {}) -> Str
+    uses { io.fs.write }
+{ … }
+```
+
+A bound is the most the value may carry, on it or anywhere inside it. `@ {}` says it
+carries no label, and writing no bound says nothing. It can be written on a function, on
+an operation of a capability, and on a method of a trait. A bound does nothing in a run:
+the interpreter does not read it, and the same program with every bound taken out runs
+the same. `wyrd fmt` prints it, and a definition's hash covers it.
+
+`wyrd check` follows the labels a program declares, and says where one passes a bound:
+
+```text
+$ wyrd check examples/bounds.wy
+warning[W8004]: this argument is declared to carry `{internal}`, which the bound of `publish`'s parameter `text` does not admit (`@ {}`); advice: a run holds labels at its sinks, not here
+  --> 64:39
+  repair: widen the bound of `text` to `@ {internal}`
+
+examples/bounds.wy: ok, nothing rejected; advice at 1 place (1 with a machine-applicable repair)
+types: 60 of 63 expressions typed; the rest are checked as they run
+```
+
+That is **advice**. It rejects nothing: the check exits 0, `wyrd admit` admits the
+program, and `wyrd run` runs it. In `--json` the advice is under `advisories`, a key that
+is there only when there is some, and `diagnostics` holds rejections alone, as before. An
+editor shows it as a warning, with the repair as a quick fix. Two places are checked:
+
+- **An argument**, where a call names a function of the module, or an operation of a
+  capability the module declares, and the parameter has a bound.
+- **What a function gives back**, where its result has a bound: the last expression,
+  branch by branch, each `return`, and what a `?` passes up. Inside a function literal a
+  `return` and a `?` leave the literal, so what they give is the literal's result, and
+  no bound is held there.
+
+The repair widens the bound. The other ways out are a person's: do not pass the value, or
+declassify it there.
+
+What the checker sees is what the program declares, and no more:
+
+- a field's labels, on what is read from the field and inside any value of that type;
+- a bounded parameter's, inside its function, and a bounded result's, where it is called;
+- the `to:` of a declassification.
+
+It follows them as a run moves them (computing joins, moving keeps, a branch gives
+nothing), by the same table of methods the interpreter reads. It does **not** see a label
+the operator puts on a source (`--label`), what a function with no bound on its result
+gives back beyond what its type declares, a function called as a value, or a value whose
+type it does not know. Where it cannot tell the items of a collection apart, which
+assignment to a `var` came last, or which side of a `Result` holds a label, it says more
+than a run carries. So a program with no advice can still be refused at a sink, and one
+with advice can run clean: the check that holds is the run's.
+
+`wyrd audit` puts what a module says of labels beside what the run named would allow. It
+takes `--label` and `--clear` as a run does:
+
+```text
+$ wyrd audit examples/bounds.wy --grant fs.read=examples/data --grant fs.write=out --grant declassify=internal
+…
+labels (§11.3): what is declared, and where the checker sees it go
+  field      Site.name @ {internal}
+  bound      roster's result @ {internal}
+  bound      publish's parameter `text` @ {}
+  declassify main 62:17, keeping {}
+  sink       publish 50:5 Fs.write: no declared label seen arriving
+  advice     W8004 at 1 place: a declared label passes a bound there, so what is seen beyond that bound leaves it out; `wyrd check` gives the repair
+  under the flags given
+    sends to   fs:out
+    internal   declared on Site.name
+               admitted by roster's result
+               seen arriving at no sink
+               may be taken off (`--grant declassify=internal`)
+               fs:out: not cleared, so a run refuses it there (W8001); `--clear internal=fs:out` clears it
+  this rests on declared labels, and on places as written: a run holds every sink, at the real path
+```
+
+- **What is declared**: each labeled field, each bound, each declassification with the
+  labels it keeps, and each call that sends data out of the run (a file written, a
+  request, a model call) in a definition the entry point reaches, with the declared
+  labels the checker sees arrive there.
+- **Under the flags given**: the places the grants let the entry point send to, and for
+  each label how it stands at each: cleared, cleared in part (a clearance covers some of
+  what the grant allows), not comparable as written (a path that goes up through `..`,
+  or differs only in case or in being rooted), or not cleared, with the flag that would
+  clear it. Places are compared as they are written. A run resolves real paths.
+- **A label from `--label`** is on values the checker cannot follow, so the audit takes
+  it to reach every sink and lists it against every place.
+
+The labels section never changes the audit's verdict or its exit code. In `--json` it is
+the `labels` object of `wyrd.audit.v0`, present only where the module declares a label,
+a bound, or a declassification, or a flag names a label.
 
 ### Asking a model
 
@@ -1176,6 +1282,9 @@ under the grants given
   `wyrd run` takes them. The audit says what is still ungranted, which policy would
   refuse the run (with the repair the run would give), and whether a run would start.
   Each policy rule is shown with what it does to this entry point.
+- **Labels**, where the module declares any or `--label` / `--clear` name one: what is
+  declared, the sinks the entry point reaches, and how each label stands at each place
+  the grants allow ([above](#bounds-what-a-signature-says-of-labels)).
 
 It exits 1 when the module does not check, or when the run named would be refused, so a
 deployment can be gated on it.

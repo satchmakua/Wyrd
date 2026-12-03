@@ -1,0 +1,66 @@
+// Labels at declared boundaries (M33): a signature may say which labels a parameter
+// accepts and which its result gives, written `@ {…}` after the type. `wyrd check` says
+// where a value's declared labels pass such a bound. That is advice: it rejects nothing,
+// and it rests on the labels this module declares. A run still holds every label at its
+// sinks, the ones the operator put on a source included.
+//
+// From the repository's root:
+//   wyrd check examples/bounds.wy
+//     ok, with advice at one place (W8004): the names carry `{internal}`, and `publish`
+//     says its text carries no label. The repair widens the bound.
+//   wyrd audit examples/bounds.wy --grant fs.read=examples/data --grant fs.write=out
+//       --grant declassify=internal
+//     lists the labeled field, the bounds, the declassification, and the write, with
+//     the labels seen arriving at it and whether anything clears them for `out`
+//   wyrd run examples/bounds.wy --grant fs.read=examples/data --grant fs.write=out
+//       --grant declassify=internal
+//     writes out/site-count.txt, and is refused out/site-names.txt (W8001): the write
+//     the advice was about
+
+module bounds
+
+use std.labels.{declassify}
+
+struct Site { id: Str, name: Str @ {internal} }
+
+// A site for each line of `id,name`.
+fn sites(text: Str) -> List[Site] {
+    var found = []
+    for line in text.lines() {
+        let parts = line.split(",")
+        found.push(Site { id: parts.get(0).unwrap(), name: parts.get(1).unwrap() })
+    }
+    found
+}
+
+// Every name, one to a line. The bound says what the result carries.
+fn roster(sites: List[Site]) -> Str @ {internal} {
+    var names = ""
+    for site in sites {
+        names = names ++ site.name ++ "\n"
+    }
+    names
+}
+
+// What is published carries no label: the bound on `text` says so, and `wyrd check`
+// says where a caller's value is declared to carry one.
+fn publish(fs: Fs, path: Str, text: Str @ {}) -> Str
+    uses { io.fs.write }
+{
+    fs.write(path, text)?
+    path
+}
+
+fn main(fs: Fs, governance: Declassify) -> Str
+    uses { declassify, io.fs.read, io.fs.write }
+{
+    let names = roster(sites(fs.read("examples/data/sites.txt")?))
+    // How many names there are is computed from the names, so it carries their label.
+    // It says nothing about any one of them: that is the reason, and it is on the record.
+    let total = names.lines().len().to_str() ++ " sites"
+    let why = "a count of sites, with no name in it"
+    let count = declassify(total, to: {}, using: governance, reason: why)
+    publish(fs, "out/site-count.txt", count)
+    publish(fs, "out/site-names.txt", names)
+    count
+}

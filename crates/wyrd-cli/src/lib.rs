@@ -47,6 +47,7 @@ mod lsp;
 mod policy;
 mod preview;
 mod property;
+mod reach;
 mod session;
 mod spend;
 mod store;
@@ -83,7 +84,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A one-line description of where the project is on the roadmap.
 pub const PHASE: &str =
-    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31), declassification (M32); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: labels at declared boundaries (M33)";
+    "Phase 0 — Kernel and Phase 1 — Authority: gates met, on the interpreter (M0–M14.5); Reeve's milestones shipped (M15–M18.5); Phase 2 — Execution: gate met — native code and tiered runs (M19–M20.6), the kernel built on one machine (M21), durable runs (M22), the WebAssembly component target (M23), ridden once on a durable component host as an experiment, actors and supervision (M24); Phase 3 — Assurance: gate met — the obligation report (M25), exhaustiveness and a typed `let` (M26), property tests for contracts (M27), the T0 ledger on every run (M28), policy (M29), `wyrd audit` (M30); Phase 4 — Flow: labels on values, held at the sinks (M31), declassification (M32), labels at declared boundaries, as advice (M33); Weft in the toolkit: the Python SDK as a wheel that carries `wyrd` (M31.5), evidence cited by hash (M31.6), WyrdBench through gatecheck on four models (M31.7), the journal format written down, with a conformance corpus and a second verifier (M31.8); next: flows in policy (M34)";
 
 /// `wyrd` — the language and runtime toolchain for machine-authored code.
 #[derive(Parser, Debug)]
@@ -323,6 +324,16 @@ pub struct AuditArgs {
     /// The store's directory, for who wrote each definition (`wyrd admit`).
     #[arg(long, value_name = "DIR", default_value = ".wyrd")]
     pub store: String,
+    /// A label a run would put on what a source answers, as `wyrd run` takes it (M33).
+    /// The checker cannot follow it, so the audit takes it to reach every sink.
+    /// Repeatable.
+    #[arg(long = "label", value_name = "LABEL=PLACE")]
+    pub label: Vec<String>,
+    /// A clearance a run would be given, as `wyrd run` takes it (M33): the audit says,
+    /// for each label and each place the grants let a sink send to, whether it is
+    /// cleared there. Repeatable.
+    #[arg(long = "clear", value_name = "LABEL=PLACE")]
+    pub clear: Vec<String>,
 }
 
 /// `wyrd audit`: the run it is judged under is the one the flags name, if they name one.
@@ -330,6 +341,8 @@ fn audit_command(args: &AuditArgs, json: bool) -> Result<(String, i32)> {
     let file = &args.file;
     let source = std::fs::read_to_string(file).with_context(|| format!("reading {file}"))?;
     let grants = Grants::parse(&args.grant).map_err(anyhow::Error::msg)?;
+    let rules =
+        wyrd_eval::labels::Rules::parse(&args.label, &args.clear).map_err(anyhow::Error::msg)?;
     let principal = match &args.act_as {
         Some(chain) => {
             wyrd_eval::Principal::parse(chain).map_err(|why| anyhow::anyhow!("--as: {why}"))?
@@ -350,6 +363,7 @@ fn audit_command(args: &AuditArgs, json: bool) -> Result<(String, i32)> {
             run: given.then_some((&grants, &principal)),
             policies: held.as_deref(),
             store: log.as_deref(),
+            rules: (!rules.is_empty()).then_some(&rules),
         },
         json,
     );
@@ -742,13 +756,22 @@ fn on_source(
 }
 
 /// What `wyrd check` reports of a source: the parser's diagnostics and, when the parse
-/// is whole, the checker's, in the order of where they are. The language server shows
-/// the same list (M28.7).
+/// is whole, the checker's, in the order of where they are, the checker's advice among
+/// them (M33). The language server shows this list (M28.7): an editor tells advice from
+/// a rejection by its severity.
 pub(crate) fn diagnostics_of(source: &str) -> Vec<wyrd_syntax::Diagnostic> {
-    checked_diagnostics(source).0
+    let (mut diagnostics, checked) = checked_diagnostics(source);
+    if let Some(checked) = checked {
+        if !checked.advisories.is_empty() {
+            diagnostics.extend(checked.advisories);
+            diagnostics.sort_by_key(|d| (d.span.start, d.span.end));
+        }
+    }
+    diagnostics
 }
 
-/// The diagnostics, and what the checker made of the module if it ran.
+/// The diagnostics that reject, and what the checker made of the module if it ran. Its
+/// advice is in what it made (`advisories`), never in the list.
 fn checked_diagnostics(
     source: &str,
 ) -> (Vec<wyrd_syntax::Diagnostic>, Option<wyrd_check::Checked>) {
@@ -1153,7 +1176,12 @@ pub fn run(cli: &Cli) -> Result<(String, i32)> {
 /// count, not a proof: a declared type is not enforced on a value the checker cannot
 /// see the type of.
 ///
-/// Returns the report and whether any diagnostic was produced.
+/// Advice (M33, §11.3) is reported after the diagnostics, as warnings: where a value's
+/// declared labels pass a bound a signature states. It rejects nothing, so it does not
+/// make the check fail; in JSON it is under `advisories`, a key that is there only when
+/// there is some.
+///
+/// Returns the report and whether any diagnostic that rejects was produced.
 #[must_use]
 pub fn check_report(path: &str, source: &str, json: bool) -> (String, bool) {
     check_report_under(path, source, None, json)
@@ -1179,6 +1207,10 @@ pub fn check_report_under(
     }
     let with_repair = diagnostics.iter().filter(|d| d.repair.is_some()).count();
     let failed = !diagnostics.is_empty();
+    // Advice rejects nothing: it is reported, and the check does not fail for it.
+    let advisories: &[wyrd_syntax::Diagnostic] = checked
+        .as_ref()
+        .map_or(&[], |checked| checked.advisories.as_slice());
     // How much was typed, where the checker ran: (expressions, of them known).
     let coverage = checked.as_ref().map(|checked| {
         let expressions: usize = checked.typed.iter().map(|t| t.expressions).sum();
@@ -1195,7 +1227,7 @@ pub fn check_report_under(
             }),
             _ => serde_json::Value::Null,
         };
-        let value = serde_json::json!({
+        let mut value = serde_json::json!({
             "schema": "wyrd.check.v0",
             "file": path,
             "ok": !failed,
@@ -1203,6 +1235,10 @@ pub fn check_report_under(
             "with_repair": with_repair,
             "types": counted,
         });
+        // There only when there is advice, so a report with none is what it was.
+        if !advisories.is_empty() {
+            value["advisories"] = serde_json::json!(advisories);
+        }
         return (value.to_string(), failed);
     }
     let summary = match coverage {
@@ -1218,7 +1254,7 @@ pub fn check_report_under(
         ),
         _ => String::new(),
     };
-    if !failed {
+    if !failed && advisories.is_empty() {
         return (
             format!(
                 "{path}: ok, no diagnostics
@@ -1228,17 +1264,30 @@ pub fn check_report_under(
         );
     }
     let mut out = String::new();
-    for diag in &diagnostics {
+    for diag in diagnostics.iter().chain(advisories) {
         out.push_str(&diag.render(source));
         out.push('\n');
     }
-    let _ = writeln!(
-        out,
-        "\n{path}: {} ({with_repair} with a machine-applicable repair)",
-        count(diagnostics.len(), "diagnostic")
-    );
+    let said = if failed {
+        format!(
+            "{} ({with_repair} with a machine-applicable repair)",
+            count(diagnostics.len(), "diagnostic")
+        )
+    } else {
+        "ok, nothing rejected".to_string()
+    };
+    let advice = if advisories.is_empty() {
+        String::new()
+    } else {
+        let repairs = advisories.iter().filter(|d| d.repair.is_some()).count();
+        format!(
+            "; advice at {} ({repairs} with a machine-applicable repair)",
+            count(advisories.len(), "place")
+        )
+    };
+    let _ = writeln!(out, "\n{path}: {said}{advice}");
     out.push_str(&summary);
-    (out, true)
+    (out, failed)
 }
 
 /// Render version/phase info.

@@ -668,8 +668,9 @@ for adversarial review (§20.3). The ones that bear on early building:
   ([ADR-0036](docs/adr/0036-labels-on-values.md), §11.3). A labeled value is wrapped
   once (`Value::Labeled`), and nothing else holds labels, so a run without them carries
   no wrapper anywhere. `wyrd-eval/src/labels.rs` holds the label set, the operator's
-  places and rules, the table of prelude methods that only move values, and the walk
-  that takes labels off what an operation reads. The interpreter peels labels off its
+  places and rules, and the walk that takes labels off what an operation reads. Which
+  prelude methods only move values is a table in the prelude (`prelude::MOVES`), since
+  the checker reads it too. The interpreter peels labels off its
   operands and labels its results, and holds each sink (`Fs.write`, a `Net` request, a
   model call) to the clearances (`flow`) after the broker authorizes it and before the
   host is asked. Labels stay out of the metatheory (§10.3): the authority-safety theorem
@@ -685,6 +686,23 @@ for adversarial review (§20.3). The ones that bear on early building:
   (`Host::declassify`), which a recorder writes as an event and a replay holds a run to.
   The set of labels `{a, b}` is an expression the parser reads only among `declassify`'s
   arguments.
+- **A bound is a statement the checker reads, and advice is not a rejection**
+  ([ADR-0042](docs/adr/0042-labels-at-declared-boundaries.md), §11.3). A signature's
+  `@ {labels}` is in the tree, the canonical text, and the hash, and the interpreter never
+  looks at it, so nothing above the kernel gained a primitive (§8.1). Labels score low on
+  static decidability (§2.2), so what the checker says of them is advice and the promise
+  stays at the sinks. `wyrd-check/src/bounds.rs` walks each function with what the
+  program declares (a field's labels, a bound's, a declassification's `to:`), moving
+  labels as a run does, and reports a value that passes a bound as `W8004` with the edit
+  that widens it. A module that states no bound is not walked. Advice has its own list,
+  `Checked.advisories`, beside `diagnostics`: everything that asks whether a program
+  checks reads the second, which holds rejections alone. Two tables are prelude data.
+  The methods that move a value (`MOVES`) are read by the interpreter and the checker
+  both, so the two cannot come to disagree. The operations that send data out of a run
+  (`SINKS`) are what the checker's survey lists, and a test holds the list to what a run
+  refuses, operation by operation. `wyrd-cli/src/reach.rs` is the
+  audit's part: the checker's survey, the places the grants allow, and how each label
+  stands at each under the `--clear` flags, compared as written.
 - **The audit renders what exists; the gate holds what ships**
   ([ADR-0035](docs/adr/0035-audit-and-the-phase-3-gate.md), §16.1, §17). `wyrd audit`
   (`wyrd-cli/src/audit.rs`) puts the checker's row of an entry point, the capabilities

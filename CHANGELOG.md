@@ -7,8 +7,8 @@ versioned on their own, and say so when they change.
 ## 0.1.0 — not yet released
 
 The first version: the language, the runtime it runs on, and the first application
-built with them. It is everything through milestone M32 of the
-[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first two milestones of
+built with them. It is everything through milestone M33 of the
+[roadmap](ROADMAP.md): Phases 0 to 3, each with its gate met, the first three milestones of
 Phase 4, and the four of Weft in the toolkit. Each milestone's tests and measured results are in the roadmap, and each decision
 is in an [ADR](docs/adr).
 
@@ -31,6 +31,15 @@ is in an [ADR](docs/adr).
 - **Contracts** (`requires`, `ensures`), property-tested on generated inputs and
   shrunk to a smallest counterexample when one fails (M27, ADR-0028).
 - **`durable fn`**, actors, and supervision (M22, M24).
+- **Bounds on labels, checked as advice.** A signature may write `@ {labels}` after the
+  type of a parameter or of its result (`text: Str @ {}`, `-> Str @ {internal}`): the
+  most the value may carry. The checker follows the labels a program declares and, where
+  one passes a bound, gives advice with the repair that widens the bound (`W8004`, new,
+  and the first diagnostic of severity `warning`). Advice rejects nothing. `wyrd check`
+  prints it after the diagnostics and exits as it did; in `--json` it is under
+  `advisories`, a key present only when there is advice, so `wyrd.check.v0` is unchanged
+  for every program that writes no bound. A run does nothing with a bound. `wyrd parse
+  --json` gains `bound` and `gives`, only where one is written (M33, ADR-0042).
 - **Diagnostics are data.** Every rejection, at compile time or at run time, carries a
   code, and a machine-applicable repair wherever one can be named. The compiler also
   reads habits from other languages (Rust ranges, a Koka handler, `=>`, `xs[i]`) and
@@ -128,11 +137,17 @@ canonical form, so formatting changes no hash and no diagnostic (M28.6, ADR-0030
 `wyrd audit` renders, before anything runs, what an entry point can ever do and the
 authority it takes, everything it reaches and who wrote it, and what the checker held
 it to. Given a run's grants and policies, it says whether the run would start (M30,
-ADR-0035).
+ADR-0035). It takes `--label` and `--clear` too, and lists what a module declares of
+labels (fields, bounds, declassifications), the calls that send data out of the run, and
+how each label stands at each place the grants allow: cleared, cleared in part, not
+comparable as written, or not cleared, with the flag that would clear it. That is the
+`labels` object of `wyrd.audit.v0`, present only where there is something to say; it
+never changes the audit's verdict (M33, ADR-0042).
 
 `wyrd lsp` serves an editor over the Language Server Protocol: `check`'s diagnostics as
 the code changes, each repair as a quick fix, formatting, an outline, and hover, which
-shows what a function may perform (M28.7, M28.8; ADR-0031, ADR-0032). `editors/vscode`
+shows what a function may perform (M28.7, M28.8; ADR-0031, ADR-0032). Advice is shown as
+a warning, with its repair as a quick fix (M33). `editors/vscode`
 is a VS Code extension with no dependencies that connects all of it and highlights
 Wyrd. A release carries it as a `.vsix`.
 
@@ -184,8 +199,10 @@ it is planned again.
 
 - Types are gradual, with no soundness claim.
 - The journal and the ledger are tamper-evident, not signed.
-- Labels follow explicit flows only: control flow carries none, and there is no static
-  flow check yet. Nothing checks that a declassification's reason holds.
+- Labels follow explicit flows only: control flow carries none. The checker's advice at
+  a bound sees only the labels a program declares and refuses nothing, so the check that
+  holds is the run's, at each sink. Nothing checks that a declassification's reason
+  holds.
 - `wyrd fmt` moves a comment inside an expression or a declaration to the nearest
   line the canonical form has.
 - Runs on one machine: no distribution, no fiber mode, no `weftd`.

@@ -2,6 +2,10 @@
 //! and what it takes, everything it reaches and who wrote it, what the checker held it
 //! to, and whether a run of it would start under the grants and policies given. It runs
 //! nothing and reaches nothing: it reads the source, the store, and the policy files.
+//!
+//! Where the module declares labels, or a `--label` or `--clear` names one, it also
+//! says what is declared of them and where they can go (M33, ADR-0042): see
+//! [`crate::reach`].
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -33,6 +37,8 @@ pub(crate) struct Audit<'a> {
     pub policies: Option<&'a Policies>,
     /// The store's log, if there is one.
     pub store: Option<&'a str>,
+    /// The labels and clearances a run would be given, when any were named (M33).
+    pub rules: Option<&'a wyrd_eval::labels::Rules>,
 }
 
 /// One capability the entry point takes, and the grant that supplies it.
@@ -77,6 +83,8 @@ struct Findings<'a> {
     report: Report,
     run: Option<Judged<'a>>,
     bearing: Vec<Bearing>,
+    /// What is declared of labels and where they can go, where anything is.
+    labels: Option<crate::reach::LabelAudit>,
 }
 
 fn declared(module: &Module) -> Vec<Declared> {
@@ -261,6 +269,13 @@ impl<'a> Findings<'a> {
         let bearing = audit
             .policies
             .map_or_else(Vec::new, |policies| policies.bearing(&row, facts.as_ref()));
+        let labels = crate::reach::LabelAudit::of(
+            module,
+            &reached,
+            &row,
+            audit.run.map(|(grants, _)| grants),
+            audit.rules,
+        );
         Some(Findings {
             row,
             row_source,
@@ -275,6 +290,7 @@ impl<'a> Findings<'a> {
             report,
             run,
             bearing,
+            labels,
         })
     }
 
@@ -308,7 +324,7 @@ impl<'a> Findings<'a> {
             })
         });
         let refused = self.run.as_ref().is_some_and(|run| !run.would_start());
-        json!({
+        let mut value = json!({
             "schema": SCHEMA,
             "file": audit.path,
             "entry": audit.entry,
@@ -335,7 +351,13 @@ impl<'a> Findings<'a> {
             "policies": self.bearing,
             "not_yet": NOT_YET,
             "store": { "head": log.head(), "entries": log.len() },
-        })
+        });
+        // There only where the module or a flag says something of labels, so the audit
+        // of any other module is what it was.
+        if let Some(labels) = &self.labels {
+            value["labels"] = labels.json(audit.source);
+        }
+        value
     }
 
     fn text(&self, audit: &Audit, checked: &Checked, log: &Log) -> String {
@@ -348,6 +370,9 @@ impl<'a> Findings<'a> {
         self.held_text(&mut out, audit);
         self.run_text(&mut out);
         self.policies_text(&mut out);
+        if let Some(labels) = &self.labels {
+            labels.text(&mut out, audit.source);
+        }
         let _ = writeln!(
             out,
             "\nnot in the language yet: {}; none to enumerate",

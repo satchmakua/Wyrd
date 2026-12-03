@@ -212,6 +212,76 @@ fn an_editor_sees_what_the_checker_says_and_applies_its_repair() {
     assert_eq!(editor.stop(), Some(0));
 }
 
+/// A value whose declared label passes a bound a signature states (M33).
+const BOUNDED: &str = "module m\nstruct Site { id: Str, name: Str @ {internal} }\n\
+                       fn show(text: Str @ {}) -> Str {\n    text\n}\n\
+                       fn main(site: Site) -> Str {\n    show(site.name)\n}\n";
+
+#[test]
+fn an_editor_shows_advice_as_a_warning_and_offers_the_edit_that_widens_the_bound() {
+    let mut editor = Editor::start();
+    editor.initialize();
+    editor.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": URI, "languageId": "wyrd", "version": 1, "text": BOUNDED } }),
+    );
+    let published = editor.next("textDocument/publishDiagnostics");
+    let diagnostics = published["params"]["diagnostics"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(diagnostics.len(), 1, "{published}");
+    let found = &diagnostics[0];
+    assert_eq!(found["code"], "W8004");
+    // A warning: the program is not rejected for it.
+    assert_eq!(found["severity"], 2);
+    assert_eq!(
+        found["range"],
+        json!({ "start": { "line": 6, "character": 9 }, "end": { "line": 6, "character": 18 } })
+    );
+    assert!(
+        found["message"]
+            .as_str()
+            .unwrap()
+            .contains("\nrepair: widen the bound of `text` to `@ {internal}`"),
+        "{found}"
+    );
+    // Hovering the function shows the bound its signature states.
+    let hover = editor.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 2, "character": 4 } }),
+    )["result"]
+        .clone();
+    assert_eq!(
+        hover["contents"]["value"],
+        "```wyrd\nfn show(text: Str @ {}) -> Str\n```\n\nperforms nothing: it is pure (inferred)"
+    );
+    // The repair as a quick fix; applied, there is nothing left to say.
+    let actions = editor.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": URI }, "range": found["range"], "context": { "diagnostics": [found] } }),
+    )["result"]
+        .clone();
+    let actions = actions.as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(
+        actions[0]["title"],
+        "widen the bound of `text` to `@ {internal}`"
+    );
+    let fixed = apply(BOUNDED, &actions[0]["edit"]["changes"][URI][0]);
+    assert!(
+        fixed.contains("fn show(text: Str @ {internal}) -> Str {\n"),
+        "{fixed}"
+    );
+    editor.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": fixed }] }),
+    );
+    let published = editor.next("textDocument/publishDiagnostics");
+    assert_eq!(published["params"]["diagnostics"], json!([]), "{published}");
+    assert_eq!(editor.stop(), Some(0));
+}
+
 #[test]
 fn an_editor_formats_outlines_and_closes() {
     let mut editor = Editor::start();

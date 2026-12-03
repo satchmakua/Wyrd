@@ -81,6 +81,12 @@ fn fmt_round_trips_and_is_idempotent_across_constructs() {
         // A set of labels, as `declassify`'s `to:` and as its operation's (ADR-0041).
         "module m\nfn f(x: Str, d: Declassify) { declassify(x, to: {internal, pii}, using: d, reason: \"r\") }",
         "module m\nfn f(x: Str, d: Declassify) { d.declassify(x, {}, \"r\") }",
+        // A bound on a parameter and on a result (ADR-0042), with a row after it, and
+        // on an operation of a capability and a method of a trait.
+        "module m\nfn f(a: Str @ {y, x}, b: Int @ {}) -> Str @ {x} uses { io.print } requires b > 0 { a }",
+        "module m\nfn hole(a: Str @ {}) -> Str @ {} = ???",
+        "module m\ncapability Ledger { fn post(self, entry: Str @ {internal}) -> Str @ {} uses { ledger } }",
+        "module m\ntrait Show { fn show(self, text: Str @ {pii}) -> Str @ {pii} }",
         // Long field list forces the block (one-per-line) rendering.
         "module m\nstruct Big { aa: A, bb: B, cc: C, dd: D, ee: E, ff: F, gg: G, hh: H, ii: I, jj: J, kk: K, ll: L, mm: M, nn: N, oo: O, pp: P, qq: Q, rr: R, ss: S, tt: T }",
     ];
@@ -190,6 +196,37 @@ fn a_declared_type_is_part_of_the_definition_and_a_rename_still_is_not() {
     let hole = def_hash("module m\nfn f(p: T) -> Int { match p { Some(n) -> n, None -> ??? } }");
     let zero = def_hash("module m\nfn f(p: T) -> Int { match p { Some(n) -> n, None -> 0 } }");
     assert_ne!(hole, zero);
+}
+
+#[test]
+fn a_bound_is_printed_after_its_type_and_is_part_of_the_definition() {
+    // ADR-0042: written back as a field writes its labels, in the order written. An
+    // empty one is kept: it says the value carries no label, which no bound does not.
+    let out = fmt("module m\nfn f(a: Str@{y,x}, b: Int)->Str@{} { a }");
+    assert_eq!(
+        out,
+        "module m\n\nfn f(a: Str @ {y, x}, b: Int) -> Str @ {} {\n    a\n}\n"
+    );
+    assert_eq!(fmt(&out), out, "the canonical form is a fixed point");
+    let parsed = parse(&out);
+    let Item::Fn { sig, .. } = &parsed.module.items[0] else {
+        panic!("expected a fn");
+    };
+    assert!(sig.params[0].bound.is_some() && sig.params[1].bound.is_none());
+    assert!(sig.gives.as_ref().is_some_and(|b| b.labels.is_empty()));
+
+    // A bound is part of what a definition says: adding one, emptying one and changing
+    // one make three definitions. Renaming the parameter it is on makes no new one.
+    let none = def_hash("module m\nfn f(a: Str) -> Str { a }");
+    let empty = def_hash("module m\nfn f(a: Str @ {}) -> Str { a }");
+    let one = def_hash("module m\nfn f(a: Str @ {x}) -> Str { a }");
+    let renamed = def_hash("module m\nfn f(z: Str @ {x}) -> Str { z }");
+    let given = def_hash("module m\nfn f(a: Str) -> Str @ {x} { a }");
+    assert_ne!(none, empty);
+    assert_ne!(empty, one);
+    assert_eq!(one, renamed);
+    assert_ne!(none, given);
+    assert_ne!(one, given);
 }
 
 #[test]
