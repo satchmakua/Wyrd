@@ -92,3 +92,6 @@ holds to G1, and what a run records.
   `max_completion_tokens`; gatecheck's and Kinescope's Gemini usage leaves out thinking
   tokens; and a Kinescope bundle keeps the response headers that name an account.
 - One run of each model is a sample of one. The table reports it as that.
+- Since 2026-12-02 CI and the README install gatecheck 0.4.0 from PyPI, the first release
+  with the `command` grader, in place of the commit. It replays the recorded run with no
+  divergence, and its types are the ones mypy reads.

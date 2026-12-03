@@ -53,11 +53,12 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
 
       # WyrdBench through gatecheck (bench/gatecheck, M31.7): its target runs under gatecheck,
-      # and its tests replay the recorded run with Kinescope. gatecheck is pinned to the
-      # commit the run was recorded with (its `command` grader is not in a release yet);
-      # Kinescope to the release. The types below are checked against both.
+      # and its tests replay the recorded run with Kinescope. Both are pinned to a release.
+      # The run was recorded with gatecheck at commit 2800edab, before 0.4.0 carried the
+      # `command` grader; 0.4.0 replays it with no divergence. The types below are checked
+      # against both.
       - name: Install gatecheck and Kinescope for WyrdBench
-        run: pip install "kinescope==0.0.4" "gatecheck[record] @ git+https://github.com/satchmakua/gatecheck@2800edabaaf12406207881187aec81ad7ae5e61f"
+        run: pip install "kinescope==0.0.4" "gatecheck[record]==0.4.0"
 
       # The Python here is standard library only, except the WyrdBench target, so its
       # tools are all it installs. The paths are named: the SDK, the packaging and asset

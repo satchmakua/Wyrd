@@ -92,8 +92,7 @@ included. And no request names an effort, so each model runs at its own default;
 ## Run it
 
 From this folder, with gatecheck and Kinescope installed (`pip install "kinescope==0.0.4"
-"gatecheck[record] @ git+https://github.com/satchmakua/gatecheck@2800edabaaf12406207881187aec81ad7ae5e61f"`;
-the `command` grader is not in a gatecheck release yet) and `wyrd` on PATH or named by `WYRD`:
+"gatecheck[record]==0.4.0"`) and `wyrd` on PATH or named by `WYRD`:
 
 ```
 # Replay the recorded run: no key, no network, no cost.
@@ -106,6 +105,10 @@ python -I tally.py results/run-<stamp>.json
 ```
 
 The target's tests, which replay the recording too: `python -m unittest discover -s tests`.
+
+The run was recorded with gatecheck at commit 2800edab, the day before 0.4.0 was released
+with the `command` grader. 0.4.0 replays the recording with no divergence, to the same
+grades and output for all 96 trials.
 
 A replay depends on the toolchain's diagnostics, as G1's journals do. A change to what the
 compiler says makes it stop matching, and goes with a new recording, as it goes with a new

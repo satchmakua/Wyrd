@@ -415,7 +415,7 @@ def reasoning_openai() -> Provider:
     """Make gatecheck's OpenAI adapter send the output limit OpenAI's current models take.
 
     They refuse `max_tokens` and take `max_completion_tokens`, which the adapter does not
-    send yet (gatecheck at 2800edab). The request goes through gatecheck's own HTTP layer,
+    send yet (gatecheck 0.4.0). The request goes through gatecheck's own HTTP layer,
     so it is retried, recorded and metered as every other provider's is; only the body's
     options differ: each one given is sent as it is.
 

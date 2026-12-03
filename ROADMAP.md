@@ -3565,8 +3565,10 @@ These came before M32. Phase 4's own order is unchanged.
     `make_suites.py` and `suites/`; `tally.py`; `redact_bundle.py`.
   - `runs/wyrdbench-1.zip` and `results/wyrdbench-1.*`; the recording as made stays local
     (`*.original.zip`, ignored).
-  - CI installs gatecheck at 2800edab (its `command` grader is not in a release yet) and
-    Kinescope 0.0.4. `bench/gatecheck` is in the Python checks' paths and mypy's files.
+  - CI installs gatecheck 0.4.0 and Kinescope 0.0.4 from PyPI. Until 2026-12-02 it
+    installed gatecheck at commit 2800edab, which the run was recorded with, since the
+    `command` grader was not in a release; 0.4.0 replays the recording with no
+    divergence. `bench/gatecheck` is in the Python checks' paths and mypy's files.
 
   **What it is not:**
   - G1. The six published G1 runs remain the gate.
