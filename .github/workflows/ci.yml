@@ -1,4 +1,4 @@
-# CI — format, lint, and test on every push / PR.
+# CI — format, lint, and test on every push / PR, or by hand (workflow_dispatch).
 # The toolchain (1.96 + rustfmt + clippy) is pinned in rust-toolchain.toml, so
 # `rustup show` installs exactly what local builds use.
 name: CI
@@ -7,6 +7,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
